@@ -12,6 +12,7 @@
 //   its last message, with the bridge's last word ("PC asleep") or none ("PC unreachable"). It is
 //   never turned into Failed, as the desktop does when its own supervisor goes.
 import type { InMsg, PcState, TransportKind } from './bridge';
+import type { ReceiptState, ReceiptReason } from './shared';
 import { refusedWords, versionWords } from './bridge';
 import type { StartBinder, StartOptions, StartProfile } from './starts';
 import {
@@ -46,8 +47,28 @@ interface Facts {
   title: string;
   alive: boolean;
   held: boolean;
+  /** Its folder, as the supervisor names it (a Build Map plan is asked for by it). */
+  cwd?: string;
   /** Started or resumed from a phone: the device's name (start from phone). */
   fromPhone?: string;
+}
+
+/** The latest receipt of a message this phone sent (`compose` ids `phone-…`). */
+export interface PhoneReceipt {
+  id: string;
+  state: ReceiptState;
+  reason?: ReceiptReason;
+}
+
+/** One project's Build Map plan as the bridge summed it up (checked whole by its view's chunk). */
+export interface PlanLine {
+  project: ProjectKey;
+  name: string;
+  /** Unchecked here: the Build Map view's chunk reads it whole (state/buildmap.ts `checkPlan`) or not at all. */
+  plan?: Record<string, unknown>;
+  /** The plan file can't be read now (its line, if any): the last good plan is still shown. */
+  error?: { line?: number };
+  seenAt?: number;
 }
 
 /** One session as the phone lists it. */
@@ -86,6 +107,10 @@ export interface PhoneSession {
   remote?: string;
   /** Started or resumed from a phone: the device's name. */
   fromPhone?: string;
+  /** Its folder (the Build Map's plan is watched by it). */
+  cwd?: string;
+  /** The latest message this phone sent it, and where it stands (Task 9). */
+  message?: PhoneReceipt;
 }
 
 export interface ProjectLine {
@@ -126,6 +151,8 @@ export interface WorkspaceView {
    * and the PC's projects that have no tab here (the others are on their project rows).
    */
   starts: { profiles: StartProfile[]; extra: StartBinder[] } | null;
+  /** The Build Map's plans of the projects shown, in project order (none without the feature). */
+  plans: PlanLine[];
 }
 
 export const tabName = (chip: number): string => `S${String(chip).padStart(2, '0')}`;
@@ -157,6 +184,10 @@ export class PhoneModel {
   optionsRev = 0;
   /** Each session's Remote Control link (`remote_link`, already of the strict shape). */
   private remote = new Map<SessionId, string>();
+  /** The messages this phone sent, by session: the latest one's latest receipt. */
+  private receipts = new Map<SessionId, PhoneReceipt>();
+  /** The Build Map's plans, by project. */
+  private plans = new Map<ProjectKey, { plan?: Record<string, unknown>; error?: { line?: number }; seenAt?: number }>();
   /** The Peek the phone has open, and its latest frame. */
   peekOpen: SessionId | null = null;
   peekFrame: { session: SessionId; screen: unknown } | null = null;
@@ -175,6 +206,9 @@ export class PhoneModel {
         }
         this.link = { kind: 'live' };
         this.lastWord = null;
+        // A new channel counts its revisions from none again: no action is offered on a session
+        // until its fresh `rev` came (CP7: actions come back only with fresh state).
+        this.revs.clear();
         // A new channel: the bridge counts its options from none again.
         this.starts = null;
         this.optionsRev = 0;
@@ -225,6 +259,7 @@ export class PhoneModel {
           this.marks.delete(id);
           this.remote.delete(id);
           this.revs.delete(id);
+          this.receipts.delete(id);
           this.status.apply({ type: 'removed', at: now, session: id });
         }
         for (const s of m.sessions) if (this.facts.has(s.session_id)) this.add(s, now);
@@ -270,6 +305,23 @@ export class PhoneModel {
       case 'peek':
         if (this.peekOpen === m.session_id) this.peekFrame = { session: m.session_id, screen: m.screen };
         return;
+      // A message this phone sent: its latest receipt (another client's are not the phone's to say).
+      case 'receipt':
+        if (m.id.startsWith('phone-') && this.facts.has(m.session_id)) {
+          const known = this.receipts.get(m.session_id);
+          // A later message's receipts replace an earlier one's; an earlier one's late receipts don't.
+          if (!known || known.id === m.id || m.state === 'held' || m.state === 'sent' || m.state === 'skipped') {
+            this.receipts.set(m.session_id, { id: m.id, state: m.state, ...(m.reason ? { reason: m.reason } : {}) });
+          }
+        }
+        return;
+      // The Build Map's summary (the bridge leaves the plan, its error's line and when it was seen).
+      case 'plan': {
+        if (m.type !== 'plan') return;
+        const key = folderKey(m.path);
+        this.plans.set(key, { ...(m.plan ? { plan: m.plan } : {}), ...(m.error ? { error: m.error.line === undefined ? {} : { line: m.error.line } } : {}), ...(m.seen_at !== undefined ? { seenAt: m.seen_at } : {}) });
+        return;
+      }
       default:
         return;
     }
@@ -302,6 +354,7 @@ export class PhoneModel {
     const chip = chipFor(taken, s.key === undefined ? undefined : this.keptChips[s.key]);
     this.facts.set(s.session_id, {
       id: s.session_id, project, key: s.key, chip, program: s.program, title: s.title, alive: s.alive, held: s.held === true,
+      ...(s.cwd ? { cwd: s.cwd } : {}),
       ...(s.started_from ? { fromPhone: s.started_from.device } : {}),
     });
     this.status.apply({
@@ -319,6 +372,21 @@ export class PhoneModel {
     const w = this.review?.raw.window as Record<string, unknown> | undefined;
     const to = w?.to_at;
     return this.review && Number.isSafeInteger(to) && (to as number) >= 0 ? { session: this.review.session, kind: 'review', rev: to as number } : null;
+  }
+
+  /**
+   * The folder to watch each project's Build Map plan by: the first listed session's there (the
+   * bridge and the supervisor take a plan only for a folder a session works in).
+   */
+  planFolders(): Map<ProjectKey, string> {
+    const out = new Map<ProjectKey, string>();
+    for (const f of this.facts.values()) if (f.cwd && !out.has(f.project)) out.set(f.project, f.cwd);
+    return out;
+  }
+
+  /** A new channel: its plans come again with its watches. */
+  forgetPlans(): void {
+    this.plans.clear();
   }
 
   /** The chip of a session, if the phone knows it. */
@@ -369,6 +437,8 @@ export class PhoneModel {
         ...(resumable.has(f.id) && !f.alive ? { resume: { conversation: resumable.get(f.id)!.conversation_id, folder: resumable.get(f.id)!.folder } } : {}),
         ...(this.remote.has(f.id) ? { remote: this.remote.get(f.id)! } : {}),
         ...(f.fromPhone !== undefined ? { fromPhone: f.fromPhone } : {}),
+        ...(f.cwd !== undefined ? { cwd: f.cwd } : {}),
+        ...(this.receipts.has(f.id) ? { message: this.receipts.get(f.id)! } : {}),
       };
       sessions.set(f.id, s);
       list.push(s);
@@ -405,6 +475,8 @@ export class PhoneModel {
       quota: this.usage ? segment(this.usage) : null,
       features: this.features,
       starts: opts ? { profiles: opts.profiles, extra: opts.binders.filter((b) => !keys.has(folderKey(b.folder))) } : null,
+      // A project with no plan file is left out (most have none).
+      plans: this.features.includes('plan') ? order.filter((k) => this.plans.get(k)?.plan || this.plans.get(k)?.error).map((k) => ({ project: k, name: nameOf(k), ...this.plans.get(k)! })) : [],
     };
   }
 }

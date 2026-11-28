@@ -178,7 +178,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
         list.iter().filter(|(_, got)| *got == r).map(|(m, _)| serde_json::to_value(m).unwrap()["type"].as_str().unwrap().to_owned()).collect()
     };
     // §2.9's table, by name: a change to the list is a change to the plan.
-    let reads = ["list", "load_state", "watch_signals", "watch_links", "watch_spy", "spy_detail", "watch_reviews", "review_open", "review_close", "watch_collisions", "touched_files", "peek_start", "peek_stop", "watch_usage", "watch_triggers", "start_options"];
+    let reads = ["list", "load_state", "watch_signals", "watch_links", "watch_spy", "spy_detail", "watch_reviews", "review_open", "review_close", "watch_collisions", "touched_files", "peek_start", "peek_stop", "watch_usage", "watch_triggers", "start_options", "watch_plan", "unwatch_plan"];
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
     // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());

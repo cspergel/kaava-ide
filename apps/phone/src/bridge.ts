@@ -16,6 +16,7 @@
 // A message that is not exactly one of these, nor a `ServerMsg`, is dropped: never half-understood.
 import { parseServerMsg, type ClientMsg, type ServerMsg } from './shared';
 import { parseStartMsg, START_TYPES, type StartAct, type StartMsg } from './starts';
+import { parseReviewRefused, type Act, type ReviewRefused } from './actions';
 
 /** The channel's major version this app speaks (§2.3: an unknown one is "Update" or "Reload"). */
 export const PHONE_PROTOCOL = 1;
@@ -37,13 +38,13 @@ export type PhoneClientMsg = { type: 'hello_phone'; v: number; app_version: stri
 /** What the phone sends through the bridge: its own messages, and the read-only subset of `ClientMsg` (§2.9). */
 export type ReadOnlyClientMsg = Extract<
   ClientMsg,
-  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' }
+  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' | 'watch_plan' | 'unwatch_plan' }
 >;
 /** Start from phone's: its read, and its two acts (starts.ts). */
-export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct;
+export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct | Act;
 
 /** A message from the bridge: the companion's own, start from phone's, or the supervisor's. */
-export type InMsg = PhoneServerMsg | StartMsg | ServerMsg;
+export type InMsg = PhoneServerMsg | StartMsg | ReviewRefused | ServerMsg;
 
 /**
  * The channel as the views see it: JSON text in and out, and its end. The real one (Task 6) is
@@ -107,6 +108,8 @@ export function parseInMsg(text: string): InMsg | null {
   if (!isObj(m)) return null;
   if (PHONE_TYPES.includes(m.type)) return parsePhoneMsg(m);
   if (START_TYPES.includes(m.type)) return parseStartMsg(m);
+  // Approve's refusal (the bridge role's `seen_to`; the desktop's protocol.ts doesn't read it).
+  if (m.type === 'review_refused') return parseReviewRefused(m);
   return parseServerMsg(text);
 }
 
@@ -130,4 +133,7 @@ export const out = {
   watchUsage: (): ReadOnlyClientMsg => ({ type: 'watch_usage' }),
   peekStart: (session_id: number, fps: number): ReadOnlyClientMsg => ({ type: 'peek_start', session_id, fps }),
   peekStop: (session_id: number): ReadOnlyClientMsg => ({ type: 'peek_stop', session_id }),
+  /** The Build Map's summary: a project's plan, by the folder a session there works in. */
+  watchPlan: (path: string): ReadOnlyClientMsg => ({ type: 'watch_plan', path }),
+  unwatchPlan: (path: string): ReadOnlyClientMsg => ({ type: 'unwatch_plan', path }),
 };

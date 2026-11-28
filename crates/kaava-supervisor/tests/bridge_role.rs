@@ -76,9 +76,9 @@ fn allow_list() -> Vec<(Value, Rule)> {
     raw["messages"].as_array().unwrap().iter().map(|e| (e["json"].clone(), serde_json::from_value(e["rule"].clone()).unwrap())).collect()
 }
 
-/// The fixture's message aimed at session `id`, and its actions in the form the role takes
-/// (their refusals have tests of their own below).
-fn aimed(mut m: Value, id: SessionId) -> Value {
+/// The fixture's message aimed at session `id` (working in `folder`), and its actions in the form
+/// the role takes (their refusals have tests of their own below).
+fn aimed(mut m: Value, id: SessionId, folder: &str) -> Value {
     if m.get("session_id").is_some() {
         m["session_id"] = id.into();
     }
@@ -90,6 +90,8 @@ fn aimed(mut m: Value, id: SessionId) -> Value {
             m["text"] = "a plain message".into();
         }
         "load_state" => m["client"] = "desktop".into(),
+        // The Build Map's summary: a plan only for a folder a session works in.
+        "watch_plan" | "unwatch_plan" => m["path"] = folder.into(),
         // Start from phone: as the bridge sends them, with its device (refused here by the setting,
         // off without a state database: nothing starts).
         "start_session" | "resume_session" => m["device"] = serde_json::json!({ "id": "plaintext-test", "name": "Test phone" }),
@@ -102,13 +104,15 @@ fn aimed(mut m: Value, id: SessionId) -> Value {
 async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothing() {
     let s = start().await;
     let mut pc = Client::connect(s.port, TOKEN).await;
-    let id = pc.spawn_shell().await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
     assert_eq!(list.len(), 113, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
-        let m = aimed(m, id);
+        let m = aimed(m, id, &folder);
         let (errors, _, output) = send_and_settle(&mut b, &m, 10_000 + k as SessionId).await;
         let role_refused = errors.iter().filter(|e| e.starts_with(NOT_ALLOWED_FOR_ROLE)).count();
         assert!(!output, "{m}: an output frame reached the bridge");
@@ -129,13 +133,49 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // (`playbook_reply`, M2.5): one more, refused.
     // A project's model and effort and the approved settings write: four more, every one refused.
     // Pairing and the device list (Task 6): six more, every one refused (the desktop's alone).
-    assert_eq!((taken, refused), (23, 90));
+    // The Build Map's summary (Task 8): `watch_plan` and `unwatch_plan` taken, read-only.
+    assert_eq!((taken, refused), (25, 88));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;
     let ServerMsg::Sessions { sessions } = pc.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
     let seen: Vec<_> = sessions.iter().map(|i| (i.session_id, i.alive, i.program)).collect();
     assert_eq!(seen, [(id, true, Program::Shell)]);
+}
+
+async fn shell_in(pc: &mut Client, folder: &str) -> SessionId {
+    pc.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(folder.into()), cols: 100, rows: 30, profile: None }).await;
+    let ServerMsg::Spawned { session } = pc.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    session.session_id
+}
+
+/// The Build Map's summary (Task 8): the role watches a plan only for a folder some session works
+/// in, as Windows compares paths; any other folder is refused, named, and nothing is watched.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_role_watches_a_plan_only_for_a_sessions_folder() {
+    let s = start().await;
+    let mut pc = Client::connect(s.port, TOKEN).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("App");
+    std::fs::create_dir_all(app.join("docs")).unwrap();
+    let folder = app.to_string_lossy().into_owned();
+    shell_in(&mut pc, &folder).await;
+    let mut b = bridge(s.port).await;
+    let watch = |p: &str| serde_json::to_value(ClientMsg::WatchPlan { path: p.into() }).unwrap();
+    let others = [dir.path().to_string_lossy().into_owned(), app.join("docs").to_string_lossy().into_owned(), format!("{folder}s"), String::new()];
+    for (k, other) in others.iter().enumerate() {
+        let (errors, got, _) = send_and_settle(&mut b, &watch(other), 30_000 + k as SessionId).await;
+        assert_eq!(errors, [format!("{NOT_ALLOWED_FOR_ROLE}: folder")], "{other:?}");
+        assert!(!got.iter().any(|m| matches!(m, ServerMsg::Plan { .. })), "{other:?}: {got:?}");
+    }
+    // The boundary: the same folder in another case, with a trailing separator, is taken.
+    for (k, same) in [folder.clone(), format!("{}\\", folder.to_uppercase())].iter().enumerate() {
+        let (errors, _, _) = send_and_settle(&mut b, &watch(same), 30_100 + k as SessionId).await;
+        assert!(errors.iter().all(|e| !e.starts_with(NOT_ALLOWED_FOR_ROLE)), "{same}: {errors:?}");
+    }
+    // An ordinary client watches any folder, as before.
+    let (errors, _, _) = send_and_settle(&mut pc, &watch(&others[0]), 30_200).await;
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

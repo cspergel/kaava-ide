@@ -123,6 +123,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::StartOptions(_)
         | M::PhoneStarted { .. }
         | M::StartRefused { .. }
+        // The Build Map's summary (Task 8), reduced (`plan_summary`).
+        | M::Plan { .. }
         | M::Error { .. } => true,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
@@ -140,7 +142,6 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::TimelineEvent { .. }
         | M::TimelineAt { .. }
         | M::StatuslineSnippet { .. }
-        | M::Plan { .. }
         | M::PlanVersion { .. }
         | M::PlanHistory { .. }
         | M::PlanTaskFiles { .. }
@@ -211,7 +212,40 @@ pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_BRIDGE_ROLE,
     kaava_ipc::FEATURE_REMOTE_LINK,
     kaava_ipc::FEATURE_PHONE_START,
+    kaava_ipc::FEATURE_PLAN,
 ];
+
+/// A folder as Windows compares paths (the supervisor's `plan_watch::key_of`).
+fn folder_key(folder: &str) -> String {
+    let mut k = folder.trim().replace('/', "\\").to_lowercase();
+    while k.len() > 3 && k.ends_with('\\') {
+        k.pop();
+    }
+    k
+}
+
+/// What the phone is told of an unreadable plan file: a fixed reason, never the parser's words.
+pub const PLAN_UNREADABLE: &str = "the plan file can't be read now";
+
+/// The Build Map's summary (Task 8): the plan's title, phases and tasks (each its id, phase, name,
+/// state and owner), and when it was seen. Nothing of its history, commits, source, file, a task's
+/// notes or its dependencies, and an error only as [`PLAN_UNREADABLE`] with its line.
+fn plan_summary(m: ServerMsg) -> ServerMsg {
+    use kaava_ipc::plan::{BuildPlan, PlanError, PlanPhase, PlanTask};
+    let ServerMsg::Plan { path, plan, error, seen_at, .. } = m else { return m };
+    let plan = plan.map(|p| {
+        let BuildPlan { title, phases, tasks, dropped, .. } = *p;
+        Box::new(BuildPlan {
+            title,
+            phases: phases.into_iter().map(|ph| PlanPhase { goal: None, ..ph }).collect(),
+            tasks: tasks.into_iter().map(|t| PlanTask { does: None, fits: None, after: Vec::new(), ..t }).collect(),
+            revisions: Vec::new(),
+            dropped,
+        })
+    });
+    let error = error.map(|e| PlanError { line: e.line, message: PLAN_UNREADABLE.into() });
+    ServerMsg::Plan { path, file: None, plan, error, seen_at, versions: Vec::new(), commits: Vec::new(), source: None, changed: Vec::new() }
+}
 
 fn json<T: serde::Serialize>(m: &T) -> String {
     serde_json::to_string(m).expect("messages serialize")
@@ -231,6 +265,12 @@ impl Relay {
     pub fn welcome(&self, pc_name: &str, transport: kaava_ipc::Transport, features: Option<&[String]>) -> String {
         let features = features.map(|f| f.iter().filter(|x| PHONE_FEATURES.contains(&x.as_str())).cloned().collect()).unwrap_or_default();
         json(&PhoneServerMsg::WelcomePhone { v: PHONE_PROTOCOL, pc_name: pc_name.into(), features, transport, pc: kaava_ipc::PcState::Awake })
+    }
+
+    /// Whether `path` is (as Windows compares paths) the folder of a session forwarded to this phone.
+    fn session_folder(&self, path: &str) -> bool {
+        let key = folder_key(path);
+        !key.is_empty() && self.infos.values().any(|s| s.cwd.as_deref().is_some_and(|c| folder_key(c) == key))
     }
 
     /// Session `id`'s revision now.
@@ -285,6 +325,8 @@ impl Relay {
                 FromPhone::Supervisor(vec![ClientMsg::PeekStop { session_id }])
             }
             ClientMsg::LoadState { .. } => FromPhone::Supervisor(vec![ClientMsg::LoadState { client: kaava_ipc::BRIDGE_STATE_CLIENT.into() }]),
+            // The Build Map's summary: only a folder one of the sessions forwarded works in.
+            ClientMsg::WatchPlan { path } if !self.session_folder(&path) => not_allowed(),
             m => FromPhone::Supervisor(vec![m]),
         }
     }
@@ -406,6 +448,7 @@ impl Relay {
                 self.infos.insert(session.session_id, session.clone());
                 ServerMsg::PhoneStarted { session, from }
             }
+            m @ ServerMsg::Plan { .. } => plan_summary(m),
             ServerMsg::Exited { session_id, exit_code, killed } => {
                 changed.push(session_id);
                 if let Some(i) = self.infos.get_mut(&session_id) {
@@ -558,6 +601,68 @@ mod tests {
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":2,"fps":0}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStart { session_id: 2, fps: 2 }]));
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":3,"fps":9}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStop { session_id: 2 }, ClientMsg::PeekStart { session_id: 3, fps: 4 }]));
         assert_eq!(r.from_phone(r#"{"type":"peek_start","session_id":3,"fps":1}"#, true), FromPhone::Supervisor(vec![ClientMsg::PeekStart { session_id: 3, fps: 1 }]));
+    }
+
+    // ---- The Build Map's summary (Task 8) ----
+
+    fn in_folder(id: SessionId, cwd: &str) -> SessionInfo {
+        SessionInfo { cwd: Some(cwd.into()), ..info(id) }
+    }
+
+    #[test]
+    fn a_plan_is_watched_only_for_a_folder_a_forwarded_session_works_in() {
+        let mut r = relay();
+        let watch = |p: &str| json(&ClientMsg::WatchPlan { path: p.into() });
+        assert_eq!(r.from_phone(&watch(r"C:\work\App"), true), not_allowed(), "no session yet");
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![in_folder(2, r"C:\work\App")] });
+        // The boundary: as Windows compares paths (case, a trailing separator, `/`), the same folder.
+        for same in [r"C:\work\App", r"c:\WORK\app", r"C:\work\App\", "C:/work/App"] {
+            assert_eq!(r.from_phone(&watch(same), true), FromPhone::Supervisor(vec![ClientMsg::WatchPlan { path: same.into() }]), "{same}");
+        }
+        for other in [r"C:\work", r"C:\work\App\docs", r"C:\work\Apps", r"D:\work\App", ""] {
+            assert_eq!(r.from_phone(&watch(other), true), not_allowed(), "{other:?}");
+        }
+        // The session gone from the list: its folder with it.
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![in_folder(3, r"C:\work\Site")] });
+        assert_eq!(r.from_phone(&watch(r"C:\work\App"), true), not_allowed());
+        assert!(matches!(r.from_phone(&json(&ClientMsg::UnwatchPlan { path: r"C:\work\App".into() }), true), FromPhone::Supervisor(_)), "unwatching is always fine");
+    }
+
+    #[test]
+    fn a_plan_reaches_the_phone_as_its_summary_only() {
+        use kaava_ipc::plan::{BuildPlan, PlanCommit, PlanError, PlanPhase, PlanRevision, PlanTask, TaskCommits, TaskState};
+        let mut r = relay();
+        let task = PlanTask { id: "1.1".into(), phase: "p1".into(), name: "The engine".into(), does: Some("SECRET-DOES".into()), fits: Some("SECRET-FITS".into()), state: TaskState::Working, owner: Some("S02".into()), after: vec!["0.9".into()] };
+        let plan = BuildPlan {
+            title: Some("Kaava".into()),
+            phases: vec![PlanPhase { id: "p1".into(), name: "Phase one".into(), goal: Some("SECRET-GOAL".into()) }],
+            tasks: vec![task],
+            revisions: vec![PlanRevision { at: None, by: None, summary: Some("SECRET-REV".into()), reason: None }],
+            dropped: 1,
+        };
+        let full = ServerMsg::Plan {
+            path: r"C:\work\App".into(),
+            file: Some(r"C:\work\App\docs\BUILD-PLAN.md".into()),
+            plan: Some(Box::new(plan)),
+            error: Some(PlanError { line: Some(7), message: r"SECRET-PARSER C:\work\App".into() }),
+            seen_at: Some(5),
+            versions: vec![1, 2],
+            commits: vec![TaskCommits { task: "1.1".into(), commits: vec![PlanCommit { hash: "SECRET-HASH".into(), subject: "SECRET-SUBJECT".into(), at: None }], more: 0 }],
+            source: None,
+            changed: vec![],
+        };
+        let out = r.from_supervisor(full);
+        assert_eq!(out.len(), 1, "no session changed");
+        let v: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "type": "plan", "path": r"C:\work\App", "seen_at": 5, "versions": [],
+                "error": { "line": 7, "message": PLAN_UNREADABLE },
+                "plan": { "title": "Kaava", "phases": [{ "id": "p1", "name": "Phase one" }], "tasks": [{ "id": "1.1", "phase": "p1", "name": "The engine", "state": "working", "owner": "S02" }], "dropped": 1 }
+            })
+        );
+        assert!(!out[0].contains("SECRET"), "{}", out[0]);
     }
 
     // ---- Start from phone (the plan's "Decided 2026-11-27: start from phone") ----

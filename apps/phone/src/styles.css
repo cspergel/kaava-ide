@@ -123,3 +123,19 @@ a.act.open { display: inline-flex; align-items: center; text-decoration: none; }
 .scan-video { width: 100%; max-height: 50vh; border-radius: var(--k-radius-md); background: var(--k-surface-terminal); }
 .unpair { margin-top: var(--k-space-8); text-align: center; }
 .act.quiet { background: none; border-color: var(--k-border-subtle); color: var(--k-text-secondary); }
+
+/* Task 9's actions: the buttons, the composer with its draft, the last message's receipt. Every
+   button is the first of two taps (its sheet asks the second). */
+.act-row { display: flex; flex-wrap: wrap; gap: var(--k-space-5); }
+.composer { display: flex; flex-direction: column; gap: var(--k-space-3); margin-top: var(--k-space-6); }
+.composer label { font-weight: var(--k-fw-semibold); }
+.composer textarea { min-height: 88px; padding: var(--k-space-4) var(--k-space-5); font: inherit; color: var(--k-text-primary); background: var(--k-bg-canvas); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); resize: vertical; }
+.composer textarea:focus { outline: 2px solid var(--k-focus); }
+.composer .act { align-self: flex-start; }
+.receipt { margin: var(--k-space-6) 0 0; }
+.sheet-stale { color: var(--k-text-primary); border-left: 3px solid var(--k-status-attention); padding-left: var(--k-space-5); }
+
+/* The Build Map's summary: the phase now, its tasks done, and the tasks that need you or work. */
+.plans .plan-head, .plans .plan-facts { margin: 0; }
+.plan-tasks { margin-top: var(--k-space-3); }
+.plan-tasks > li { border-bottom: none; padding: var(--k-space-2) 0; }

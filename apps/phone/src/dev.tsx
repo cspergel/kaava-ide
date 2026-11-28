@@ -4,14 +4,17 @@
 import { render } from 'preact';
 import '../../../docs/design/tokens.css';
 import './styles.css';
-import { answer, APP, idle, PEEK, SITE, waiting, working } from './devBridge';
-import { FakeTransport } from './fake';
+import planMsgs from '../../../crates/kaava-ipc/fixtures/plan_msgs.json';
+import { answer, APP, idle, PEEK, SESSIONS, SITE, waiting, working } from './devBridge';
+import { FakeTransport, welcomePhone } from './fake';
 import { createPhone, documentVisibility } from './phone';
 import { App } from './ui/App';
 
 // Start from phone, played: the PC's options (App and Site, Site's S01 resumable once it failed),
 // and each act answered as the PC would, with a new tab "from" the test device.
 let next = 10;
+let rev = 0;
+const PLAN = (planMsgs.server as Array<{ name: string; json: Record<string, unknown> }>).find((f) => f.name === 'plan_full')!.json;
 const startOptions = (on: boolean): object => ({
   type: 'start_options', on,
   binders: on ? [{ id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'App', folder: APP, isolate: true }, { id: '1f0e2d3c-4b5a-4968-8776-655443322110', name: 'Site', folder: SITE }] : [],
@@ -25,7 +28,20 @@ class DevTransport extends FakeTransport {
     const from = this.sent.length - 1;
     const m = this.sent[from];
     queueMicrotask(() => {
+      // The actions and the Build Map's summary (Tasks 8 and 9), played: every feature, each
+      // session's rev, a plan for App, and each act answered as the PC would.
+      if (m.type === 'hello_phone') {
+        this.deliver(welcomePhone(['signals', 'review', 'collisions', 'usage', 'peek', 'compose', 'interrupt', 'bridge_role', 'remote_link', 'phone_start', 'plan']));
+        return;
+      }
       answer(this, from);
+      if (m.type === 'list') for (const s of SESSIONS) this.deliver({ type: 'rev', session_id: s.session_id, rev: ++rev });
+      if (m.type === 'watch_plan' && m.path === APP) this.deliver({ ...PLAN, path: APP, commits: [], versions: [] });
+      const act = m.msg as { type?: string; session_id?: number; id?: string; to?: number[] } | undefined;
+      if (m.type === 'act' && act?.type === 'interrupt') this.deliver({ type: 'interrupted', session_id: act.session_id });
+      if (m.type === 'act' && act?.type === 'review_approve') this.deliver({ type: 'reviewed', session_id: act.session_id, at: Date.now() });
+      if (m.type === 'act' && act?.type === 'compose') this.deliver({ type: 'receipt', id: act.id, session_id: act.to![0], state: 'held', reason: 'working' });
+      if (m.type === 'act' && act?.type === 'cancel_held') this.deliver({ type: 'receipt', id: act.id, session_id: act.session_id, state: 'cancelled' });
       const msg = m.msg as { type?: string; session_id?: number } | undefined;
       if (m.type !== 'act' || (msg?.type !== 'start_session' && msg?.type !== 'resume_session')) return;
       const id = next++;

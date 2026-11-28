@@ -3,7 +3,7 @@
 // `claude --worktree kaava-s<NN>`, the name Kaava's own) in the project's folder, or
 // `claude --resume <conversation>` in the folder the PC's checks chose. A profile changes the
 // environment only, never the command. Then the PC's answer, or that none came: never retried.
-import type { Phone, Sheet } from '../phone';
+import type { Phone, StartSheet as Sheet } from '../phone';
 import type { WorkspaceView } from '../model';
 import { command, YOUR_ENVIRONMENT } from '../starts';
 

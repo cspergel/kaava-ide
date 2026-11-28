@@ -5,6 +5,11 @@
 // session), shown only while the PC says it is on, each opening its confirm sheet (a lazy chunk,
 // StartSheet.tsx), and Open in Claude, the session's own Remote Control link.
 //
+// Task 9's actions live in their own chunk (Actions.tsx: the buttons, the composer, the message's
+// receipt and their confirm sheets), loaded when a session's screen opens; Approve sits under the
+// review it approves. The Build Map's summary is a chunk too (BuildPlans.tsx), loaded once a plan
+// came.
+//
 // Accessible by default: every state is a word, never a colour or a glyph alone (the glyphs are
 // aria-hidden); tap targets are at least 44 px; the channel's state is a live region; no motion.
 import type { ComponentChildren } from 'preact';
@@ -20,6 +25,8 @@ const reviewChunk = { mod: null as typeof import('./ReviewPanel') | null };
 const peekChunk = { mod: null as typeof import('./PeekPanel') | null };
 const sheetChunk = { mod: null as typeof import('./StartSheet') | null };
 const pairChunk = { mod: null as typeof import('./PairScreen') | null };
+const actionsChunk = { mod: null as typeof import('./Actions') | null };
+const plansChunk = { mod: null as typeof import('./BuildPlans') | null };
 
 export function App({ phone, summary, link, camera = false }: { phone: Phone; summary?: Summary | null; link?: Link; camera?: boolean }) {
   const v = phone.view.value;
@@ -72,13 +79,40 @@ function Unpair({ link }: { link: Link }) {
   );
 }
 
-/** Start from phone's confirm sheet, from its chunk. */
+/** The confirm sheet, from its chunk: start from phone's, or an action's (Task 9). */
 function SheetSlot({ phone, v }: { phone: Phone; v: WorkspaceView }) {
-  const chunk = useChunk(() => import('./StartSheet'), true, sheetChunk);
   const sheet = phone.sheet.value;
+  const starting = sheet?.kind === 'start' || sheet?.kind === 'resume';
+  const start = useChunk(() => import('./StartSheet'), starting, sheetChunk);
+  const action = useChunk(() => import('./Actions'), !!sheet && !starting, actionsChunk);
   if (!sheet) return null;
-  if (!chunk.mod) return <p class="note sheet-wait">{chunk.failed ? "Couldn't load the confirm sheet." : 'Loading…'}</p>;
-  return <chunk.mod.StartSheet phone={phone} sheet={sheet} v={v} />;
+  if (sheet.kind === 'start' || sheet.kind === 'resume') {
+    if (!start.mod) return <p class="note sheet-wait">{'failed' in start && start.failed ? "Couldn't load the confirm sheet." : 'Loading…'}</p>;
+    return <start.mod.StartSheet phone={phone} sheet={sheet} v={v} />;
+  }
+  if (!action.mod) return <p class="note sheet-wait">{'failed' in action && action.failed ? "Couldn't load the confirm sheet." : 'Loading…'}</p>;
+  return <action.mod.ActionSheet phone={phone} sheet={sheet} v={v} />;
+}
+
+/** The session's actions (Task 9), from their chunk; nothing while it loads (none is needed to read). */
+function ActionsSlot({ phone, s, v }: { phone: Phone; s: PhoneSession; v: WorkspaceView }) {
+  const chunk = useChunk(() => import('./Actions'), true, actionsChunk);
+  if (!chunk.mod) return 'failed' in chunk && chunk.failed ? <p class="note">Couldn't load the actions.</p> : null;
+  return <chunk.mod.SessionActions phone={phone} s={s} v={v} />;
+}
+
+/** Approve, under the review it approves (Task 9), from the actions' chunk. */
+function ApproveSlot({ phone, s, v }: { phone: Phone; s: PhoneSession; v: WorkspaceView }) {
+  const chunk = useChunk(() => import('./Actions'), true, actionsChunk);
+  if (!chunk.mod) return null;
+  return <chunk.mod.ApproveButton phone={phone} s={s} v={v} />;
+}
+
+/** The Build Map's summary, from its chunk, once a plan came. */
+function PlansSlot({ v, clock }: { v: WorkspaceView; clock: (at: number) => string }) {
+  const chunk = useChunk(() => import('./BuildPlans'), true, plansChunk);
+  if (!chunk.mod) return null;
+  return <chunk.mod.BuildPlans plans={v.plans} sessions={v.sessions} clock={clock} />;
 }
 
 /** Start from phone's first tap: a new session in the PC's project (the sheet asks the second). */
@@ -164,6 +198,7 @@ function Workspace({ phone, v, summary }: { phone: Phone; v: WorkspaceView; summ
           </ul>
         </Section>
       ) : null}
+      {v.plans.length > 0 ? <PlansSlot v={v} clock={phone.clock} /> : null}
       <Projects phone={phone} v={v} />
       {v.quota ? <Quota q={v.quota} /> : null}
     </>
@@ -295,6 +330,7 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
           Open in Claude
         </a>
       ) : null}
+      {v.features.includes('bridge_role') && s.program === 'claude' ? <ActionsSlot phone={phone} s={s} v={v} /> : null}
       {v.starts && s.resume ? (
         <section class="resume" aria-labelledby="s-resume">
           <h3 id="s-resume">Resume</h3>
@@ -318,6 +354,7 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
           {reviewing ? (
             <>
               <ReviewSlot phone={phone} s={s} />
+              {v.features.includes('bridge_role') ? <ApproveSlot phone={phone} s={s} v={v} /> : null}
               <button type="button" class="act" onClick={() => phone.hideReview()}>
                 Hide the review
               </button>

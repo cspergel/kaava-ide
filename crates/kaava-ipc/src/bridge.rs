@@ -6,7 +6,7 @@
 //!   "bridge" }`. From then on the supervisor takes only what [`rule`] allows on that connection,
 //!   and checks each action again for the role (`server.rs`): one recipient, `hold`, no leading `/`,
 //!   `!` or `#` for `compose`; `seen_to` for `review_approve`; `load_state` for the desktop's tabs
-//!   only. Anything else is answered `error` [`NOT_ALLOWED_FOR_ROLE`] and nothing happens.
+//!   only; `watch_plan` only for a folder a session works in. Anything else is answered `error` [`NOT_ALLOWED_FOR_ROLE`] and nothing happens.
 //! - **The Remote Control link** ([`FEATURE_REMOTE_LINK`]): `remote_link { session_id, url }` to
 //!   every `watch_links` connection, for a link of the shape [`remote_link_matches`] allows.
 //! - **The phone's channel** ([`PhoneMsg`], [`PhoneServerMsg`]): what the PWA and the bridge say
@@ -85,6 +85,11 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchTriggers => Rule::Read,
         // Start from phone (phone_start.rs): what may be started, while the setting is on.
         M::StartOptions => Rule::Read,
+        // The Build Map's summary on the phone (Task 8, changed 2026-11-27): a project's plan,
+        // read-only, only for a folder some session of the PC works in (the role's own rule,
+        // `folder`); the bridge passes on the phase and task counts and the task names, nothing of
+        // the plan's history, commits or file.
+        M::WatchPlan { .. } | M::UnwatchPlan { .. } => Rule::Read,
         // The five actions: Approve, Interrupt, Hold and Release, a message, and its cancel.
         M::ReviewApprove { .. } | M::Interrupt { .. } | M::SetHold { .. } | M::Compose { .. } | M::CancelHeld { .. } => Rule::Act,
         // Start from phone's two (phone_start.rs): a new session in a project, and Resume. Each
@@ -132,8 +137,6 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::TimelineOpen { .. }
         | M::TimelineAt { .. }
         | M::TimelineClose { .. }
-        | M::WatchPlan { .. }
-        | M::UnwatchPlan { .. }
         | M::PlanVersion { .. }
         // The Build Map's timeline, a task's files and its source (the controller plan, M2.6-M2.8).
         | M::PlanHistory { .. }

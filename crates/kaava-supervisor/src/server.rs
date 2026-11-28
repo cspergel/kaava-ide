@@ -699,7 +699,7 @@ impl Conn {
     /// an ordinary client. For the bridge, [`kaava_ipc::bridge::rule`] (an exhaustive match: a new
     /// variant is refused until it is listed), then the role's own rules on what it may send: the
     /// desktop's tabs only; Approve only with `seen_to`; a message to one recipient, held, that
-    /// is no command. Each action still goes through every check it has for any client after
+    /// is no command; a Build Map plan only for a session's folder. Each action still goes through every check it has for any client after
     /// this. A refusal is `error` [`kaava_ipc::NOT_ALLOWED_FOR_ROLE`], and nothing is done.
     fn role_allows(&self, msg: &ClientMsg) -> Result<()> {
         use kaava_ipc::{NOT_ALLOWED_FOR_ROLE as NO, Rule};
@@ -716,9 +716,19 @@ impl Conn {
                 Err(kaava_ipc::ComposeRefusal::MustHold) => "must_hold",
                 Err(kaava_ipc::ComposeRefusal::Command) => "command",
             },
+            // The Build Map's summary (Task 8): a plan only for a folder some session works in, so
+            // the phone can't make the PC read the plan file of any folder it names.
+            (_, ClientMsg::WatchPlan { path }) if !self.session_folder(path) => "folder",
             (Rule::Read | Rule::Act, _) => return Ok(()),
         };
         Err(anyhow!("{NO}: {why}"))
+    }
+
+    /// Whether `path` is (as Windows compares paths) the folder a session the PC has (a restored one
+    /// too) works in.
+    fn session_folder(&self, path: &str) -> bool {
+        let key = crate::plan_watch::key_of(path);
+        !key.is_empty() && self.shared.manager.list_with_restored().iter().any(|s| s.cwd.as_deref().is_some_and(|c| crate::plan_watch::key_of(c) == key))
     }
 
     fn handle(&mut self, msg: ClientMsg) -> Result<()> {
