@@ -11,7 +11,10 @@
 //! Team Builder's Describe ("Decided 2026-11-27") reads a `kaava-team` block the same way
 //! ([`TEAM_FENCE`]), checked by `format::parse_team`.
 
-use kaava_ipc::playbooks::MAX_PLAYBOOK_BYTES;
+use kaava_ipc::{
+    cos::{MAX_QUESTION_CHARS, MAX_QUESTIONS, QUESTIONS_FENCE, QuestionsBlock},
+    playbooks::MAX_PLAYBOOK_BYTES,
+};
 use serde_json::Value;
 
 use crate::agents::{clock, transcript::Window};
@@ -58,6 +61,55 @@ pub fn newest_block_of(w: &Window, id: &str, after: u64, fence: &str) -> Option<
         }
     }
     None
+}
+
+/// The newest `kaava-questions` block (the Chief of Staff's interview, §2.2) of conversation `id`
+/// written at or after `after`, and when: [`newest_block_of`] with that fence.
+pub fn newest_questions(w: &Window, id: &str, after: u64) -> Option<(String, u64)> {
+    newest_block_of(w, id, after, QUESTIONS_FENCE)
+}
+
+/// Why a `kaava-questions` block was not taken: serde's line and column for the JSON, and what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionsError {
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub message: String,
+}
+
+/// A `kaava-questions` block (§3.3), checked whole: strict JSON of [`QuestionsBlock`]'s shape; 0
+/// to [`MAX_QUESTIONS`] questions (at least one unless `done`), each `q`, `recommended` and `why`
+/// at most [`MAX_QUESTION_CHARS`] characters with no control character but newlines and tabs;
+/// numbers unique; a `done` block with a summary. Nothing is half-taken or invented.
+pub fn parse_questions(text: &str) -> Result<QuestionsBlock, QuestionsError> {
+    let bad = |message: String| QuestionsError { line: None, column: None, message };
+    if text.len() > MAX_PLAYBOOK_BYTES {
+        return Err(bad(format!("the block is {} bytes; at most {MAX_PLAYBOOK_BYTES}", text.len())));
+    }
+    let b: QuestionsBlock = serde_json::from_str(text).map_err(|e| QuestionsError { line: u32::try_from(e.line()).ok().filter(|&l| l > 0), column: u32::try_from(e.column()).ok().filter(|&c| c > 0), message: e.to_string() })?;
+    if b.questions.len() > MAX_QUESTIONS {
+        return Err(bad(format!("a round asks {MAX_QUESTIONS} questions at most, not {}", b.questions.len())));
+    }
+    if b.questions.is_empty() && !b.done {
+        return Err(bad("a round that isn't done asks at least one question".into()));
+    }
+    let plain = |s: &str| !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
+    let text_ok = |s: &str| s.chars().count() <= MAX_QUESTION_CHARS && plain(s);
+    for (k, q) in b.questions.iter().enumerate() {
+        if q.q.trim().is_empty() || q.recommended.trim().is_empty() || ![q.q.as_str(), q.recommended.as_str(), q.why.as_deref().unwrap_or("")].iter().all(|s| text_ok(s)) {
+            return Err(bad(format!("question {}: q and recommended are 1 to {MAX_QUESTION_CHARS} characters (why too), with no control character", k + 1)));
+        }
+        if b.questions[..k].iter().any(|p| p.n == q.n) {
+            return Err(bad(format!("question {}: another question has n {}", k + 1, q.n)));
+        }
+    }
+    if b.done && b.summary.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        return Err(bad("a done block has a summary".into()));
+    }
+    if b.summary.as_deref().is_some_and(|s| s.chars().count() > 4 * MAX_QUESTION_CHARS || !plain(s)) {
+        return Err(bad(format!("the summary is {} characters at most, with no control character", 4 * MAX_QUESTION_CHARS)));
+    }
+    Ok(b)
 }
 
 /// The body of the last closed `kaava-playbook` block in `t` (the rest of its fence line is
@@ -109,6 +161,58 @@ mod tests {
 
     const T0: &str = "2026-11-27T14:00:00.000Z";
     const T1: &str = "2026-11-27T14:01:00.000Z";
+
+    /// The interview's block (§3.3): the newest after the send, through the same reader; checked
+    /// whole (caps, unique numbers, a done block's summary); a broken one never panics and never
+    /// passes a cap (CS4).
+    #[test]
+    fn a_questions_block_is_read_newest_and_checked_whole() {
+        let round = r#"{"round": 2, "questions": [{"n": 1, "q": "Cache on disk?", "recommended": "Yes, under the app's data folder", "why": "Resume needs it"}, {"n": 2, "q": "Evict by age?", "recommended": "Yes, 30 days"}], "done": false, "summary": null}"#;
+        let send = clock::parse("2026-11-27T14:00:30.000Z").unwrap();
+        let w = window(&[reply(T0, "```kaava-questions\n{\"round\": 1}\n```"), reply(T1, &format!("Two questions:\n```kaava-questions\n{round}\n```\n"))]);
+        let (text, at) = newest_questions(&w, "c1", send).unwrap();
+        assert_eq!(at, clock::parse(T1).unwrap());
+        let b = parse_questions(&text).unwrap();
+        assert_eq!((b.round, b.questions.len(), b.done, b.questions[1].why.clone()), (2, 2, false, None));
+        // A team block is not a questions block, nor the other way round.
+        assert_eq!(newest_block_of(&w, "c1", send, TEAM_FENCE), None);
+        assert_eq!(last_block_of("```kaava-questions2\n{}\n```", QUESTIONS_FENCE), None);
+        let done = parse_questions(r#"{"round": 3, "questions": [], "done": true, "summary": "Disk cache, 30 days."}"#).unwrap();
+        assert!(done.done && done.questions.is_empty());
+        for (bad, why) in [
+            (r#"{"round": 3, "questions": [], "done": true}"#.to_owned(), "a done block has a summary"),
+            (r#"{"round": 1, "questions": []}"#.to_owned(), "at least one question"),
+            (r#"{"round": 1, "questions": [{"n": 1, "q": "a", "recommended": "b"}, {"n": 1, "q": "c", "recommended": "d"}]}"#.to_owned(), "another question has n 1"),
+            (r#"{"round": 1, "questions": [{"n": 1, "q": "", "recommended": "b"}]}"#.to_owned(), "q and recommended"),
+            (format!(r#"{{"round": 1, "questions": [{{"n": 1, "q": "{}", "recommended": "b"}}]}}"#, "x".repeat(MAX_QUESTION_CHARS + 1)), "q and recommended"),
+            (format!(r#"{{"round": 1, "questions": [{}]}}"#, (1..=MAX_QUESTIONS + 1).map(|n| format!(r#"{{"n": {n}, "q": "q", "recommended": "r"}}"#)).collect::<Vec<_>>().join(", ")), "questions at most"),
+            (r#"{"round": 1, "questions": [{"n": 1, "q": "bell\u0007", "recommended": "b"}]}"#.to_owned(), "control character"),
+        ] {
+            assert!(parse_questions(&bad).unwrap_err().message.contains(why), "{bad}: {why}");
+        }
+        assert_eq!(parse_questions(&format!(r#"{{"round": 1, "questions": [{}]}}"#, (1..=MAX_QUESTIONS).map(|n| format!(r#"{{"n": {n}, "q": "q", "recommended": "r"}}"#)).collect::<Vec<_>>().join(", "))).map(|b| b.questions.len()), Ok(MAX_QUESTIONS));
+        let e = parse_questions("{\"round\": 1,\n \"questions\": [}").unwrap_err();
+        assert_eq!(e.line, Some(2));
+        // Cut and flip: never a panic; whatever parses holds every cap.
+        let base = round.as_bytes();
+        let mut seed = 0x9e37_79b9u32;
+        for cut in 0..base.len() {
+            let _ = std::str::from_utf8(&base[..cut]).map(parse_questions);
+        }
+        for _ in 0..2000 {
+            let mut b = base.to_vec();
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let i = seed as usize % b.len();
+            b[i] = (seed >> 8) as u8;
+            if let Ok(t) = std::str::from_utf8(&b)
+                && let Ok(q) = parse_questions(t)
+            {
+                assert!(q.questions.len() <= MAX_QUESTIONS && q.questions.iter().all(|x| x.q.chars().count() <= MAX_QUESTION_CHARS && !x.q.trim().is_empty()));
+            }
+        }
+    }
 
     #[test]
     fn the_newest_closed_block_after_the_send_only() {

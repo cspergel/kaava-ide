@@ -189,6 +189,13 @@ pub struct SubagentPick {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// The Chief of Staff's role (§4) of this subagent: which body its agent file gets (the
+    /// architect's model is [`TeamSpec::architect`]'s). Absent: today's generic body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::cos::CosRole>,
+    /// Accepted brief tweaks (§2.7) for this subagent: an addendum to its role body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 /// The team's limits: the most agents it sends out in all, and the most running at once.
@@ -217,6 +224,10 @@ pub struct TeamSpec {
     /// The leeway dial (§2.10), written into the briefs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leeway: Option<crate::cos::Leeway>,
+    /// The Chief of Staff's goal this team builds (its folder, the integration branch, the
+    /// heartbeat): what the role bodies' placeholders are filled with. Any `role` needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cos: Option<crate::cos::CosTeam>,
 }
 
 /// One variable a new tab's model and effort set (`value`) or take out (`value` absent: Claude
@@ -377,6 +388,13 @@ pub enum EvidenceKind {
     Approved,
     /// `tasks:…`: the plan file, read whole, says each named task is done.
     Tasks,
+    /// `questions_done:<id>`: that step's tab wrote a `kaava-questions` block with `"done": true`
+    /// after the send (the Chief of Staff's interview, §2.8).
+    Questions,
+    /// `team_approved`: the user approved the team's agent files after the run started.
+    TeamApproved,
+    /// `reviews_read`: both review files of the team's goal folder were read.
+    Reviews,
     /// A value this build doesn't know (crate docs, "Forward compatibility"). Never sent.
     #[serde(other)]
     Unknown,

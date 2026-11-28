@@ -284,7 +284,7 @@ fn a_v1_client_is_unchanged_by_the_cos_fields() {
     assert_eq!(serde_json::to_value(BuildPlan::default()).unwrap(), json!({"phases": [], "tasks": []}));
     assert_eq!(serde_json::to_value(PlanPhase { id: "1".into(), name: "P".into(), ..PlanPhase::default() }).unwrap(), json!({"id": "1", "name": "P"}));
     let node = TeamNode { label: "Lead".into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: true, worktree: false, role: None, notes: None };
-    let team = TeamSpec { name: "T".into(), lead: node, teams: vec![], limits: TeamLimits { total: 4, parallel: 2 }, agent_files: false, architect: None, leeway: None };
+    let team = TeamSpec { name: "T".into(), lead: node, teams: vec![], limits: TeamLimits { total: 4, parallel: 2 }, agent_files: false, architect: None, leeway: None, cos: None };
     assert_eq!(serde_json::to_value(&team).unwrap(), json!({"name": "T", "lead": {"label": "Lead", "subagents": [], "tab": true}, "teams": [], "limits": {"total": 4, "parallel": 2}}));
 
     // The v1 shapes, as a v1 client keeps them.

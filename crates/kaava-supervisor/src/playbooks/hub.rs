@@ -308,6 +308,46 @@ impl RunHub {
         }
     }
 
+    /// Tab `id`'s newest `kaava-questions` block was read and says `"done": true` (the questions
+    /// reader, on the client's `questions_reply`): `questions_done:<id>`'s fact. Once per block.
+    pub fn questions_done(&self, id: SessionId, at: u64) {
+        let mut st = self.st.lock().unwrap();
+        if st.world.questions.get(&id).is_some_and(|&(_, a)| a == at) {
+            return;
+        }
+        st.seq += 1;
+        let seq = st.seq;
+        st.world.questions.insert(id, (seq, at));
+        if self.active() {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+            self.touch_tab(&mut st, id);
+        }
+    }
+
+    /// The user approved folder `key`'s agent files at `at` (`agent_files_write` written):
+    /// `team_approved`'s fact.
+    pub fn team_approved(&self, key: &str, at: u64) {
+        self.project_fact(key, at, |w| &mut w.team_approved);
+    }
+
+    /// Both review files of folder `key`'s goal were read whole at `at` (the cos reader):
+    /// `reviews_read`'s fact.
+    pub fn reviews_read(&self, key: &str, at: u64) {
+        self.project_fact(key, at, |w| &mut w.reviews);
+    }
+
+    fn project_fact(&self, key: &str, at: u64, map: impl Fn(&mut super::run::World) -> &mut HashMap<String, u64>) {
+        let mut st = self.st.lock().unwrap();
+        if map(&mut st.world).get(key) == Some(&at) {
+            return;
+        }
+        map(&mut st.world).insert(key.to_owned(), at);
+        if self.active() {
+            let key = key.to_owned();
+            self.touch(&mut st, |r| crate::plan_watch::key_of(&r.project) == key);
+        }
+    }
+
     /// What is known now of tabs about to join a run (their settled phase, whether held or ended),
     /// for the ones not seen yet.
     pub fn seed(&self, tabs: &[(SessionId, Option<Phase>, bool, bool)]) {
