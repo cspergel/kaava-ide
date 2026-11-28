@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../testing/render';
 import type { Rect } from '../state/store';
-import { Popover, place } from './Popover';
+import { MIN_ROOM, Popover, place } from './Popover';
 
 const rect = (left: number, top: number, w: number, h: number): Rect => ({ left, top, right: left + w, bottom: top + h });
 
@@ -32,6 +32,38 @@ describe('place: under the trigger, its edge on the trigger’s, 8 px from the w
 
   it('no anchor: the bottom-right corner, above the status bar, with no top', () => {
     expect(place(null, 'end', 640)).toEqual({ right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' });
+  });
+});
+
+describe('place: the side with room, so no menu opens into a sliver (hands-on, 2026-11-27)', () => {
+  const at = (top: number, bottom: number) => ({ left: 900, right: 1000, top, bottom });
+  it('an upward sheet opened from a trigger near the top (Customize → Usage…) hangs under it instead', () => {
+    const s = place(at(8, 40), 'end', 1280, true, 800);
+    expect(s['--pop-y']).toBe('46px');
+    expect(s.bottom).toBeUndefined();
+  });
+  it('an upward menu from the status bar stays above it', () => {
+    const s = place(at(770, 790), 'end', 1280, true, 800);
+    expect(s.bottom).toBe('36px');
+    expect(s['--pop-y']).toBeUndefined();
+  });
+  it('a downward menu from a trigger near the bottom opens above it instead', () => {
+    const s = place(at(700, 720), 'end', 1280, false, 800);
+    expect(s.bottom).toBe('106px');
+    expect(s.maxHeight).toBe('686px');
+  });
+  it(`keeps the side it asked for while that side has ${MIN_ROOM} px, and flips only to a roomier side`, () => {
+    // Above: top − 14 is the room. At exactly MIN_ROOM it stays up; one pixel less and it flips down.
+    expect(place(at(14 + MIN_ROOM, 40 + MIN_ROOM), 'end', 1280, true, 800).bottom).toBeDefined();
+    expect(place(at(13 + MIN_ROOM, 39 + MIN_ROOM), 'end', 1280, true, 800)['--pop-y']).toBeDefined();
+    // Below: vh − bottom − 14 is the room.
+    expect(place(at(500, 800 - 14 - MIN_ROOM), 'end', 1280, false, 800)['--pop-y']).toBeDefined();
+    expect(place(at(500, 801 - 14 - MIN_ROOM), 'end', 1280, false, 800).bottom).toBeDefined();
+    // Cramped both ways: the roomier side wins (above 86, below 106; then above 116, below 76).
+    expect(place(at(100, 120), 'end', 1280, true, 240)['--pop-y']).toBeDefined();
+    expect(place(at(100, 120), 'end', 1280, false, 240)['--pop-y']).toBeDefined();
+    expect(place(at(130, 150), 'end', 1280, true, 240).bottom).toBeDefined();
+    expect(place(at(130, 150), 'end', 1280, false, 240).bottom).toBeDefined();
   });
 });
 
