@@ -1,0 +1,569 @@
+//! The Chief of Staff folder's watch and the `cos` messages (the Chief of Staff plan, §5; CS5,
+//! CS7, CS9): each project a client watches has its folder read when one of its files changes,
+//! read-only, and the result sent to its watchers.
+//!
+//! - **Never recursive:** one watch per folder the readers look in (the folder, each goal and its
+//!   `tickets\`, `reports\` and `reviews\`, `log\`, `log\retros\`, `context\`), each on its own
+//!   entries; only `.md` and `.jsonl` names wake a read, and a folder's name coming or going
+//!   re-arms the watches. Until the folder exists, its nearest existing parent's folder names are
+//!   watched for it to appear. `docs\`'s plan file names wake a read too (the plan's tickets).
+//! - **Coalesced, at most 2 a second:** a change arms a build [`SETTLE`] later, never sooner than
+//!   [`MIN_GAP`] after the last one. One thread, which waits with no deadline while nothing is due:
+//!   an idle folder costs nothing (CS5: no timer; lateness is computed when a message is built).
+//! - **HEAD:** the repo watcher's change of a project's worktree ([`CosHub::repo_changed`]) arms a
+//!   build, so the pack's freshness follows HEAD (one `diff-tree` per pack rev and HEAD: CS7).
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, OnceLock, Weak},
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use kaava_ipc::{
+    ServerMsg, SessionId,
+    cos::{CosLeadTab, CosState, MAX_LEAD_TABS, MAX_WATCHED_COS},
+    plan::BuildPlan,
+};
+
+use super::{Cache, CosGit, Inputs, reports::TabState};
+use crate::{
+    backlog::Backlog,
+    build_plan,
+    plan_watch::key_of,
+    repo::fs_watch::{FsWatcher, GONE, OVERFLOW, Options, WatchId},
+    state::{Store, cos::Settings},
+};
+
+/// From a change to its build.
+pub const SETTLE: Duration = Duration::from_millis(100);
+/// The least time between two builds of one project: 2 a second at most.
+pub const MIN_GAP: Duration = Duration::from_millis(500);
+
+/// A change bit: a file the readers read changed.
+const FILE: u32 = 1;
+/// A change bit: a folder came or went (the watches are made again).
+const DIRS: u32 = 2;
+
+/// The tabs' states, as the session manager knows them: `(id, state)`, a gone tab missing.
+pub type TabsFn = Arc<dyn Fn() -> Vec<(SessionId, TabState)> + Send + Sync>;
+
+struct Watched {
+    project: PathBuf,
+    listeners: Vec<(Arc<Backlog>, Vec<CosLeadTab>)>,
+    watches: Vec<WatchId>,
+    /// When the next build is due.
+    due: Option<Instant>,
+    rearm: bool,
+    last_built: Option<Instant>,
+    cache: Cache,
+    /// Runs already recorded (by their id).
+    recorded: Vec<String>,
+}
+
+#[derive(Default)]
+struct HubState {
+    projects: HashMap<String, Watched>,
+    thread: bool,
+    stop: bool,
+    /// Builds done (the tests' counter).
+    builds: u64,
+}
+
+/// The Chief of Staff folders' watch (see the module docs). One per server.
+pub struct CosHub {
+    me: Weak<CosHub>,
+    st: Mutex<HubState>,
+    wake: Condvar,
+    fs: OnceLock<Arc<FsWatcher>>,
+    store: Option<Arc<Store>>,
+    git: Arc<dyn CosGit>,
+    tabs: OnceLock<TabsFn>,
+}
+
+/// The project's plan, read now (its first plan file that parses), or none.
+fn plan_of(project: &Path) -> Option<BuildPlan> {
+    for rel in build_plan::PLAN_FILES {
+        let p = project.join(rel.replace('/', "\\"));
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        if meta.len() > build_plan::FILE_MAX {
+            return None;
+        }
+        let bytes = std::fs::read(&p).ok()?;
+        return build_plan::parse_file(&bytes, rel.ends_with(".md")).ok();
+    }
+    None
+}
+
+impl CosHub {
+    pub fn new(store: Option<Arc<Store>>, git: Arc<dyn CosGit>) -> Arc<Self> {
+        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new() })
+    }
+
+    /// From now on, a lead's tab state comes from `tabs` (set once).
+    pub fn use_tabs(&self, tabs: TabsFn) {
+        let _ = self.tabs.set(tabs);
+    }
+
+    fn fs(&self) -> &Arc<FsWatcher> {
+        self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-cos")))
+    }
+
+    fn settings(&self, key: &str) -> (Settings, Vec<String>, Vec<kaava_ipc::cos::LeewayEffect>) {
+        let Some(s) = &self.store else { return (Settings::default(), vec![], vec![]) };
+        let k = key.to_owned();
+        s.exec(move |db| Ok((crate::state::cos::settings(db, &k)?, crate::state::cos::hidden(db, &k)?, crate::state::cos::effect(db, &k)?))).unwrap_or_default()
+    }
+
+    /// Builds project `project`'s state with `cache` and the leads `leads` (and records the runs it
+    /// finds that `recorded` doesn't hold).
+    fn build_with(&self, key: &str, project: &Path, leads: &[CosLeadTab], cache: &mut Cache, recorded: &mut Vec<String>) -> CosState {
+        let (settings, hidden, effect) = self.settings(key);
+        let plan = plan_of(project);
+        let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
+        let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
+        let inputs = Inputs { project, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref() };
+        let (state, runs) = super::build(&inputs, cache);
+        for r in runs {
+            if recorded.contains(&r.run) {
+                continue;
+            }
+            recorded.push(r.run.clone());
+            if let Some(s) = &self.store {
+                let k = key.to_owned();
+                s.submit(move |db| {
+                    if let Err(e) = crate::state::cos::record_run(db, &k, &r) {
+                        eprintln!("a Chief of Staff run was not recorded: {e:#}");
+                    }
+                });
+            }
+        }
+        state
+    }
+
+    /// [`kaava_ipc::ClientMsg::CosFolder`]: the folder as it stands, once (nothing kept).
+    pub fn once(&self, project: &str) -> ServerMsg {
+        let p = PathBuf::from(project);
+        let mut cache = Cache::default();
+        let mut recorded = Vec::new();
+        ServerMsg::Cos { cos: Box::new(self.build_with(&key_of(project), &p, &[], &mut cache, &mut recorded)) }
+    }
+
+    /// `backlog` watches project `project`'s folder from now on (`leads`: its leads' tabs): sent
+    /// what it holds now, and each change. Sent again, it replaces `leads`. An error past
+    /// [`MAX_WATCHED_COS`] projects for one connection.
+    pub fn watch(&self, project: &str, leads: Vec<CosLeadTab>, backlog: &Arc<Backlog>) -> Result<()> {
+        anyhow::ensure!(Path::new(project).is_absolute(), "watch_cos: not an absolute folder");
+        anyhow::ensure!(leads.len() <= MAX_LEAD_TABS, "watch_cos: {MAX_LEAD_TABS} leads at most");
+        let key = key_of(project);
+        self.prune();
+        let mut st = self.st.lock().unwrap();
+        let mine = st.projects.values().filter(|w| w.listeners.iter().any(|(b, _)| Arc::ptr_eq(b, backlog))).count();
+        let now = Instant::now();
+        match st.projects.get_mut(&key) {
+            Some(w) => {
+                match w.listeners.iter_mut().find(|(b, _)| Arc::ptr_eq(b, backlog)) {
+                    Some(l) => l.1 = leads,
+                    None => {
+                        anyhow::ensure!(mine < MAX_WATCHED_COS, "watch_cos: {MAX_WATCHED_COS} projects at most");
+                        w.listeners.push((Arc::clone(backlog), leads));
+                    }
+                }
+                w.due = Some(now);
+            }
+            None => {
+                anyhow::ensure!(mine < MAX_WATCHED_COS, "watch_cos: {MAX_WATCHED_COS} projects at most");
+                st.projects.insert(key, Watched { project: PathBuf::from(project), listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![] });
+            }
+        }
+        self.start(&mut st);
+        drop(st);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// `backlog` no longer watches `project`; the last watcher gone, its watches stop.
+    pub fn unwatch(&self, project: &str, backlog: &Arc<Backlog>) {
+        let key = key_of(project);
+        let gone = {
+            let mut st = self.st.lock().unwrap();
+            let Some(w) = st.projects.get_mut(&key) else { return };
+            w.listeners.retain(|(b, _)| !Arc::ptr_eq(b, backlog) && !b.is_finished());
+            if !w.listeners.is_empty() {
+                return;
+            }
+            st.projects.remove(&key).map(|w| w.watches).unwrap_or_default()
+        };
+        if let Some(fs) = self.fs.get() {
+            for id in gone {
+                fs.remove(id);
+            }
+        }
+    }
+
+    fn prune(&self) {
+        let gone: Vec<WatchId> = {
+            let mut st = self.st.lock().unwrap();
+            let dead: Vec<String> = st
+                .projects
+                .iter_mut()
+                .filter_map(|(k, w)| {
+                    w.listeners.retain(|(b, _)| !b.is_finished());
+                    w.listeners.is_empty().then(|| k.clone())
+                })
+                .collect();
+            dead.iter().filter_map(|k| st.projects.remove(k)).flat_map(|w| w.watches).collect()
+        };
+        if let Some(fs) = self.fs.get() {
+            for id in gone {
+                fs.remove(id);
+            }
+        }
+    }
+
+    /// A setting changed (the folder, the level, a dismissal): the project is built again now, its
+    /// watches made again (the folder may have moved). False: no one watches it.
+    pub fn refresh(&self, project: &str) -> bool {
+        let mut st = self.st.lock().unwrap();
+        let Some(w) = st.projects.get_mut(&key_of(project)) else { return false };
+        w.rearm = true;
+        w.due = Some(Instant::now());
+        drop(st);
+        self.wake.notify_one();
+        true
+    }
+
+    /// The repo watcher saw the worktree at `root` change (its HEAD among it): each watched project
+    /// in it is built again (coalesced as a file change is).
+    pub fn repo_changed(&self, root: &Path) {
+        let r = key_of(&root.to_string_lossy());
+        let keys: Vec<String> = self.st.lock().unwrap().projects.keys().filter(|k| **k == r || k.starts_with(&format!("{r}\\"))).cloned().collect();
+        for k in keys {
+            self.changed(&k, FILE);
+        }
+    }
+
+    /// Builds done so far (tests).
+    pub fn builds(&self) -> u64 {
+        self.st.lock().unwrap().builds
+    }
+
+    /// Watches armed now (tests).
+    pub fn watches(&self) -> usize {
+        self.st.lock().unwrap().projects.values().map(|w| w.watches.len()).sum()
+    }
+
+    /// Report bytes read and `diff-tree` reads made for `project` (tests: CS7).
+    pub fn reads(&self, project: &str) -> Option<(u64, u64)> {
+        self.st.lock().unwrap().projects.get(&key_of(project)).map(|w| (w.cache.report_bytes(), w.cache.diff_reads()))
+    }
+
+    pub fn stop(&self) {
+        let ids: Vec<WatchId> = {
+            let mut st = self.st.lock().unwrap();
+            st.stop = true;
+            st.projects.drain().flat_map(|(_, w)| w.watches).collect()
+        };
+        if let Some(fs) = self.fs.get() {
+            for id in ids {
+                fs.remove(id);
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    fn start(&self, st: &mut HubState) {
+        if st.thread {
+            return;
+        }
+        let me = self.me.clone();
+        st.thread = std::thread::Builder::new()
+            .name("cos-watch".into())
+            .spawn(move || {
+                while let Some(h) = me.upgrade() {
+                    if !h.step() {
+                        return;
+                    }
+                }
+            })
+            .is_ok();
+    }
+
+    /// A watch saw `bits` for project `key`: a build is armed (coalesced).
+    fn changed(&self, key: &str, bits: u32) {
+        let mut st = self.st.lock().unwrap();
+        let Some(w) = st.projects.get_mut(key) else { return };
+        if bits & (DIRS | GONE | OVERFLOW) != 0 {
+            w.rearm = true;
+        }
+        let now = Instant::now();
+        let at = (now + SETTLE).max(w.last_built.map_or(now, |l| l + MIN_GAP));
+        w.due = Some(w.due.map_or(at, |d| d.min(at).max(now)));
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    /// One pass of the hub's thread: the builds due now, else a wait for the next (with no deadline
+    /// while none is due). False when the hub has stopped.
+    fn step(&self) -> bool {
+        let now = Instant::now();
+        let due: Vec<(String, PathBuf, bool, Vec<WatchId>)> = {
+            let mut st = self.st.lock().unwrap();
+            if st.stop {
+                return false;
+            }
+            let mut due = Vec::new();
+            for (k, w) in st.projects.iter_mut() {
+                if w.due.is_some_and(|at| at <= now) {
+                    w.due = None;
+                    let rearm = std::mem::take(&mut w.rearm);
+                    due.push((k.clone(), w.project.clone(), rearm, if rearm { std::mem::take(&mut w.watches) } else { Vec::new() }));
+                }
+            }
+            if due.is_empty() {
+                let next = st.projects.values().filter_map(|w| w.due).min();
+                let _st = match next {
+                    Some(at) => self.wake.wait_timeout(st, at.saturating_duration_since(now)).unwrap().0,
+                    None => self.wake.wait(st).unwrap(),
+                };
+                return true;
+            }
+            due
+        };
+        for (key, project, rearm, old) in due {
+            if rearm {
+                for id in old {
+                    self.fs().remove(id);
+                }
+                let folder = self.settings(&key).0.folder;
+                let armed = self.arm(&key, &project, &folder);
+                let mut st = self.st.lock().unwrap();
+                match st.projects.get_mut(&key) {
+                    Some(w) => w.watches = armed,
+                    None => {
+                        drop(st);
+                        for id in armed {
+                            self.fs().remove(id);
+                        }
+                        continue;
+                    }
+                }
+            }
+            self.build_and_send(&key, &project);
+        }
+        true
+    }
+
+    fn build_and_send(&self, key: &str, project: &Path) {
+        // The cache is taken out while the build reads (no lock held over the files), then put back.
+        let (mut cache, mut recorded, leads) = {
+            let mut st = self.st.lock().unwrap();
+            let Some(w) = st.projects.get_mut(key) else { return };
+            let mut leads: Vec<CosLeadTab> = Vec::new();
+            for (_, l) in &w.listeners {
+                for x in l {
+                    if !leads.contains(x) {
+                        leads.push(x.clone());
+                    }
+                }
+            }
+            (std::mem::take(&mut w.cache), std::mem::take(&mut w.recorded), leads)
+        };
+        let state = self.build_with(key, project, &leads, &mut cache, &mut recorded);
+        let mut st = self.st.lock().unwrap();
+        st.builds += 1;
+        let Some(w) = st.projects.get_mut(key) else { return };
+        w.cache = cache;
+        w.recorded = recorded;
+        w.last_built = Some(Instant::now());
+        w.listeners.retain(|(b, _)| !b.is_finished());
+        let msg = ServerMsg::Cos { cos: Box::new(state) };
+        for (b, _) in &w.listeners {
+            b.send(msg.clone());
+        }
+    }
+
+    /// The project's watches for folder `folder` (see the module docs).
+    fn arm(&self, key: &str, project: &Path, folder: &str) -> Vec<WatchId> {
+        let opts = Options { recursive: false, buffer: Some(8192), ..Options::default() };
+        let mut out = Vec::new();
+        let mut add = |dir: &Path, folders_only: bool, classify: Box<dyn Fn(&str) -> u32 + Send>| {
+            let me = self.me.clone();
+            let k = key.to_owned();
+            let on = Box::new(move |bits| {
+                if let Some(h) = me.upgrade() {
+                    h.changed(&k, bits);
+                }
+            });
+            if let Ok(id) = self.fs().add_with(dir, Options { folders_only, ..opts }, classify, on) {
+                out.push(id);
+            }
+        };
+        let files = |rel: &str| {
+            let l = rel.to_ascii_lowercase();
+            if rel.contains(['\\', '/']) {
+                0
+            } else if l.ends_with(".md") || l.ends_with(".jsonl") {
+                FILE
+            } else if !l.contains('.') {
+                DIRS
+            } else {
+                0
+            }
+        };
+        // The plan file (its tasks' tickets and owners).
+        let docs = project.join("docs");
+        if docs.is_dir() {
+            let names: Vec<String> = build_plan::PLAN_FILES.iter().map(|f| f.trim_start_matches("docs/").to_ascii_lowercase()).collect();
+            add(&docs, false, Box::new(move |rel: &str| if names.iter().any(|n| rel.eq_ignore_ascii_case(n)) { FILE } else { 0 }));
+        }
+        let root = project.join(folder.replace('/', "\\"));
+        if !root.is_dir() {
+            // The nearest existing folder on the way, for the next one to appear.
+            let parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+            let mut at = project.to_path_buf();
+            for p in &parts {
+                if !at.join(p).is_dir() {
+                    let want = (*p).to_owned();
+                    add(&at, true, Box::new(move |rel: &str| if rel.eq_ignore_ascii_case(&want) { DIRS } else { 0 }));
+                    break;
+                }
+                at = at.join(p);
+            }
+            return out;
+        }
+        add(&root, true, Box::new(|rel: &str| if rel.contains(['\\', '/']) { 0 } else { DIRS }));
+        for shared in ["log", "context"] {
+            let d = root.join(shared);
+            if d.is_dir() {
+                add(&d, false, Box::new(files));
+            }
+        }
+        let retros = root.join("log").join("retros");
+        if retros.is_dir() {
+            add(&retros, false, Box::new(files));
+        }
+        for slug in super::dirs(&root).into_iter().filter(|d| !super::SHARED.iter().any(|s| s.eq_ignore_ascii_case(d))).take(super::GOALS_MAX) {
+            let g = root.join(&slug);
+            add(&g, false, Box::new(files));
+            for sub in ["tickets", "reports", "reviews"] {
+                let d = g.join(sub);
+                if d.is_dir() {
+                    add(&d, false, Box::new(files));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use serde_json::Value;
+
+    use super::*;
+
+    struct NoGit;
+    impl CosGit for NoGit {
+        fn head(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn ahead(&self, _: &Path, _: &str, _: &str) -> Option<u32> {
+            None
+        }
+        fn changed(&self, _: &Path, _: &str, _: &str) -> Option<Vec<String>> {
+            None
+        }
+    }
+
+    fn msgs(b: &Backlog) -> Vec<Value> {
+        b.write(usize::MAX).into_iter().filter_map(|t| serde_json::from_str::<Value>(&t).ok()).filter(|v| v["type"] == "cos").collect()
+    }
+
+    fn next(b: &Backlog, within: Duration) -> Value {
+        let until = Instant::now() + within;
+        loop {
+            if let Some(v) = msgs(b).pop() {
+                return v;
+            }
+            assert!(Instant::now() < until, "no cos message in {within:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn append(p: &Path, s: &str) {
+        std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap().write_all(s.as_bytes()).unwrap();
+    }
+
+    /// CS9, CS5, CS7, the coalescing: the folder at the watch; a folder that appears is watched; an
+    /// appended line seen within a second, reading only its bytes; nothing built while nothing
+    /// changes; a burst of appends built at most 2 a second; an unwatch stops every watch.
+    #[test]
+    fn a_report_line_reaches_the_watcher_and_idle_costs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let store = Arc::new(Store::open(&state).unwrap());
+        let hub = CosHub::new(Some(store), Arc::new(NoGit));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        hub.watch(&path, vec![], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!((v["cos"]["found"].as_bool(), v["cos"]["folder"].as_str()), (None, Some("docs/cos")));
+        // The folder appears: watched, read (each new folder level re-arms the watches).
+        let reports = project.join("docs").join("cos").join("goal").join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        let file = reports.join("kaava-lead.jsonl");
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut n = 0;
+        loop {
+            n += 1;
+            append(&file, &format!("{{\"kind\":\"started\",\"ticket\":\"T{n}\"}}\n"));
+            std::thread::sleep(Duration::from_millis(300));
+            if msgs(&b).last().is_some_and(|v| v["cos"]["goals"][0]["reports"][0]["recent"].as_array().is_some_and(|a| !a.is_empty())) {
+                break;
+            }
+            assert!(Instant::now() < until, "the goal's report never arrived");
+        }
+        assert!(hub.watches() >= 3, "{}", hub.watches());
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = msgs(&b);
+        // CS9: an append, seen within a second; CS7: only its bytes read.
+        let (bytes0, _) = hub.reads(&path).unwrap();
+        let line = "{\"kind\":\"done\",\"ticket\":\"T1\"}\n";
+        let t = Instant::now();
+        append(&file, line);
+        let v = next(&b, Duration::from_secs(2));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"].as_array().unwrap().last().unwrap()["kind"], "done");
+        assert_eq!(hub.reads(&path).unwrap().0, bytes0 + line.len() as u64);
+        // CS5: nothing changes, nothing is built.
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = msgs(&b);
+        let built = hub.builds();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(hub.builds(), built, "a build with nothing changed");
+        assert!(msgs(&b).is_empty());
+        // A burst: at most 2 builds a second, the last line in the last build.
+        let built = hub.builds();
+        let t = Instant::now();
+        for i in 0..40 {
+            append(&file, &format!("{{\"kind\":\"heartbeat\",\"running\":{i}}}\n"));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let secs = t.elapsed().as_secs_f64();
+        let n = hub.builds() - built;
+        assert!(n >= 1 && (n as f64) <= 2.0 * secs + 1.0, "{n} builds in {secs:.1} s");
+        let last = msgs(&b).pop().unwrap();
+        assert_eq!(last["cos"]["goals"][0]["reports"][0]["running"], 39);
+        // Unwatched: every watch stops.
+        hub.unwatch(&path, &b);
+        assert_eq!(hub.watches(), 0);
+        hub.stop();
+    }
+}

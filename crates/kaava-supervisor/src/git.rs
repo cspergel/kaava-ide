@@ -83,6 +83,13 @@ pub enum Call {
     /// `check-ignore --stdin -z`: which of the paths written to it (NUL-separated) the repository
     /// ignores, NUL-separated. It exits 1 when it ignores none.
     CheckIgnore,
+    // ---- The Chief of Staff (docs/plans/2026-11-28-chief-of-staff-teams.md, §3.5) ----
+    /// `rev-list --count <base>..<tip> --`: the commits on `tip` not in `base` (0: a ticket's branch
+    /// is merged into the integration branch). Both are refs or commit ids, plain ([`plain_ref`]).
+    Ahead { base: String, tip: String },
+    /// `diff-tree -r --name-only -z --no-renames <from> <to> --`: the files changed between two
+    /// commits (the context pack's freshness). Plumbing: two trees, never the worktree or the index.
+    TreeDiffNames { from: String, to: String },
 }
 
 /// Every subcommand a [`Call`] may run (the allow-list, held by a test).
@@ -123,7 +130,11 @@ impl Call {
             Call::Status => vec!["status".into(), "--porcelain=v2".into(), "--branch".into()],
             Call::Where => vec!["rev-parse".into(), "--path-format=absolute".into(), "--show-toplevel".into(), "--git-dir".into(), "--git-common-dir".into()],
             Call::CheckIgnore => vec!["check-ignore".into(), "--stdin".into(), "-z".into()],
-            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } | Call::PathLog { .. } | Call::CommitNumstat { .. } => return None,
+            Call::Ahead { base, tip } if plain_ref(base) && plain_ref(tip) => vec!["rev-list".into(), "--count".into(), format!("{base}..{tip}"), "--".into()],
+            Call::TreeDiffNames { from, to } if plain_ref(from) && plain_ref(to) => {
+                vec!["diff-tree".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--no-renames".into(), "--name-only".into(), "-r".into(), "-z".into(), from.clone(), to.clone(), "--".into()]
+            }
+            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } | Call::PathLog { .. } | Call::CommitNumstat { .. } | Call::Ahead { .. } | Call::TreeDiffNames { .. } => return None,
         })
     }
 
@@ -315,6 +326,33 @@ pub fn plain_path(p: &str) -> bool {
     !p.is_empty() && p.len() <= 256 && p.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.starts_with('-') && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
 }
 
+/// A ref or a commit id git is given as a revision (the Chief of Staff's [`Call::Ahead`] and
+/// [`Call::TreeDiffNames`]): a branch name as `git check-ref-format --branch` takes it, narrowed to
+/// plain characters (letters, digits, `.`, `_`, `-`, `/`), or `HEAD`, or hex: never an option
+/// (no leading `-`), no `..` (a range), no `@{` or `^`/`~` (a revision's own syntax), no part that
+/// starts with `.` or ends with `.lock`, at most 200 characters.
+pub fn plain_ref(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= 200
+        && !r.starts_with('-')
+        && !r.contains("..")
+        && !r.ends_with('/')
+        && !r.ends_with('.')
+        && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+        && r.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock"))
+}
+
+/// How many commits `tip` has that `base` doesn't, in `repo` ([`Call::Ahead`]).
+pub fn ahead(repo: &Path, base: &str, tip: &str) -> Option<u32> {
+    read(repo, &Call::Ahead { base: base.to_owned(), tip: tip.to_owned() })?.first()?.trim().parse().ok()
+}
+
+/// The files changed from `from` to `to` in `repo` ([`Call::TreeDiffNames`]), `/`-separated.
+pub fn tree_diff_names(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
+    let out = output(repo, &Call::TreeDiffNames { from: from.to_owned(), to: to.to_owned() }, &[])?;
+    Some(out.split(|&b| b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned()).collect())
+}
+
 /// One commit of a file's history ([`Call::PathLog`]): its full id, its commit time (Unix ms), and
 /// the file's blob id after it (`None`: the commit deleted it).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,7 +476,7 @@ mod tests {
         }
     }
 
-    fn all() -> [Call; 14] {
+    fn all() -> [Call; 16] {
         [
             Call::LogRecent { max: 500 },
             Call::PathLog { path: "docs/BUILD-PLAN.md".into(), max: 50 },
@@ -454,6 +492,8 @@ mod tests {
             Call::DiffNumstat { base: SHA.into(), ignore_cr: false },
             Call::DiffNumstat { base: SHA.into(), ignore_cr: true },
             Call::LogCount { base: SHA.into() },
+            Call::Ahead { base: "cos/offline-reading".into(), tip: "worktree-agent-a2".into() },
+            Call::TreeDiffNames { from: "a1b2c3d".into(), to: SHA.into() },
         ]
     }
 
@@ -662,6 +702,35 @@ mod tests {
         assert_eq!(parse_batch(&out, 4).len(), 1, "a record cut short");
         assert!(parse_batch(b"", 4).is_empty());
         assert!(parse_batch(format!("{a} blob 99\nabc\n").as_bytes(), 1000).is_empty(), "a size past the end");
+    }
+
+    // ---- The Chief of Staff (its plan, §3.5) ----
+
+    /// The two reads exactly: plumbing, refs that are plain, nothing after `--`.
+    #[test]
+    fn the_chief_of_staff_calls_are_plumbing_with_their_flags() {
+        assert_eq!(&args_of(&Call::Ahead { base: "cos/offline-reading".into(), tip: "worktree-agent-a2".into() })[9..], ["rev-list", "--count", "cos/offline-reading..worktree-agent-a2", "--"]);
+        assert_eq!(&args_of(&Call::TreeDiffNames { from: "a1b2c3d".into(), to: "HEAD".into() })[9..], ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-r", "-z", "a1b2c3d", "HEAD", "--"]);
+        for c in [Call::Ahead { base: "a".into(), tip: "b".into() }, Call::TreeDiffNames { from: "a".into(), to: "b".into() }] {
+            assert!(!args_of(&c).iter().any(|a| a == "-p" || a == "diff" || a == "--textconv"), "{c:?}");
+            assert!(!c.takes_input());
+        }
+    }
+
+    /// A ref that is not plain (an option, a range, a revision's syntax, a lock file, a space)
+    /// never reaches git; branch names and ids are plain.
+    #[test]
+    fn a_ref_that_is_not_plain_is_refused() {
+        for bad in ["", "-p", "--output=x", "a..b", "main~1", "main^", "HEAD@{1}", "a b", "x/", "x.", ".hidden", "a/.b", "refs/heads/x.lock", "a//b", "C:\\x", "a:b", &"a".repeat(201)] {
+            assert!(!plain_ref(bad), "{bad:?}");
+            assert!(command(Path::new("git"), Path::new("."), &Call::Ahead { base: bad.into(), tip: "main".into() }).is_none(), "{bad:?}");
+            assert!(command(Path::new("git"), Path::new("."), &Call::Ahead { base: "main".into(), tip: bad.into() }).is_none(), "{bad:?}");
+            assert!(command(Path::new("git"), Path::new("."), &Call::TreeDiffNames { from: bad.into(), to: "HEAD".into() }).is_none(), "{bad:?}");
+            assert!(command(Path::new("git"), Path::new("."), &Call::TreeDiffNames { from: "HEAD".into(), to: bad.into() }).is_none(), "{bad:?}");
+        }
+        for good in ["main", "HEAD", "cos/offline-reading", "worktree-agent-a507563c", "a1b2c3d", SHA, "v1.2_x", &"a".repeat(200)] {
+            assert!(plain_ref(good), "{good}");
+        }
     }
 
     fn stash_dir() -> tempfile::TempDir {

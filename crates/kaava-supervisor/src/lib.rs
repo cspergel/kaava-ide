@@ -13,6 +13,8 @@ pub mod kaava_plans;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
 pub mod compose;
+// The Chief of Staff's readers (docs/plans/2026-11-28-chief-of-staff-teams.md).
+pub mod cos;
 pub mod conpty;
 pub mod dir_watch;
 pub mod dll_search;

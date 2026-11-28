@@ -12,7 +12,7 @@
         { "path": "CHANGELOG.md", "bytes": 92000 },
         { "path": "README.md", "bytes": 5100, "section": "Roadmap" }
       ],
-      "more": 3, "kaava_plans": true
+      "more": 3, "kaava_plans": true, "skills": ["to-tickets", "tdd"]
     } },
     { "name": "plan_survey_new", "json": { "type": "plan_survey", "path": "C:\\Work\\New", "existing": false, "history": false, "files": [] } }
   ]

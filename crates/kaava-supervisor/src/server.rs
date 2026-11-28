@@ -181,9 +181,11 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_PLAYBOOKS])
         // A project folder's planning files (planning presets for an existing project).
         .chain([kaava_ipc::FEATURE_PLAN_SURVEY])
+        // The Chief of Staff (its plan, §5): its settings and dismissals are rows in `state.db`.
+        .chain([kaava_ipc::FEATURE_COS])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS)))
         .map(String::from)
         .collect()
 }
@@ -286,6 +288,8 @@ struct Shared {
     timeline: Arc<crate::timeline::hub::Hub>,
     /// The Build Map's plan files watched ([`kaava_ipc::FEATURE_PLAN`]; the controller plan, M1.5).
     plans: Arc<crate::plan_watch::PlanHub>,
+    /// The Chief of Staff folders watched ([`kaava_ipc::FEATURE_COS`]; its plan, §5).
+    cos: Arc<crate::cos::watch::CosHub>,
     /// Project binders ([`kaava_ipc::FEATURE_BINDERS`]; their plan, Task 4): only with `state.db`.
     binders: Option<Arc<crate::binders::hub::Hub>>,
     /// Push channels ([`kaava_ipc::FEATURE_PUSH`]; the phone companion plan, Part 1): only with
@@ -372,6 +376,28 @@ fn repo_hub(manager: &Arc<SessionManager>) -> Arc<crate::repo::watch::RepoHub> {
     hub
 }
 
+/// The Chief of Staff's hub (its plan, §5): a lead's tab state from the session manager, weakly.
+fn cos_hub(manager: &Arc<SessionManager>) -> Arc<crate::cos::watch::CosHub> {
+    use crate::cos::reports::TabState;
+    let hub = crate::cos::watch::CosHub::new(manager.store().cloned(), Arc::new(crate::cos::Git));
+    let m = Arc::downgrade(manager);
+    hub.use_tabs(Arc::new(move || {
+        let Some(m) = m.upgrade() else { return Vec::new() };
+        m.run_tabs()
+            .into_iter()
+            .map(|t| {
+                let s = match (t.alive, t.phase) {
+                    (false, _) => TabState::Ended,
+                    (true, Some(crate::agents::Phase::Working)) => TabState::Working,
+                    (true, _) => TabState::Idle,
+                };
+                (t.id, s)
+            })
+            .collect()
+    }));
+    hub
+}
+
 /// The review marks' hub (the review cards plan, Task 5): a Spy change of a reviewed session is
 /// checked against its checkpoint, weakly, so the hub goes with the server.
 fn review_hub(manager: &Arc<SessionManager>) -> Arc<crate::review::marks::Hub> {
@@ -388,7 +414,7 @@ fn review_hub(manager: &Arc<SessionManager>) -> Arc<crate::review::marks::Hub> {
 /// The timeline's hub (the review cards plan, §2.5 and §4): told the turn ends and the frames
 /// stored by the manager, and each worktree's changed status by the repo watcher, weakly, so it goes
 /// with the server.
-fn timeline_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>) -> Arc<crate::timeline::hub::Hub> {
+fn timeline_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>, cos: &Arc<crate::cos::watch::CosHub>) -> Arc<crate::timeline::hub::Hub> {
     use crate::timeline::hub::{Host, Hub, RealGit, Timing};
     let host: Arc<dyn Host> = Arc::clone(manager) as Arc<dyn Host>;
     let hub = Arc::new(Hub::new(Arc::downgrade(&host), Arc::new(RealGit), Timing::default()));
@@ -399,9 +425,14 @@ fn timeline_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::R
         }
     }));
     let h = Arc::downgrade(&hub);
+    // The Chief of Staff's pack freshness follows a worktree's HEAD too (its plan, §2.5a), weakly.
+    let c = Arc::downgrade(cos);
     repos.on_change(Arc::new(move |root: &std::path::Path, state: &kaava_ipc::RepoState| {
         if let Some(h) = h.upgrade() {
             h.repo_changed(root, state);
+        }
+        if let Some(c) = c.upgrade() {
+            c.repo_changed(root);
         }
     }));
     hub
@@ -435,7 +466,8 @@ pub async fn serve_with(
     }
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
-    let timeline = timeline_hub(&manager, &repos);
+    let cos = cos_hub(&manager);
+    let timeline = timeline_hub(&manager, &repos, &cos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::Git));
     // The playbook runner's `tasks:` condition (the controller plan, M2.2): each plan read, weakly.
     let runs = Arc::downgrade(manager.runs());
@@ -492,7 +524,7 @@ pub async fn serve_with(
     if phone_push.is_some() {
         features.push(kaava_ipc::FEATURE_PHONE_PUSH.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default() });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -527,6 +559,7 @@ pub async fn serve_with(
     drop(listener);
     // The bridge goes with the supervisor (its connections may keep `shared` a while longer).
     shared.bridge.set_on(false);
+    shared.cos.stop();
     let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
     // Blocks for up to the close grace period: not on a runtime worker.
     let m = Arc::clone(&shared.manager);
@@ -975,8 +1008,40 @@ impl Conn {
             ClientMsg::AgentFiles { project } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::reply(store, &project, None)?]))?,
             ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo, effort_only)?]))?,
             ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(move |store, _| crate::agent_files::write(store, &token, &files))?,
-            // The Chief of Staff (its plan, §5): not listed in `welcome` yet (the contract first).
-            ClientMsg::CosFolder { .. } | ClientMsg::SetCosFolder { .. } | ClientMsg::WatchCos { .. } | ClientMsg::UnwatchCos { .. } | ClientMsg::QuestionsReply { .. } | ClientMsg::OfferDismiss { .. } => bail!("cos: not offered by this supervisor"),
+            // The Chief of Staff (its plan, §5; FEATURE_COS; cos/): every read off this thread; the
+            // only writes are Kaava's own rows in state.db (never a file in the project: R3).
+            ClientMsg::CosFolder { project } => {
+                self.store()?;
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "cos_folder: not an absolute folder");
+                let (cos, backlog) = (Arc::clone(&self.shared.cos), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || _ = backlog.send(cos.once(&project)));
+            }
+            ClientMsg::SetCosFolder { project, folder, leeway, heartbeat_min } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "set_cos_folder: not an absolute folder");
+                anyhow::ensure!(crate::cos::folder_ok(&folder), "set_cos_folder: the folder must be plain and under the project");
+                let cos = Arc::clone(&self.shared.cos);
+                self.profiles_reply(move |store, _| {
+                    let key = crate::plan_watch::key_of(&project);
+                    let f = folder.trim_end_matches('/').to_owned();
+                    store.exec(move |db| crate::state::cos::set(db, &key, &f, leeway, heartbeat_min))?;
+                    Ok(if cos.refresh(&project) { vec![] } else { vec![cos.once(&project)] })
+                })?;
+            }
+            ClientMsg::WatchCos { project, leads } => {
+                self.store()?;
+                self.shared.cos.watch(&project, leads, &self.backlog)?;
+            }
+            ClientMsg::UnwatchCos { project } => self.shared.cos.unwatch(&project, &self.backlog),
+            ClientMsg::QuestionsReply { session_id, after } => self.blocking(move |m| crate::cos::questions::reply(&m, session_id, after)),
+            ClientMsg::OfferDismiss { project, id, never } => {
+                anyhow::ensure!(!id.is_empty() && id.len() <= 128, "offer_dismiss: no offer id");
+                let cos = Arc::clone(&self.shared.cos);
+                self.profiles_reply(move |store, _| {
+                    let key = crate::plan_watch::key_of(&project);
+                    store.exec(move |db| crate::state::cos::dismiss(db, &key, &id, never))?;
+                    Ok(if cos.refresh(&project) { vec![] } else { vec![cos.once(&project)] })
+                })?;
+            }
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
                 self.backlog.send(ServerMsg::Sessions { sessions });
@@ -1876,8 +1941,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos"]);
     }
 
     #[test]
