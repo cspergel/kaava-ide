@@ -173,6 +173,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::ProjectModelSet { .. }
         | M::ClaudeSettingPreview { .. }
         | M::ClaudeSettingWrite { .. }
+        // Per-agent subagent files ("Decided 2026-11-28"): an approval is the user's, at the PC.
+        | M::AgentFiles { .. }
+        | M::AgentFilesPreview { .. }
+        | M::AgentFilesWrite { .. }
         | M::Agents
         | M::SpawnAgent { .. }
         | M::PushChannels

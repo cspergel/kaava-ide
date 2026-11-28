@@ -174,6 +174,10 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::ProjectModelRefused { .. }
         | M::ClaudeSettingPreview { .. }
         | M::ClaudeSettingWritten { .. }
+        // Per-agent subagent files: the PC's alone.
+        | M::AgentFiles { .. }
+        | M::AgentFilesPreview { .. }
+        | M::AgentFilesRefused { .. }
         | M::Agents { .. }
         | M::PushChannels { .. }
         | M::PushRefused { .. }

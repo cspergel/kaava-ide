@@ -64,6 +64,9 @@ pub struct Step {
     /// `CLAUDE_CODE_SUBAGENT_EFFORT`): new tabs only.
     pub subagent_model: Option<String>,
     pub subagent_effort: Option<Effort>,
+    /// Its new tabs' team uses the approved subagent files ("Decided 2026-11-28"): they start
+    /// without `CLAUDE_CODE_EFFORT_LEVEL`. New tabs only.
+    pub agent_files: bool,
 }
 
 /// A checked playbook.
@@ -125,6 +128,8 @@ struct RawStep {
     subagent_model: Option<String>,
     #[serde(default)]
     subagent_effort: Option<String>,
+    #[serde(default)]
+    agent_files: bool,
 }
 
 impl To {
@@ -158,7 +163,7 @@ pub fn wire_step(s: &Step) -> PlaybookStep {
         To::New { count, .. } => Some(count),
         _ => None,
     };
-    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort }
+    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort, agent_files: s.agent_files }
 }
 
 /// Claude Code's word for `e` (none for one this build doesn't know).
@@ -317,6 +322,9 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         if (r.subagent_model.is_some() || r.subagent_effort.is_some()) && !matches!(to, To::New { .. }) {
             return Err(ctx("subagent_model and subagent_effort are for new tabs only".into()));
         }
+        if r.agent_files && !matches!(to, To::New { .. }) {
+            return Err(ctx("agent_files is for new tabs only".into()));
+        }
         if let Some(m) = &r.subagent_model
             && !model_ok(m)
         {
@@ -326,7 +334,7 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
             None => None,
             Some(w) => Some(self::effort(w).ok_or_else(|| ctx(format!("unknown subagent_effort {w:?}: low, medium, high, xhigh or max")))?),
         };
-        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, model: r.model, root: r.root, profile: r.profile, subagent_model: r.subagent_model, subagent_effort });
+        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, model: r.model, root: r.root, profile: r.profile, subagent_model: r.subagent_model, subagent_effort, agent_files: r.agent_files });
     }
     if new_tabs > MAX_RUN_NEW_TABS {
         return Err(bad(top("\"steps\""), format!("the steps start {new_tabs} new tabs; a run starts {MAX_RUN_NEW_TABS} at most")));
@@ -369,6 +377,18 @@ pub fn check_team(t: &TeamSpec) -> Result<(), String> {
         }
         for (k, s) in n.subagents.iter().enumerate() {
             label(&format!("{what}, subagent {}", k + 1), s)?;
+        }
+        // Each subagent's own model and effort, by index: never more than there are subagents.
+        if n.picks.len() > n.subagents.len() {
+            return Err(format!("{what}: {} picks for {} subagents", n.picks.len(), n.subagents.len()));
+        }
+        for (k, p) in n.picks.iter().enumerate() {
+            if p.model.as_deref().is_some_and(|m| !model_ok(m)) {
+                return Err(format!("{what}, subagent {}: a model is an alias or a model's name: 1 to {MAX_MODEL} of A-Z a-z 0-9 . _ - [ ]", k + 1));
+            }
+            if p.effort == Some(Effort::Unknown) {
+                return Err(format!("{what}, subagent {}: an effort is low, medium, high, xhigh or max", k + 1));
+            }
         }
         for m in [&n.model, &n.subagent_model].into_iter().flatten() {
             if !model_ok(m) {
@@ -648,8 +668,8 @@ mod tests {
 
     fn team(teams: usize, tabs: usize, subagents: usize, label: usize, total: u16, parallel: u16) -> TeamSpec {
         use kaava_ipc::playbooks::{TeamLimits, TeamNode};
-        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), tab, worktree: tab };
-        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel } }
+        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), picks: Vec::new(), tab, worktree: tab };
+        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel }, agent_files: false }
     }
 
     /// The team's caps at their boundaries and one past each; a worktree needs a tab; efforts known.
@@ -674,6 +694,28 @@ mod tests {
         let mut t = team(0, 0, 1, 1, 2, 1);
         t.lead.subagents[0] = "a\u{7}b".into();
         assert!(check_team(&t).is_err(), "a control character");
+    }
+
+    /// Each subagent's own model and effort ("Decided 2026-11-28"): no more picks than subagents,
+    /// a model as a step's, an effort Claude Code takes; and `agent_files` on a step, new tabs only.
+    #[test]
+    fn a_subagents_own_pick_is_checked_and_agent_files_are_for_new_tabs() {
+        use kaava_ipc::playbooks::SubagentPick;
+        let pick = |m: Option<&str>, e: Option<Effort>| SubagentPick { model: m.map(str::to_owned), effort: e };
+        let mut t = team(0, 0, 2, 1, 2, 1);
+        t.lead.picks = vec![pick(Some("haiku"), Some(Effort::Xhigh)), pick(None, None)];
+        assert_eq!(check_team(&t), Ok(()), "one each, at the limit");
+        t.lead.picks.push(pick(None, None));
+        assert!(check_team(&t).unwrap_err().contains("3 picks for 2 subagents"));
+        t.lead.picks = vec![pick(Some("opus --x"), None)];
+        assert!(check_team(&t).unwrap_err().contains("subagent 1: a model is"));
+        t.lead.picks = vec![pick(None, Some(Effort::Unknown))];
+        assert!(check_team(&t).unwrap_err().contains("an effort is"));
+        let step = r#"{"id": "lead", "to": "new", "mode": "ask", "effort": "high", "agent_files": true, "when": "now", "text": "Lead."}"#;
+        let p = parse(&one(step)).unwrap();
+        assert!(p.steps[0].agent_files && wire_step(&p.steps[0]).agent_files);
+        assert!(parse(&one(&step.replace("\"to\": \"new\"", "\"to\": \"lead\""))).unwrap_err().message.contains("agent_files is for new tabs only"));
+        assert!(!parse(&one(PLAN)).unwrap().steps[0].agent_files, "an old playbook reads as before");
     }
 
     /// A `kaava-team` block: whole, or refused with its line (serde's) or its message.

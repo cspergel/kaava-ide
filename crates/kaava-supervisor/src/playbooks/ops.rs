@@ -154,12 +154,13 @@ pub fn check(m: &SessionManager, project: &str, p: &Playbook, goal: &str, picks:
         let text = format::with_goal(&s.text, goal);
         // A new tab's model and effort variables, exactly as its spawn merges them (the project's
         // setting, then the step's): the preview says what the tab will start with.
-        let env = if matches!(s.to, To::New { .. }) { env_lines(&m.project_model_vars(Some(&root)), &step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort)) } else { Vec::new() };
+        let env = if matches!(s.to, To::New { .. }) { env_lines(&m.project_model_vars(Some(&root)), &step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort, s.agent_files)) } else { Vec::new() };
         planned.push(PlannedStep { id: s.id.clone(), to: recipients, mode: s.mode, effort: s.effort, when: s.when.word(), text: text.clone(), refused: refused.clone(), model: s.model.clone(), subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort, env });
         let mut step = StepRun::new(&s.id, &s.to, s.mode, s.effort, &s.when, text, own, root, s.profile.clone(), names, refused);
         step.model = s.model.clone();
         step.subagent_model = s.subagent_model.clone();
         step.subagent_effort = s.subagent_effort;
+        step.agent_files = s.agent_files;
         steps.push(step);
     }
     let shared_copy = shared_copies(p, &planned, &tabs);
@@ -276,7 +277,7 @@ pub fn spawn(m: &SessionManager, run_id: &str, step: &str, cols: u16, rows: u16,
             // its environment only, over the profile's ("Decided 2026-11-27"); never an argument,
             // the key store untouched. One merge (`profiles::tab_vars`), as the preview's `env`.
             if let Some(env) = spec.env.as_mut() {
-                crate::profiles::merge_tab_vars(env, &step_env(plan.model.as_deref(), plan.effort, plan.subagent_model.as_deref(), plan.subagent_effort));
+                crate::profiles::merge_tab_vars(env, &step_env(plan.model.as_deref(), plan.effort, plan.subagent_model.as_deref(), plan.subagent_effort, plan.agent_files));
             }
             let launch = crate::profiles::Launch::new(chosen.as_ref(), keys);
             match plan.isolated.get(k) {
@@ -353,10 +354,11 @@ pub fn team_reply(m: &SessionManager, id: SessionId, after: u64) -> ServerMsg {
 
 /// A new tab's environment for a step: its model, when it names one, its effort, and its
 /// subagents' model and effort, through the shared merge (`profiles::tab_vars`: the tab's effort is
-/// pinned only when its subagents' is none or the same). An effort this build doesn't know sets
-/// nothing.
-pub fn step_env(model: Option<&str>, effort: Effort, subagent_model: Option<&str>, subagent_effort: Option<Effort>) -> crate::profiles::TabVars {
-    crate::profiles::tab_vars(&crate::profiles::TabModels { model, effort: format::effort_word(effort), subagent_model, subagent_effort: subagent_effort.and_then(format::effort_word) })
+/// pinned only when its subagents' is none or the same, and never with `agent_files`: the team's
+/// approved subagent files, whose own efforts the variable would beat). An effort this build
+/// doesn't know sets nothing.
+pub fn step_env(model: Option<&str>, effort: Effort, subagent_model: Option<&str>, subagent_effort: Option<Effort>, agent_files: bool) -> crate::profiles::TabVars {
+    crate::profiles::tab_vars(&crate::profiles::TabModels { model, effort: format::effort_word(effort), subagent_model, subagent_effort: subagent_effort.and_then(format::effort_word), agent_files })
 }
 
 /// The preview's `env` (Team Builder): the four names a new tab's model and effort can set, as the
@@ -473,11 +475,11 @@ mod tests {
     /// A new tab's step environment: Claude Code's documented variables only, the model when named.
     #[test]
     fn a_step_s_environment_is_its_model_and_effort_only() {
-        assert_eq!(step_env(Some("opus"), Effort::High, None, None).set, [("ANTHROPIC_MODEL", "opus".to_owned()), ("CLAUDE_CODE_EFFORT_LEVEL", "high".to_owned())]);
-        assert_eq!(step_env(None, Effort::Low, None, None).set, [("CLAUDE_CODE_EFFORT_LEVEL", "low".to_owned())]);
-        assert_eq!(step_env(None, Effort::Max, None, None).set[0].1, "max");
-        assert_eq!(step_env(None, Effort::Xhigh, None, None).set[0].1, "xhigh");
-        assert_eq!(step_env(Some("sonnet"), Effort::Unknown, None, None).set, [("ANTHROPIC_MODEL", "sonnet".to_owned())]);
+        assert_eq!(step_env(Some("opus"), Effort::High, None, None, false).set, [("ANTHROPIC_MODEL", "opus".to_owned()), ("CLAUDE_CODE_EFFORT_LEVEL", "high".to_owned())]);
+        assert_eq!(step_env(None, Effort::Low, None, None, false).set, [("CLAUDE_CODE_EFFORT_LEVEL", "low".to_owned())]);
+        assert_eq!(step_env(None, Effort::Max, None, None, false).set[0].1, "max");
+        assert_eq!(step_env(None, Effort::Xhigh, None, None, false).set[0].1, "xhigh");
+        assert_eq!(step_env(Some("sonnet"), Effort::Unknown, None, None, false).set, [("ANTHROPIC_MODEL", "sonnet".to_owned())]);
     }
 
     /// The preview's `env` is the spawn's merge (one function): the Opus team preset's lead over a
@@ -487,7 +489,7 @@ mod tests {
     fn the_preview_says_exactly_what_the_spawn_merges() {
         let p = format::parse(include_str!("../../../kaava-ipc/fixtures/team_preset.json")).unwrap();
         let s = &p.steps[0];
-        let v = step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort);
+        let v = step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort, s.agent_files);
         let project = crate::profiles::model_effort_vars(Some("sonnet"), Some("max"));
         let line = |n: &str, v: Option<&str>| EnvLine { name: n.into(), value: v.map(Into::into) };
         assert_eq!(env_lines(&project, &v), [line("ANTHROPIC_MODEL", Some("opus")), line("CLAUDE_CODE_EFFORT_LEVEL", None), line("CLAUDE_CODE_SUBAGENT_MODEL", Some("opus")), line("CLAUDE_CODE_SUBAGENT_EFFORT", Some("medium"))]);
@@ -497,11 +499,14 @@ mod tests {
         crate::profiles::merge_tab_vars(&mut env, &v);
         let names: Vec<String> = env.iter().map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy())).collect();
         assert_eq!(names, ["PATH=p", "ANTHROPIC_MODEL=opus", "CLAUDE_CODE_SUBAGENT_MODEL=opus", "CLAUDE_CODE_SUBAGENT_EFFORT=medium"]);
-        let same = step_env(Some("opus"), Effort::Xhigh, None, Some(Effort::Xhigh));
+        let same = step_env(Some("opus"), Effort::Xhigh, None, Some(Effort::Xhigh), false);
         assert_eq!(env_lines(&[], &same).iter().find(|l| l.name == "CLAUDE_CODE_EFFORT_LEVEL").and_then(|l| l.value.as_deref()), Some("xhigh"));
+        // The same team with agent files: the variable taken out over the project's `max`, said so.
+        let files = step_env(Some("opus"), Effort::Xhigh, None, Some(Effort::Xhigh), true);
+        assert_eq!(env_lines(&project, &files), [line("ANTHROPIC_MODEL", Some("opus")), line("CLAUDE_CODE_EFFORT_LEVEL", None), line("CLAUDE_CODE_SUBAGENT_EFFORT", Some("xhigh"))]);
         // A project setting the step leaves alone shows as it is; nothing named, nothing listed.
-        assert_eq!(env_lines(&project, &step_env(None, Effort::Unknown, None, None)), [line("ANTHROPIC_MODEL", Some("sonnet")), line("CLAUDE_CODE_EFFORT_LEVEL", Some("max"))]);
-        assert!(env_lines(&[], &step_env(None, Effort::Unknown, None, None)).is_empty());
+        assert_eq!(env_lines(&project, &step_env(None, Effort::Unknown, None, None, false)), [line("ANTHROPIC_MODEL", Some("sonnet")), line("CLAUDE_CODE_EFFORT_LEVEL", Some("max"))]);
+        assert!(env_lines(&[], &step_env(None, Effort::Unknown, None, None, false)).is_empty());
     }
 
     fn tab(id: SessionId, folder: &std::path::Path) -> TabFact {

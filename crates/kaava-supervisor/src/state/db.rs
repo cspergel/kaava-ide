@@ -79,6 +79,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_setting_undo.sql"),
     // Web Push to the installed phone app (the phone companion plan, Task 10): file 0017, step 16.
     include_str!("migrations/0017_phone_push.sql"),
+    // Team Builder's approved subagent files ("Decided 2026-11-28"): file 0018, step 17.
+    include_str!("migrations/0018_agent_files.sql"),
 ];
 
 /// The schema version this code writes.
@@ -428,9 +430,9 @@ mod tests {
         // 6: the project binders (0007); 7: the launch profiles (0008); 8: the key store (0009);
         // 9: push channels (0010); 10: the Remote Control link (0011); 11: starts from the phone (0012);
         // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015); 15: the settings writes' undo (0016);
-        // 16: the phone's push subscriptions and VAPID key (0017).
-        assert_eq!(LATEST, 16);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 16);
+        // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018).
+        assert_eq!(LATEST, 17);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 17);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -441,7 +443,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["agent_links", "binder_roots", "binders", "claude_setting_writes", "keys", "layouts", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_models", "project_profiles", "projects", "push_channels", "reviews", "runs", "secrets", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["agent_file_entries", "agent_file_writes", "agent_links", "binder_roots", "binders", "claude_setting_writes", "keys", "layouts", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_models", "project_profiles", "projects", "push_channels", "reviews", "runs", "secrets", "sessions", "settings", "snapshots", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]

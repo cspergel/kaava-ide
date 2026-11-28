@@ -66,13 +66,18 @@ pub struct TabModels<'a> {
     pub effort: Option<&'a str>,
     pub subagent_model: Option<&'a str>,
     pub subagent_effort: Option<&'a str>,
+    /// The tab's team uses the approved subagent files (`kaava_ipc::agent_files`): each subagent's
+    /// effort is its file's, which `CLAUDE_CODE_EFFORT_LEVEL` would beat, so the variable is never
+    /// set (the lead's effort is the project's `effortLevel` instead).
+    pub agent_files: bool,
 }
 
 impl TabModels<'_> {
     /// Whether the tab's own effort goes in `CLAUDE_CODE_EFFORT_LEVEL`: only when that puts its
-    /// subagents at no other level than theirs (none named, or the same).
+    /// subagents at no other level than theirs (none named, or the same), and never for a team
+    /// with agent files.
     pub fn effort_pinned(&self) -> bool {
-        self.subagent_effort.is_none() || self.subagent_effort == self.effort
+        !self.agent_files && (self.subagent_effort.is_none() || self.subagent_effort == self.effort)
     }
 }
 
@@ -336,7 +341,7 @@ mod model_effort_tests {
     #[test]
     fn a_tab_with_its_subagents_pins_its_effort_only_when_theirs_is_the_same() {
         let os = |k: &str, v: &str| (OsString::from(k), OsString::from(v));
-        let lead = TabModels { model: Some("opus"), effort: Some("high"), subagent_model: Some("opus"), subagent_effort: Some("medium") };
+        let lead = TabModels { model: Some("opus"), effort: Some("high"), subagent_model: Some("opus"), subagent_effort: Some("medium"), agent_files: false };
         assert!(!lead.effort_pinned());
         let v = tab_vars(&lead);
         assert_eq!(v.set, [(MODEL_VAR, "opus".to_owned()), (SUBAGENT_MODEL_VAR, "opus".to_owned()), (SUBAGENT_EFFORT_VAR, "medium".to_owned())]);
@@ -355,6 +360,23 @@ mod model_effort_tests {
         assert_eq!(tab_vars(&TabModels { subagent_effort: Some("low"), ..TabModels::default() }).unset, [EFFORT_VAR]);
         // Nothing named: nothing changes.
         assert_eq!(tab_vars(&TabModels::default()), TabVars::default());
+    }
+
+    /// A team with agent files ("Decided 2026-11-28"): `CLAUDE_CODE_EFFORT_LEVEL` is never set,
+    /// even when the tab's effort and its subagents' are the same (it would beat every file's own
+    /// `effort`), and any value from the user, a profile or the project is taken out.
+    #[test]
+    fn a_team_with_agent_files_never_sets_the_effort_variable() {
+        let files = TabModels { model: Some("opus"), effort: Some("high"), subagent_model: Some("opus"), subagent_effort: Some("high"), agent_files: true };
+        assert!(!files.effort_pinned());
+        let v = tab_vars(&files);
+        assert!(!v.set.iter().any(|(n, _)| *n == EFFORT_VAR), "{v:?}");
+        assert_eq!(v.unset, [EFFORT_VAR]);
+        let v = tab_vars(&TabModels { effort: Some("low"), agent_files: true, ..TabModels::default() });
+        assert_eq!((v.set.as_slice(), v.unset.as_slice()), (&[][..], &[EFFORT_VAR][..]));
+        let mut env = vec![(OsString::from("CLAUDE_CODE_EFFORT_LEVEL"), OsString::from("max"))];
+        merge_tab_vars(&mut env, &v);
+        assert!(env.is_empty());
     }
 }
 

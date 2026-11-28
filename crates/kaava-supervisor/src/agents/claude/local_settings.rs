@@ -96,20 +96,20 @@ fn homes_from(own: &dyn Fn(&str) -> Option<std::ffi::OsString>, user_env: Option
 }
 
 /// `p` folded for comparison: canonical when it exists, `\` separators, no `\\?\`, lower case.
-fn fold(p: &Path) -> String {
+pub(crate) fn fold(p: &Path) -> String {
     let c = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = c.to_string_lossy().replace('/', "\\");
     s.trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase()
 }
 
 /// Whether `a` is `b` or inside it (folded paths).
-fn within(a: &str, b: &str) -> bool {
+pub(crate) fn within(a: &str, b: &str) -> bool {
     !b.is_empty() && (a == b || a.starts_with(&format!("{b}\\")))
 }
 
 /// Whether `p` exists and is a link of any kind: a symlink, a junction, any reparse point (on
 /// Windows every symlink and junction is a reparse point, so the attribute alone decides).
-fn is_link(p: &Path) -> bool {
+pub(crate) fn is_link(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     p.symlink_metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)

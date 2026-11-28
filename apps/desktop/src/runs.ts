@@ -13,6 +13,8 @@ import type { ProjectKey } from './state/projects';
 
 /** In `welcome.features` (with `persist`): the supervisor keeps playbooks and runs them. */
 export const FEATURE_PLAYBOOKS = 'playbooks';
+/** In `welcome.features`: a team's subagent files, written only as the user approved them (crates/kaava-ipc/src/agent_files.rs). */
+export const FEATURE_AGENT_FILES = 'agent_files';
 
 export type StepMode = 'ask' | 'plan' | 'delegate' | 'review';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'unknown';
@@ -34,6 +36,14 @@ export interface PlaybookStep {
   /** Its new tabs' subagents' (`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`). */
   subagent_model?: string;
   subagent_effort?: Effort;
+  /** Its new tabs' team uses the approved subagent files: no `CLAUDE_CODE_EFFORT_LEVEL`. */
+  agent_files?: boolean;
+}
+
+/** One subagent's own model and effort (by index; through the team's approved subagent files). */
+export interface SubagentPick {
+  model?: string;
+  effort?: Effort;
 }
 
 /** Team Builder's tree (crates/kaava-ipc/src/playbooks.rs `TeamSpec`): the lead, its team leads, their subagents. */
@@ -44,6 +54,8 @@ export interface TeamNode {
   subagent_model?: string;
   subagent_effort?: Effort;
   subagents: string[];
+  /** Subagent `i`'s own model and effort at `i` (shorter: the node's subagent defaults). */
+  picks?: SubagentPick[];
   /** A team lead in a Claude tab of its own (the lead always is one). */
   tab?: boolean;
   /** That tab in a worktree of its own (`claude --worktree`). */
@@ -55,7 +67,12 @@ export interface TeamSpec {
   lead: TeamNode;
   teams: TeamNode[];
   limits: { total: number; parallel: number };
+  /** Per-agent models through the approved subagent files in `.claude/agents/kaava/` (opted in). */
+  agent_files?: boolean;
 }
+
+/** The supervisor's last word on a project's agent files (`agent_files`, `agent_files_preview`, `agent_files_refused`), as sent. */
+export type AgentFilesReply = Record<string, unknown> & { type: 'agent_files' | 'agent_files_preview' | 'agent_files_refused' };
 
 /** Team Builder's sheet, for a project: a saved team (`id`), the Opus preset, or a new one. */
 export interface TeamOpen {
@@ -202,6 +219,10 @@ export const runsLink = {
   team: signal<TeamOpen | null>(null),
   /** Studio's last answer. */
   reply: signal<RunReply | null>(null),
+  /** The supervisor lists FEATURE_AGENT_FILES. */
+  filesOn: signal(false),
+  /** Its last answer about a project's agent files (the guided flow, ui/AgentFiles.tsx, reads it). */
+  files: signal<AgentFilesReply | null>(null),
   send: null as ((m: RunMsg) => void) | null,
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: null as ((raw: string) => boolean) | null,
@@ -217,7 +238,8 @@ export function connectRuns(send: ((m: RunMsg) => void) | null, features: readon
   const l = runsLink;
   l.send = on ? send : null;
   l.runs.value = new Map();
-  l.reply.value = null;
+  l.reply.value = l.files.value = null;
+  l.filesOn.value = on && features.includes(FEATURE_AGENT_FILES);
   l.on.value = on;
   if (!on) l.studio.value = l.team.value = null;
   const g = ++gen;

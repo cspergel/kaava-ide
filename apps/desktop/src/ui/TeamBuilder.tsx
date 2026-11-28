@@ -22,18 +22,22 @@
 // - **Describe:** the user's words go to a Claude tab as a request for a `kaava-team` block (their
 //   Enter sends it); the reply is read read-only from the transcript and loaded into the tree.
 // - **Save** keeps the team for this project as a preset (the playbook storage, the tree beside it).
-import type { JSX } from 'preact';
+// - **Per-agent models…** (optional, "Decided 2026-11-28"): a guided flow in a chunk of its own
+//   (ui/AgentFiles.tsx) that explains, turns on a model and effort per subagent, previews the
+//   subagent files Kaava would write, and writes them only on Approve.
+import type { ComponentType, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type Effort, type TeamNode, type TeamOpen, type TeamSpec } from '../runs';
 import { askTeamReply, bind, dryRun, openPreset, presetsFor, refusalWords, savePreset, startRun, tabWord } from '../state/runs';
 import {
-  addSub, addTeam, blocks, check, defaultCap, dropTeam, fromInfo, interview, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, modelWords, moveNode, opusPreset, pinned,
-  remove, rename, reparent, setLimits, setNode, stepOf, TEAM_EFFORTS, TEAM_MODELS, teamFixRequest, teamRequest, toPlaybook, warningWords, type Ref,
+  addSub, addTeam, blocks, check, defaultCap, dropTeam, fromInfo, interview, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, modelWords, moveNode, opusPreset, pickOf, pinned,
+  remove, rename, reparent, setLimits, setNode, setPick, stepOf, TEAM_EFFORTS, TEAM_MODELS, teamFixRequest, teamRequest, toPlaybook, warningWords, type Ref,
 } from '../state/teams';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
 import { rectOf } from './Popover';
+import type { Props as FilesProps } from './AgentFiles';
 import { TeamControls } from './TeamControls';
 import { folderKey } from '../state/projects';
 import studioCss from './studio.css?inline';
@@ -51,6 +55,8 @@ export const teamCounters = { sheet: 0 };
 
 const CAP_KEY = 'kaava.team.cap';
 const NEW_TAB = 0;
+/** A subagent's own picker: empty is its node's subagent model or effort. */
+const THEIRS: [string, string] = ['', "Its team's"];
 
 /** What this PC runs comfortably: the user's number, kept in this browser only (a convenience), else a first guess. */
 function storedCap(): number {
@@ -99,6 +105,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const [askTo, setAskTo] = useState(tabs[0]?.id ?? NEW_TAB);
   const [waiting, setWaiting] = useState<{ session: number; after: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [Files, setFiles] = useState<ComponentType<FilesProps> | null>(null);
   const root = useRef<HTMLElement>(null);
   const was = useRef<string | undefined>(undefined);
   const reply = runsLink.reply.value;
@@ -174,7 +181,9 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
     const who = t < 0 ? 'The lead' : n.label || `Team lead ${t + 1}`;
     const set = (patch: Partial<TeamNode>): void => setSpec(setNode(spec, t, patch));
     const tabbed = t < 0 || n.tab === true;
-    const hint = tabbed && !pinned(n) && n.effort;
+    // With agent files the lead's effort is the project's effortLevel (the flow's Approve), never a hint.
+    const viaFiles = t < 0 && spec.agent_files === true;
+    const hint = tabbed && !viaFiles && (!pinned(n) || spec.agent_files) && n.effort;
     const roomForTab = n.tab || spec.teams.filter((x) => x.tab).length < MAX_TEAM_TABS;
     return (
       <li
@@ -226,11 +235,14 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
             {t < 0 ? '' : '.'}
           </p>
         )}
-        {!tabbed && <p class="st-note">A subagent of the lead: its model and effort are asked in the lead's instructions, not set.</p>}
+        {viaFiles && n.effort && <p class="st-note">{n.effort === 'max' ? 'Max is no settings level: type /effort max in its tab (Kaava never types it).' : `${cap1(n.effort)} goes into the project's effortLevel when you approve the agent files.`}</p>}
+        {!tabbed && <p class="st-note">{spec.agent_files ? 'A subagent of the lead: its model and effort are in its approved agent file.' : "A subagent of the lead: its model and effort are asked in the lead's instructions, not set."}</p>}
         <ol class="tb-subs" aria-label={`${who}: subagents`}>
           {n.subagents.map((s, i) => (
             <li class="tb-sub" key={`s${t}.${i}`} draggable onDragStart={(e) => (e.stopPropagation(), setDrag({ t, s: i }))} onDragEnd={() => setDrag(null)} onKeyDown={(e) => keyMove(e, { t, s: i })}>
               <input class="grow" aria-label={`${who}: subagent ${i + 1}`} maxLength={MAX_TEAM_LABEL} value={s} onInput={(e) => setSpec(rename(spec, { t, s: i }, e.currentTarget.value))} />
+              {spec.agent_files && sel(`${who}: subagent ${i + 1} model`, pickOf(n, i).model ?? '', [THEIRS, ...models(pickOf(n, i).model).filter(([v]) => v)], (m) => setSpec(setPick(spec, { t, s: i }, { model: m || undefined })))}
+              {spec.agent_files && sel(`${who}: subagent ${i + 1} effort`, pickOf(n, i).effort ?? '', [THEIRS, ...efforts], (v) => setSpec(setPick(spec, { t, s: i }, { effort: (v || undefined) as Effort | undefined })))}
               <button type="button" class="icon-btn" aria-label={`Remove ${s || `subagent ${i + 1}`}`} onClick={() => setSpec(remove(spec, { t, s: i }))}>
                 <Icon name="x" />
               </button>
@@ -338,7 +350,13 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
               </button>
             )}
             <span class="st-note">Drag, or Alt+↑/↓, to reorder or move a subagent to another lead</span>
+            {runsLink.filesOn.value && !Files && (
+              <button type="button" class="btn" onClick={() => void import('./AgentFiles').then((m) => setFiles(() => m.AgentFiles))}>
+                Per-agent models…
+              </button>
+            )}
           </p>
+          {Files && <Files link={runsLink} folder={folder} spec={spec} isolate={warnings.some((w) => w.kind === 'shared_tree')} onSpec={setSpec} onClose={() => setFiles(null)} />}
           <p class="st-row">
             <label>
               {'Send out at most '}

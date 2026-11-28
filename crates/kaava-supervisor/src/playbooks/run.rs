@@ -99,6 +99,9 @@ pub struct StepRun {
     pub subagent_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_effort: Option<Effort>,
+    /// Its new tabs' team uses the approved subagent files: no `CLAUDE_CODE_EFFORT_LEVEL`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_files: bool,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     /// New tabs it starts (0: none): in `root`, with `profile`, isolated as `isolated` names them.
@@ -170,7 +173,7 @@ impl StepRun {
             To::New { count, .. } => (Target::Own, *count),
             To::Lead | To::Pick => (Target::Own, 0),
         };
-        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, model: None, subagent_model: None, subagent_effort: None, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
+        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, model: None, subagent_model: None, subagent_effort: None, agent_files: false, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
     }
 }
 

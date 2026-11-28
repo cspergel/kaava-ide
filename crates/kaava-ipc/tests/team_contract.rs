@@ -4,7 +4,7 @@
 //! and absent when empty, so a client that knows none of them reads every older message as before.
 use kaava_ipc::{
     ClientMsg, ServerMsg,
-    playbooks::{Effort, EnvLine, NewTab, PlannedStep, PlaybookInfo, PlaybookStep, Recipient, StepMode, TeamLimits, TeamNode, TeamSpec},
+    playbooks::{Effort, EnvLine, NewTab, PlannedStep, PlaybookInfo, PlaybookStep, Recipient, StepMode, SubagentPick, TeamLimits, TeamNode, TeamSpec},
 };
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ fn entries(side: &str) -> Vec<(String, Value)> {
 }
 
 fn node(label: &str) -> TeamNode {
-    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], tab: false, worktree: false }
+    TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: false, worktree: false }
 }
 
 fn opus(label: &str, effort: Effort, sub: Effort) -> TeamNode {
@@ -29,7 +29,7 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn lead_step() -> PlaybookStep {
-    PlaybookStep { id: "lead".into(), to: "new".into(), mode: StepMode::Ask, effort: Effort::High, when: "now".into(), text: "You lead.".into(), count: None, root: None, profile: None, model: Some("opus".into()), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Medium) }
+    PlaybookStep { id: "lead".into(), to: "new".into(), mode: StepMode::Ask, effort: Effort::High, when: "now".into(), text: "You lead.".into(), count: None, root: None, profile: None, model: Some("opus".into()), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Medium), agent_files: false }
 }
 
 fn server(name: &str) -> ServerMsg {
@@ -41,8 +41,12 @@ fn server(name: &str) -> ServerMsg {
             team: Some(Box::new(TeamSpec {
                 name: "Opus lead + Opus team".into(),
                 lead: TeamNode { subagents: vec!["Researcher".into()], ..opus("Lead", Effort::High, Effort::Medium) },
-                teams: vec![TeamNode { subagents: vec!["API".into(), "Database".into()], worktree: true, ..opus("Backend lead", Effort::Xhigh, Effort::Low) }, node("Planning lead")],
+                teams: vec![
+                    TeamNode { subagents: vec!["API".into(), "Database".into()], picks: vec![SubagentPick { model: Some("haiku".into()), effort: Some(Effort::Xhigh) }], worktree: true, ..opus("Backend lead", Effort::Xhigh, Effort::Low) },
+                    node("Planning lead"),
+                ],
                 limits: TeamLimits { total: 8, parallel: 3 },
+                agent_files: true,
             })),
             line: None,
             column: None,
@@ -58,7 +62,7 @@ fn server(name: &str) -> ServerMsg {
                 builtin: false,
                 updated: 1_795_700_000_000,
                 project: Some(r"C:\Work\App".into()),
-                team: Some(Box::new(TeamSpec { name: "Opus lead + Opus team".into(), lead: opus("Lead", Effort::High, Effort::Medium), teams: vec![], limits: TeamLimits { total: 6, parallel: 3 } })),
+                team: Some(Box::new(TeamSpec { name: "Opus lead + Opus team".into(), lead: opus("Lead", Effort::High, Effort::Medium), teams: vec![], limits: TeamLimits { total: 6, parallel: 3 }, agent_files: false })),
             }],
         },
         "run_plan" => {

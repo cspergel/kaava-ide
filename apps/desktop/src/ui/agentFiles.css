@@ -1,0 +1,13 @@
+/* Team Builder's per-agent models flow (ui/AgentFiles.tsx, its own chunk: added once through
+   adopt-css). Tokens only (K11); static, no animation. */
+.af { display: grid; gap: var(--k-space-2); padding: var(--k-space-3); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); }
+.af h3 { margin: 0; font-size: var(--k-fs-sm); }
+.af p { margin: 0; }
+.af ol { margin: 0; padding-left: var(--k-space-5); display: grid; gap: var(--k-space-1); }
+.af summary { cursor: pointer; font: var(--k-fs-sm) / 1.4 var(--k-font-mono); }
+.af pre {
+  margin: var(--k-space-1) 0 0; padding: var(--k-space-2); overflow-x: auto; max-height: 240px;
+  font: var(--k-fs-xs) / 1.4 var(--k-font-mono); background: var(--k-surface-2); border-radius: var(--k-radius-md);
+}
+.af .add { color: var(--k-status-done); }
+.af .del { color: var(--k-status-error); }

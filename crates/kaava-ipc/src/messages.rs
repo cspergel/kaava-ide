@@ -890,6 +890,30 @@ pub enum ClientMsg {
     /// Answered by `phone_devices` with its push's new status, or `pair_refused` (`no_device`,
     /// `no_push`). The desktop's alone (refused for the bridge).
     PhonePushTest { device_id: String },
+    // ---- Per-agent models through approved subagent files ("Decided 2026-11-28"; FEATURE_AGENT_FILES) ----
+    /// Optional ([`crate::FEATURE_AGENT_FILES`]): the project's agent files as Kaava wrote them,
+    /// and its recorded writes. Answered by [`ServerMsg::AgentFiles`]. Reads only.
+    AgentFiles { project: String },
+    /// Optional: the exact files team `team` would have in the project's `.claude/agents/kaava/`
+    /// (each file's full text and its diff), and the lead's effort as the project's `effortLevel`.
+    /// `isolate`: each definition gets `isolation: worktree` (the protection check found a shared
+    /// working tree). With `undo` (the id of the project's last write) instead of `team`, the
+    /// change is that write's undoing: every file back to exactly its bytes from before. Nothing is
+    /// written. Answered by [`ServerMsg::AgentFilesPreview`], or `agent_files_refused`.
+    AgentFilesPreview {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<Box<crate::playbooks::TeamSpec>>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        isolate: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<i64>,
+    },
+    /// Optional: the user approved the preview `token` names, and `files` are the texts they were
+    /// shown, every changed file's: written only if they are exactly the preview's and every file is
+    /// still as it was read; then the preview's `effortLevel` change. Answered by `agent_files`, or
+    /// `agent_files_refused`.
+    AgentFilesWrite { token: String, files: Vec<crate::agent_files::ApprovedFile> },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1492,4 +1516,19 @@ pub enum ServerMsg {
     /// After [`ClientMsg::PhonePush`]: the PC's VAPID key and whether this device's subscription
     /// is kept, or why the message changed nothing.
     PhonePush(crate::phone_push::PhonePushState),
+    // ---- Per-agent models through approved subagent files (FEATURE_AGENT_FILES) ----
+    /// The project's agent files: those Kaava wrote that are there now as it wrote them (`files`),
+    /// its recorded writes (newest first), and, after a write, what became of the lead's
+    /// `effortLevel` (`setting`, in words).
+    AgentFiles {
+        project: String,
+        files: Vec<String>,
+        writes: Vec<crate::agent_files::AgentFilesWrite>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setting: Option<String>,
+    },
+    /// The reply to [`ClientMsg::AgentFilesPreview`]: the change, for the user to approve.
+    AgentFilesPreview { preview: Box<crate::agent_files::AgentFilesPreview> },
+    /// Why agent files were not previewed or written (`message` in words).
+    AgentFilesRefused { reason: crate::agent_files::AgentFilesRefusal, message: String },
 }

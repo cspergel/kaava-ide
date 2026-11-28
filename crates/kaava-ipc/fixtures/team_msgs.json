@@ -7,10 +7,10 @@
       "team": { "name": "Opus lead + Opus team",
         "lead": { "label": "Lead", "model": "opus", "effort": "high", "subagent_model": "opus", "subagent_effort": "medium", "subagents": ["Researcher"], "tab": true },
         "teams": [
-          { "label": "Backend lead", "model": "opus", "effort": "xhigh", "subagent_model": "opus", "subagent_effort": "low", "subagents": ["API", "Database"], "tab": true, "worktree": true },
+          { "label": "Backend lead", "model": "opus", "effort": "xhigh", "subagent_model": "opus", "subagent_effort": "low", "subagents": ["API", "Database"], "picks": [{ "model": "haiku", "effort": "xhigh" }], "tab": true, "worktree": true },
           { "label": "Planning lead", "subagents": [] }
         ],
-        "limits": { "total": 8, "parallel": 3 } } } },
+        "limits": { "total": 8, "parallel": 3 }, "agent_files": true } } },
     { "name": "team_reply_refused", "json": { "type": "team_reply", "session_id": 3, "text": "{\"schema\": \"kaava.team/1\", \"name\": \"T\"}", "at": 1795700060000, "line": 1, "column": 40, "message": "missing field `lead`" } },
     { "name": "team_reply_none", "json": { "type": "team_reply", "session_id": 3 } },
     { "name": "playbooks", "json": { "type": "playbooks", "list": [

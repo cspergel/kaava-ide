@@ -100,6 +100,11 @@ pub struct PlaybookStep {
     pub subagent_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_effort: Option<Effort>,
+    /// Its new tabs use the team's approved subagent files ([`TeamSpec::agent_files`]): their
+    /// effort is the project's `effortLevel`, so `CLAUDE_CODE_EFFORT_LEVEL` is taken out (it would
+    /// beat every subagent file's own `effort`). New tabs only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_files: bool,
 }
 
 /// A playbook, as [`crate::ServerMsg::Playbooks`] lists it. `builtin`: one of the supervisor's own
@@ -125,8 +130,9 @@ pub struct PlaybookInfo {
 // user), and each one's subagents (labelled too), with a model and effort per node and two limits.
 // Kaava turns it into a playbook (a run of the M2 runner): the lead's new tab, each team lead's own
 // tab where the user chose one, and an interview prompt the user's Enter sends to the lead. Kaava
-// never turns on agent teams and never writes a subagent definition: a team lead without a tab of
-// its own is a subagent the lead starts, as the lead's instructions ask.
+// never turns on agent teams. A team lead without a tab of its own is a subagent the lead starts,
+// as the lead's instructions ask; Kaava writes subagent definitions for them only when the user
+// opts in and approves the exact files (`agent_files`, "Decided 2026-11-28").
 
 /// The schema line of a `kaava-team` block (Describe).
 pub const TEAM_SCHEMA: &str = "kaava.team/1";
@@ -143,7 +149,8 @@ pub const MAX_TEAM_AGENTS: u16 = 99;
 
 /// One node of the tree: the lead, or a team lead. `model` and `effort` are its own tab's (or, for a
 /// team lead without a tab, what the lead is asked to start it with); `subagent_model` and
-/// `subagent_effort` its subagents' (one model and effort per team for now); `subagents` their labels.
+/// `subagent_effort` its subagents' defaults; `subagents` their labels, and `picks` each one's own
+/// model and effort (by index; used through the team's approved subagent files).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamNode {
     pub label: String,
@@ -157,12 +164,25 @@ pub struct TeamNode {
     pub subagent_effort: Option<Effort>,
     #[serde(default)]
     pub subagents: Vec<String>,
+    /// Subagent `i`'s own model and effort at index `i` (shorter, or a field absent: the node's
+    /// `subagent_model` and `subagent_effort`). Never longer than `subagents`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<SubagentPick>,
     /// A team lead in a Claude tab of its own (the lead always is one).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tab: bool,
     /// That tab in a worktree of its own (`claude --worktree <name>`, the radar's Isolate path).
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree: bool,
+}
+
+/// One subagent's own model and effort (Team Builder's per-agent pickers, "Decided 2026-11-28").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 /// The team's limits: the most agents it sends out in all, and the most running at once.
@@ -180,6 +200,11 @@ pub struct TeamSpec {
     #[serde(default)]
     pub teams: Vec<TeamNode>,
     pub limits: TeamLimits,
+    /// The user opted in to per-agent models (`crate::agent_files`): its subagents are the
+    /// approved files in `.claude/agents/kaava/`, and its tabs start without
+    /// `CLAUDE_CODE_EFFORT_LEVEL`. Off: today's environment-only team.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_files: bool,
 }
 
 /// One variable a new tab's model and effort set (`value`) or take out (`value` absent: Claude

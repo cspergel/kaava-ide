@@ -103,6 +103,9 @@ pub use profiles::{FEATURE_PROFILES, Profile, ProfileRefusal, ProfileTemplate, P
 // A project's model and effort (the adapters plan, "Decided 2026-11-27": per-project model and effort).
 pub mod project_model;
 pub use project_model::FEATURE_PROJECT_MODEL;
+// Per-agent models through approved subagent files ("Decided 2026-11-28").
+pub mod agent_files;
+pub use agent_files::FEATURE_AGENT_FILES;
 // Project binders (their own block: docs/plans/2026-11-27-project-binders.md, §4).
 pub use binders::{BinderInfo, BinderRefusal, BinderRootInfo, BinderVia, FEATURE_BINDERS, MAX_BINDER_ROOTS, MAX_BINDERS, MAX_WORKTREES, MemberWorktree, MembershipEntry, RootRepo, WorktreeEntry, WorktreeRepo};
 // Push channels and the trigger feed (their own block: the phone companion plan, Part 1).

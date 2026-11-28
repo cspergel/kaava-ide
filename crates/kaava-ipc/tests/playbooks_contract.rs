@@ -36,7 +36,7 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn step(id: &str, to: &str, mode: StepMode, effort: Effort, when: &str, text: &str) -> PlaybookStep {
-    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None, model: None, subagent_model: None, subagent_effort: None }
+    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None, model: None, subagent_model: None, subagent_effort: None, agent_files: false }
 }
 
 #[allow(clippy::too_many_arguments)]

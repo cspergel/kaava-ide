@@ -11,10 +11,13 @@
 //   it in that tab with `/effort` (Kaava never types it). `pinned` says which.
 // - **A team lead with a tab of its own** is a step of the run: its own new tab (or isolated one,
 //   `claude --worktree`), started on the user's click. Without one, it is a subagent the lead starts,
-//   as the lead's instructions ask (its model and effort asked, not enforced). Per-subagent models
-//   are deferred (the plan's question): subagents share one model and effort per team.
+//   as the lead's instructions ask (its model and effort asked, not enforced). Subagents share
+//   their node's subagent model and effort, unless the user opted in to **per-agent models**
+//   ("Decided 2026-11-28"): then each subagent may have its own (`picks`, by index, moved with it),
+//   written into an approved Claude Code subagent file (ui/AgentFiles.tsx), and the team's tabs
+//   start without `CLAUDE_CODE_EFFORT_LEVEL` (`agent_files` on each step).
 // - **The lead's interview prompt** fills the composer at launch; the user's Enter sends it.
-import type { Effort, PlaybookInfo, TeamNode, TeamSpec } from '../runs';
+import type { Effort, PlaybookInfo, SubagentPick, TeamNode, TeamSpec } from '../runs';
 
 /** The caps (crates/kaava-ipc/src/playbooks.rs). */
 export const MAX_TEAM_LEADS = 6;
@@ -75,9 +78,29 @@ export function rename(spec: TeamSpec, r: Ref, label: string): TeamSpec {
   return withNode(spec, r.t, (n) => (r.s === undefined ? { ...n, label: l } : { ...n, subagents: n.subagents.map((x, i) => (i === r.s ? l : x)) }));
 }
 
+/** Subagent `s`'s own model and effort (empty: its node's subagent model and effort). */
+export const pickOf = (n: TeamNode, s: number): SubagentPick => n.picks?.[s] ?? {};
+
+/** `n` with `picks` (padded by index), trailing empty ones dropped, and no `picks` at all when none is left. */
+function withPicks(n: TeamNode, picks: SubagentPick[]): TeamNode {
+  const out = picks.map((p) => ({ ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) }));
+  while (out.length > 0 && !out[out.length - 1].model && !out[out.length - 1].effort) out.pop();
+  const { picks: _, ...rest } = n;
+  return out.length > 0 ? { ...rest, picks: out } : rest;
+}
+
+const padded = (n: TeamNode): SubagentPick[] => n.subagents.map((_, i) => pickOf(n, i));
+
+/** Subagent `r`'s own model or effort picked ('' for a model: the node's again). */
+export function setPick(spec: TeamSpec, r: Ref, patch: SubagentPick): TeamSpec {
+  if (r.s === undefined) return spec;
+  const s = r.s;
+  return withNode(spec, r.t, (n) => (s < n.subagents.length ? withPicks(n, padded(n).map((p, i) => (i === s ? { ...p, ...patch } : p))) : n));
+}
+
 /** Takes node `r` out: a team lead with its subagents, or one subagent. The lead stays. */
 export function remove(spec: TeamSpec, r: Ref): TeamSpec {
-  if (r.s !== undefined) return withNode(spec, r.t, (n) => ({ ...n, subagents: n.subagents.filter((_, i) => i !== r.s) }));
+  if (r.s !== undefined) return withNode(spec, r.t, (n) => withPicks({ ...n, subagents: n.subagents.filter((_, i) => i !== r.s) }, padded(n).filter((_, i) => i !== r.s)));
   return r.t < 0 ? spec : { ...spec, teams: spec.teams.filter((_, i) => i !== r.t) };
 }
 
@@ -114,8 +137,10 @@ export function moveNode(spec: TeamSpec, r: Ref, by: -1 | 1): TeamSpec | null {
   const j = r.s + by;
   if (j >= 0 && j < n.subagents.length) {
     const subs = [...n.subagents];
+    const picks = padded(n);
     [subs[r.s], subs[j]] = [subs[j], subs[r.s]];
-    return withNode(spec, r.t, (x) => ({ ...x, subagents: subs }));
+    [picks[r.s], picks[j]] = [picks[j], picks[r.s]];
+    return withNode(spec, r.t, (x) => withPicks({ ...x, subagents: subs }, picks));
   }
   const to = r.t + by;
   if (to < -1 || to >= spec.teams.length) return null;
@@ -129,11 +154,14 @@ export function reparent(spec: TeamSpec, r: Ref, to: number, at?: number): TeamS
   if (r.s === undefined || !from || !dest || to === r.t || dest.subagents.length >= MAX_TEAM_SUBAGENTS) return null;
   const label = from.subagents[r.s];
   if (label === undefined) return null;
+  const pick = pickOf(from, r.s);
   const out = remove(spec, r);
   return withNode(out, to, (n) => {
     const subs = [...n.subagents];
+    const picks = padded(n);
     subs.splice(at ?? subs.length, 0, label);
-    return { ...n, subagents: subs };
+    picks.splice(at ?? picks.length, 0, pick);
+    return withPicks({ ...n, subagents: subs }, picks);
   });
 }
 
@@ -151,7 +179,13 @@ export function dropTeam(spec: TeamSpec, from: number, to: number): TeamSpec {
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 /** "Opus at high effort"; "Claude's default model at medium effort". */
 export const modelWords = (model?: string, effort?: Effort): string => `${model ? cap(model) : "Claude's default model"}${effort ? ` at ${effort} effort` : ''}`;
-const names = (n: TeamNode): string => (n.subagents.length > 0 ? n.subagents.join(', ') : 'none named yet');
+const names = (n: TeamNode): string => {
+  if (n.subagents.length === 0) return 'none named yet';
+  return n.subagents.map((s, i) => {
+    const p = pickOf(n, i);
+    return p.model || p.effort ? `${s} (${modelWords(p.model ?? n.subagent_model, p.effort ?? n.subagent_effort)})` : s;
+  }).join(', ');
+};
 
 /**
  * Whether node `n`'s own effort goes in its tab's `CLAUDE_CODE_EFFORT_LEVEL` (the supervisor's
@@ -181,6 +215,7 @@ export function interview(spec: TeamSpec, goal = ''): string {
     '3. Wait for my go-ahead before you delegate, start a subagent or edit anything.',
   ];
   if (spec.teams.some((t) => t.tab)) lines.push('The team leads in their own tabs take their tasks from me: once I agree to the plan, write each one\'s task as a message I can send to it.');
+  if (spec.agent_files) lines.push('Each subagent (and each team lead you start) has its own definition in .claude/agents/kaava/, named kaava-<its label>: start it by that name, so it runs with its own model and effort.');
   if (goal.trim()) lines.push('', `The goal, as I put it: ${goal.trim()}`);
   return lines.join('\n');
 }
@@ -205,6 +240,7 @@ export function toPlaybook(spec: TeamSpec, folder: string | undefined, goal = ''
     ...(n.model ? { model: n.model } : {}),
     ...(n.subagent_model ? { subagent_model: n.subagent_model } : {}),
     ...(n.subagent_effort ? { subagent_effort: n.subagent_effort } : {}),
+    ...(spec.agent_files ? { agent_files: true } : {}),
     when: 'now',
     text,
   });

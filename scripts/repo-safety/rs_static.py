@@ -341,8 +341,16 @@ S5_WRITES = ["fs::write", "File::create", "OpenOptions", "fs::rename", "remove_f
 # accepted ("Decided 2026-11-27 (the user): per-project model and effort", the adapters plan): one key
 # written into a project's `.claude/settings.local.json`, only after the user approves the exact diff,
 # never a global or committed settings file (agents/claude/local_settings.rs; tests/parity_claude.rs
-# holds who calls it). Any other write fails S5s.
-S5_ALLOWED = {("worktree.rs", "add_ignore"), ("local_settings.rs", "write_approved")}
+# holds who calls it). The third, decided 2026-11-28 (the user): a Team Builder team's subagent files,
+# written into the project's `.claude/agents/kaava/` folder only after the user approved their exact
+# texts, never a file Kaava didn't write (agents/claude/agent_files.rs; tests/parity_claude.rs holds
+# who calls it). Each is named by its file's path, so a function of the same name anywhere else is no
+# exception. Any other write fails S5s.
+S5_ALLOWED = {
+    ("crates/kaava-supervisor/src/agents/claude/worktree.rs", "add_ignore"),
+    ("crates/kaava-supervisor/src/agents/claude/local_settings.rs", "write_approved"),
+    ("crates/kaava-supervisor/src/agents/claude/agent_files.rs", "write_files_approved"),
+}
 
 
 def enclosing_fn(code: str, pos: int) -> str:
@@ -365,7 +373,10 @@ S5_EXTRA = ["crates/kaava-supervisor/src/usage/snippet.rs", "crates/kaava-superv
             "crates/kaava-supervisor/src/usage/attrib.rs",
             # A project's model and effort: it reads the project's Claude settings and hands the one
             # approved write to local_settings.rs; it writes nothing itself.
-            "crates/kaava-supervisor/src/project_model.rs"]
+            "crates/kaava-supervisor/src/project_model.rs",
+            # A team's subagent files: it previews them and hands the approved write to
+            # agents/claude/agent_files.rs; it writes nothing itself (its record is state.db's).
+            "crates/kaava-supervisor/src/agent_files.rs", "crates/kaava-supervisor/src/state/agent_files.rs"]
 
 
 def s5_static(root: Path = REPO) -> Result:
@@ -382,13 +393,13 @@ def s5_static(root: Path = REPO) -> Result:
             for m in re.finditer(re.escape(t), code):
                 where = f"{p.relative_to(root).as_posix()}:{code.count(chr(10), 0, m.start()) + 1}: {t}"
                 fn = enclosing_fn(code, m.start())
-                (allowed if (p.name, fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
+                (allowed if (p.relative_to(root).as_posix(), fn) in S5_ALLOWED else hits).append(f"{where} (in fn {fn})")
     details = [f"{len(files)} files scanned (with {RADAR_MODULE}/ and {BINDERS_MODULE}/)"] + hits[:20]
-    details += [f"allowed (the user's decisions: the .gitignore rule, the approved settings.local.json key): {a}" for a in allowed]
-    return Result("S5s", "Claude modules write nothing but the consented .gitignore rule and the approved settings.local.json key (static half of S5)",
+    details += [f"allowed (the user's decisions: the .gitignore rule, the approved settings.local.json key, the approved agent files): {a}" for a in allowed]
+    return Result("S5s", "Claude modules write nothing but the consented .gitignore rule, the approved settings.local.json key and the approved agent files (static half of S5)",
                   "PASS" if not hits else "FAIL",
                   f"No filesystem write call ({', '.join(S5_WRITES)}) in {CLAUDE_MODULE}/, {RADAR_MODULE}/, {BINDERS_MODULE}/ or {', '.join(S5_EXTRA)} outside #[cfg(test)], except "
-                  f"{', '.join(f'{a}::{b}' for a, b in sorted(S5_ALLOWED))}",
+                  f"{', '.join(f'{a.rsplit("/", 1)[-1]}::{b}' for a, b in sorted(S5_ALLOWED))}",
                   details=details, numbers={"hits": len(hits), "allowed": len(allowed)})
 
 

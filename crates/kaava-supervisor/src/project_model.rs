@@ -174,6 +174,11 @@ struct Pending {
 /// The previews shown, by token: a write needs one, once.
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
+/// Tests that hold previews in [`PENDING`] take turns (this module's, and `agent_files`'s, whose
+/// previews hold one here for the lead's effort).
+#[cfg(test)]
+pub(crate) static TEST_TURN: Mutex<()> = Mutex::new(());
+
 /// The file is tracked by git: committed, staged, or deleted from the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tracked;
@@ -347,7 +352,7 @@ mod tests {
     }
 
     /// The previews are one list: its tests take turns.
-    static HELD: Mutex<()> = Mutex::new(());
+    use super::TEST_TURN as HELD;
 
     fn held_tokens() -> Vec<String> {
         PENDING.lock().unwrap().iter().map(|p| p.token.clone()).collect()

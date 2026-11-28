@@ -21,6 +21,9 @@
 
 // Claude Code as an `agents::Adapter` (the adapters plan, Part A).
 pub mod adapter;
+// A Team Builder team's subagent files, written only as the user approved them ("Decided
+// 2026-11-28"): the project's `.claude/agents/kaava/`.
+pub mod agent_files;
 pub mod brief;
 // Build and test runs in the transcript (the Spy plan, Task 11).
 pub mod checks;

@@ -1,0 +1,26 @@
+{
+  "client": [
+    { "name": "agent_files", "json": { "type": "agent_files", "project": "C:\\Work\\Shop" } },
+    { "name": "agent_files_preview", "json": { "type": "agent_files_preview", "project": "C:\\Work\\Shop", "isolate": true,
+      "team": { "name": "Shop", "lead": { "label": "Lead", "model": "opus", "effort": "high", "subagent_model": "opus", "subagent_effort": "medium", "subagents": ["Researcher"], "picks": [{ "model": "haiku", "effort": "low" }], "tab": true },
+        "teams": [], "limits": { "total": 6, "parallel": 3 }, "agent_files": true } } },
+    { "name": "agent_files_undo", "json": { "type": "agent_files_preview", "project": "C:\\Work\\Shop", "undo": 4 } },
+    { "name": "agent_files_write", "json": { "type": "agent_files_write", "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab",
+      "files": [{ "file": "kaava-researcher.md", "text": "---\nname: kaava-researcher\n---\n" }, { "file": "kaava-old.md", "text": "" }] } }
+  ],
+  "server": [
+    { "name": "agent_files", "json": { "type": "agent_files", "project": "C:\\Work\\Shop", "files": [".gitignore", "kaava-researcher.md"],
+      "writes": [{ "id": 4, "project": "C:\\Work\\Shop", "files": [".gitignore", "kaava-researcher.md"], "at": 1795700100000, "undoable": true }],
+      "setting": "effortLevel is now high in C:\\Work\\Shop\\.claude\\settings.local.json" } },
+    { "name": "agent_files_preview", "json": { "type": "agent_files_preview", "preview": { "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "folder": "C:\\Work\\Shop\\.claude\\agents\\kaava",
+      "files": [
+        { "file": "kaava-researcher.md", "agent": "kaava-researcher", "action": "create", "text": "---\nname: kaava-researcher\n---\n", "diff": [{ "op": "+", "text": "---" }, { "op": "+", "text": "name: kaava-researcher" }, { "op": "+", "text": "---" }] },
+        { "file": "kaava-old.md", "agent": "kaava-old", "action": "remove", "text": "", "diff": [{ "op": "-", "text": "---" }] }
+      ],
+      "unchanged": [".gitignore"],
+      "setting": { "token": "1b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "project": "C:\\Work\\Shop", "file": "C:\\Work\\Shop\\.claude\\settings.local.json", "key": "effortLevel", "value": "high", "creates": true, "diff": [{ "op": "+", "text": "{" }], "git": "ignored", "expires_at": 1795700400000 },
+      "git": "not_ignored", "expires_at": 1795700400000 } } },
+    { "name": "agent_files_refused", "json": { "type": "agent_files_refused", "reason": "foreign", "message": "C:\\Work\\Shop\\.claude\\agents\\kaava\\kaava-api.md is there and Kaava didn't write it" } },
+    { "name": "agent_files_refused_unknown", "json": { "type": "agent_files_refused", "reason": "a_newer_reason", "message": "m" } }
+  ]
+}

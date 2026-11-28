@@ -13,7 +13,7 @@
 //   showing it is not drawn again.
 // Only types from runs.ts: a value import of it from this chunk, which main loads, makes the build
 // split Preact's hooks out of the main bundle (k7.test.ts). The link is handed in (`bind`).
-import type { PlaybookInfo, PlaybookReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState, TeamNode, TeamReply, TeamSpec } from '../runs';
+import type { AgentFilesReply, PlaybookInfo, PlaybookReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState, TeamNode, TeamReply, TeamSpec } from '../runs';
 import { folderKey } from './projects';
 import type { Store } from './store';
 
@@ -49,11 +49,13 @@ export function checkRun(r: unknown): RunView | null {
 }
 
 const optBool = (v: unknown): boolean => v === undefined || typeof v === 'boolean';
+const pickOk = (p: unknown): boolean => isObj(p) && optStr(p.model) && optStr(p.effort);
 const nodeOk = (n: unknown): n is TeamNode =>
-  isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree);
+  isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree) &&
+  (n.picks === undefined || (Array.isArray(n.picks) && n.picks.length <= n.subagents.length && n.picks.every(pickOk)));
 /** A team's tree, checked whole (null: not one); the supervisor's parser has checked its caps. */
 export function checkTeam(t: unknown): TeamSpec | null {
-  if (!isObj(t) || !isStr(t.name) || !nodeOk(t.lead) || !Array.isArray(t.teams) || !t.teams.every(nodeOk) || !isObj(t.limits) || !isNum(t.limits.total) || !isNum(t.limits.parallel)) return null;
+  if (!isObj(t) || !isStr(t.name) || !nodeOk(t.lead) || !Array.isArray(t.teams) || !t.teams.every(nodeOk) || !isObj(t.limits) || !isNum(t.limits.total) || !isNum(t.limits.parallel) || !optBool(t.agent_files)) return null;
   return t as unknown as TeamSpec;
 }
 
@@ -158,6 +160,12 @@ export function take(raw: string): boolean {
       break;
     case 'team_reply':
       if (isNum(m.session_id) && optStr(m.text) && optNum(m.at) && optNum(m.line) && optNum(m.column) && optStr(m.message) && (m.team === undefined || checkTeam(m.team))) l.reply.value = m as unknown as TeamReply;
+      break;
+    // A team's agent files (FEATURE_AGENT_FILES): the guided flow (ui/AgentFiles.tsx) checks and shows them.
+    case 'agent_files':
+    case 'agent_files_preview':
+    case 'agent_files_refused':
+      l.files.value = m as AgentFilesReply;
       break;
     case 'run_refused': {
       if (!isStr(m.reason) || !optStr(m.detail)) break;

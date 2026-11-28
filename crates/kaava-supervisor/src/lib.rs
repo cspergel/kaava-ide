@@ -1,3 +1,5 @@
+// A Team Builder team's approved subagent files ("Decided 2026-11-28").
+pub mod agent_files;
 pub mod agents;
 pub mod backlog;
 // Project binders (docs/plans/2026-11-27-project-binders.md).

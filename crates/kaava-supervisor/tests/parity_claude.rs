@@ -103,7 +103,8 @@ fn a_profile_changes_the_environment_only() {
 /// never global settings"), over the source:
 /// - `write_approved` is called from one place, `project_model::write`, which takes the plan the
 ///   preview held under the token the client sent, and only then writes; `project_model::write` is
-///   reached only from the `claude_setting_write` arm;
+///   reached only from the `claude_setting_write` arm, and from `agent_files::write` with the token
+///   its own approved preview held for the lead's effort ("Decided 2026-11-28");
 /// - the file it writes is the constant `settings.local.json`, under the project's `.claude`; no code
 ///   names `settings.json` to write, and no other code names `settings.local.json`;
 /// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere.
@@ -138,9 +139,15 @@ fn the_only_claude_settings_write_is_the_approved_one() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
-    assert_eq!(calls.len(), 2, "{calls:#?}");
+    assert_eq!(calls.len(), 3, "{calls:#?}");
     assert!(calls.iter().any(|c| c.starts_with("project_model.rs:")), "{calls:#?}");
     assert!(calls.iter().any(|c| c.starts_with("server.rs:") && c.contains("ClientMsg::ClaudeSettingWrite { token }")), "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("agent_files.rs:")), "{calls:#?}");
+    // There: only after the agent files' own token was taken, the texts checked and the files written.
+    let af = std::fs::read_to_string(src.join("agent_files.rs")).unwrap();
+    let body = body_of(&af, "write");
+    let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("{needle}:\n{body}"));
+    assert!(at("p.token == token") < at("matches(&p.plan, sent)") && at("matches(&p.plan, sent)") < at("write_files_approved(&p.plan") && at("write_files_approved(&p.plan") < at("project_model::write(store, t)"), "{body}");
     // In `write`: the token's plan is taken (and so spent) before the write, and the write is of it.
     let pm = std::fs::read_to_string(src.join("project_model.rs")).unwrap();
     let body = body_of(&pm, "write");
@@ -167,4 +174,52 @@ fn the_scan_sees_code_and_skips_comments_and_tests() {
     // A test-only helper above the code does not end the scan.
     let lines = code("#[cfg(test)]\nfn helper() {}\nlet b = \"--worktree\";\n#[cfg(test)]\nmod tests {}");
     assert!(lines.iter().any(|l| l.contains("--worktree")), "{lines:?}");
+}
+
+/// The team's subagent files ("Decided 2026-11-28 (the user): Kaava may write subagent definition
+/// files into the project's `.claude/agents/kaava/` folder only after the user approves the exact
+/// file contents"), over the source:
+/// - `write_files_approved` is called from one place, `agent_files::write`, after the token's plan
+///   is taken and the texts the client sent back are checked to be exactly the plan's; that is
+///   reached only from the `agent_files_write` arm;
+/// - the folder is the project's `.claude\agents\kaava` (a constant), and nothing builds an
+///   `--agents` flag: `claude` still starts exactly as typed.
+#[test]
+fn the_only_agent_files_write_is_the_approved_one() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut calls = Vec::new();
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(f).unwrap();
+        for (n, line) in code(&text).iter().enumerate() {
+            if line.contains("write_files_approved(") && !line.contains("fn write_files_approved(") {
+                calls.push(format!("{rel}:{}", n + 1));
+            }
+            if line.contains("agent_files::write(") {
+                calls.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+            }
+            // Claude's `--agents` flag, exactly (the echo bench's own `--agents` option, in `bin/`, is not Claude's).
+            if line.contains("\"--agents\"") && !rel.starts_with("bin/") {
+                found.push(format!("{rel}:{}: --agents", n + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(calls.len(), 2, "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("agent_files.rs:")), "{calls:#?}");
+    assert!(calls.iter().any(|c| c.starts_with("server.rs:") && c.contains("ClientMsg::AgentFilesWrite { token, files }")), "{calls:#?}");
+    let af = std::fs::read_to_string(src.join("agent_files.rs")).unwrap();
+    let body = body_of(&af, "write");
+    let (take, check, write) = (body.find("p.token == token").expect("the token's plan"), body.find("matches(&p.plan, sent)").expect("the texts checked"), body.find("write_files_approved(&p.plan").expect("the plan's write"));
+    assert!(take < check && check < write, "the write must come after the token and the texts are checked:\n{body}");
+    assert!(body.find("expires_at").is_some_and(|e| e < write), "an expired token must not write:\n{body}");
+    let pure = std::fs::read_to_string(src.join("agents/claude/agent_files.rs")).unwrap();
+    let locate = body_of(&pure, "locate");
+    assert!(locate.contains("project.join(\".claude\")") && locate.contains("join(\"agents\")") && locate.contains("join(AGENT_FILES_DIR)"), "{locate}");
+    // The write re-checks the folder and each file's name before a byte goes in.
+    let w = body_of(&pure, "write_files_approved");
+    assert!(w.find("locate(&plan.project").unwrap() < w.find("fs::write").unwrap() && w.contains("name_ok_file(&c.file)"), "{w}");
 }

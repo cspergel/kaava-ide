@@ -11,6 +11,7 @@
 //! The persistence research (docs/research/2026-11-25-persistence-privacy.md) has the measurements
 //! behind every setting.
 
+pub mod agent_files;
 pub mod db;
 pub mod expiry;
 pub mod guard;
