@@ -51,6 +51,29 @@ export const reviewMsg = {
   approve: (session_id: SessionId): ReviewClientMsg => ({ type: 'review_approve', session_id }),
 };
 
+/**
+ * A closed card's last review is kept this long (memory only), so the card opened again within it
+ * draws that review at once (gate V6, "a card seen before"), then the supervisor's new one as soon
+ * as it comes. The supervisor drops its own copy when the card collapses (RV11). No timer: an old
+ * one is dropped when looked at.
+ */
+export const REVIEW_KEEP_MS = 60_000;
+
+const kept = new Map<SessionId, { review: Record<string, unknown>; at: number }>();
+
+/** Session `id`'s card closed at `now`, showing `review`: kept for REVIEW_KEEP_MS. */
+export function keepReview(id: SessionId, review: Record<string, unknown>, now: number): void {
+  for (const [k, v] of kept) if (now - v.at > REVIEW_KEEP_MS) kept.delete(k);
+  kept.set(id, { review, at: now });
+}
+
+/** The review kept for session `id`, if its card closed within REVIEW_KEEP_MS of `now` (taken: kept once). */
+export function keptReview(id: SessionId, now: number): Record<string, unknown> | null {
+  const k = kept.get(id);
+  kept.delete(id);
+  return k && now - k.at <= REVIEW_KEEP_MS ? k.review : null;
+}
+
 /** Reviewed: an Approve, and nothing since. */
 export const isReviewed = (mark: ReviewMark | undefined): boolean => mark?.reviewed_at !== undefined && mark.unreviewed_since === undefined;
 
@@ -80,5 +103,8 @@ export function takeReview(store: Pick<Store, 'review'>, m: ReviewServerMsg, fee
       r.current.value = null;
     }
   });
-  if (m.type === 'reviewed') feed({ type: 'reviewed', at: m.at, session: m.session_id });
+  if (m.type === 'reviewed') {
+    kept.delete(m.session_id); // what it showed is reviewed now
+    feed({ type: 'reviewed', at: m.at, session: m.session_id });
+  }
 }

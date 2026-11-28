@@ -205,6 +205,10 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
   - Trace: `perf-trace-cpu\run-usage-perftest-bf1b317-r1.trace.json`.
 - **Not measured:** U3-U6 and U8-U11 (their benches and tests).
 
+**Fixed since, 2026-11-28 (branch `worktree-agent-ac8921a7b9f1507dc`; U1 fixed, awaiting re-measure):**
+- **The page:** each `usage` made a new view, so the status-bar segment and the rail redrew once a second, whatever they said. Now `state/usage.ts` `view` keeps the old view, its segment and its cards' map while their words are the same. A redraw comes only when the words shown change ("$18.40" to "$18.41", "22 k" to "23 k"). There is still no timer. Test: `usage.test.ts`, "draws the meter and the cards again only when their words change".
+- **The supervisor:** the Spy parsed each call's line twice, once for its events and once for its usage (every assistant line carries usage). It now parses the line once and takes the usage from that parse (`usage::record::from_value`; test `a_parsed_lines_usage_is_its_own_parse`). The usage thread's own work is unchanged: it already runs on a change only, at most once a second. Its 1 s send pace is what U7's linked-tab latency needs.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

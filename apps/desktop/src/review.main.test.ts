@@ -158,4 +158,39 @@ describe("main.ts's review block", () => {
     (await card(3)).click();
     expect(ws.reviews()).toEqual(['watch_reviews', 'review_open 2', 'review_close 2', 'review_open 3', 'review_close 3']);
   });
+
+  it('draws a card seen in the last minute from its last review at once, then asks for the new one (V6)', async () => {
+    // The clock moved on by `skew` (the real one runs too: the waits below use it).
+    const real = Date.now.bind(Date);
+    let skew = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + skew);
+    const ws = await start(['review']);
+    ws.receive({ type: 'sessions', sessions: [claude(1), claude(2, false)] });
+    const drawn = (): boolean => document.querySelector('#rail section.review .rv-sec[data-sec="changes"]') !== null;
+    const collapse = async (): Promise<void> => {
+      (await card(2)).click();
+      await vi.waitFor(async () => ((await card(2)).getAttribute('aria-expanded') === 'false' ? true : Promise.reject(new Error('still expanded'))), { timeout: 2000, interval: 5 });
+      await new Promise((ok) => setTimeout(ok, 50)); // the slot's own cleanup, after its unmount
+    };
+    (await reviewable(2)).click();
+    ws.receive({ ...SHARED, session_id: 2 });
+    await vi.waitFor(() => (drawn() ? true : Promise.reject(new Error('not drawn'))), { timeout: 5000, interval: 5 });
+    await collapse();
+    // Seen 30 s ago: drawn from its last review with no message from the supervisor, which is
+    // asked for the new one.
+    skew += 30_000;
+    const sent = ws.reviews().length;
+    (await card(2)).click();
+    await vi.waitFor(() => (drawn() ? true : Promise.reject(new Error('the card seen before is not drawn at once'))), { timeout: 500, interval: 5 });
+    expect(ws.reviews().slice(sent)).toEqual(['review_open 2']);
+    await collapse();
+    // Closed over a minute ago: the shell ("Reading the review…") until the supervisor's comes.
+    skew += 61_000;
+    (await card(2)).click();
+    await review();
+    await new Promise((ok) => setTimeout(ok, 50));
+    expect(drawn(), 'a review kept past its minute').toBe(false);
+    ws.receive({ ...SHARED, session_id: 2 });
+    await vi.waitFor(() => (drawn() ? true : Promise.reject(new Error('not drawn'))), { timeout: 2000, interval: 5 });
+  }, 15_000);
 });

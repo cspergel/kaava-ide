@@ -42,7 +42,7 @@ import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } fr
 import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
 import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
-import { FEATURE_COMPOSE, FEATURE_REVIEW, reviewMsg, takeReview } from './review';
+import { FEATURE_COMPOSE, FEATURE_REVIEW, keepReview, keptReview, reviewMsg, takeReview } from './review';
 // The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
 import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
 // The quota forecaster (FEATURE_USAGE; usage.ts, state/usage.ts).
@@ -2512,14 +2512,23 @@ const actions: Actions = {
     if (!r.on.peek()) return;
     const was = r.open.peek();
     if (was === id) return;
-    if (was !== null) send(reviewMsg.close(was));
-    r.current.value = null; // nothing is drawn from it while no card is open for it
+    const now = Date.now();
+    const shown = r.current.peek();
+    if (was !== null) {
+      if (shown?.session === was) keepReview(was, shown.review, now);
+      send(reviewMsg.close(was));
+    }
+    // A card seen within REVIEW_KEEP_MS draws its last review at once (V6), the new one when it comes.
+    const kept = keptReview(id, now);
+    r.current.value = kept ? { session: id, review: kept } : null;
     r.open.value = id;
     send(reviewMsg.open(id));
   },
   reviewClose: (id) => {
     const r = store.review;
     if (r.open.peek() !== id) return;
+    const shown = r.current.peek();
+    if (shown?.session === id) keepReview(id, shown.review, Date.now());
     r.open.value = null;
     r.current.value = null;
     send(reviewMsg.close(id));
