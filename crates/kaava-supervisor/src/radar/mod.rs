@@ -113,6 +113,9 @@ struct State {
     /// The thread is in its wait, and the timer it armed (tests' probe: what it owes, gate X2).
     parked: bool,
     armed: Option<Duration>,
+    /// Run once in the thread's next unlocked window (tests: a feed landing there).
+    #[cfg(test)]
+    in_window: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// The radar (see the module docs).
@@ -447,6 +450,9 @@ fn run(me: &Weak<Radar>) {
         if let Some(c) = st.checks.iter().map(|c| c.at + PROMPT_SETTLE).min() {
             soon(Duration::from_millis(c.saturating_sub(now)));
         }
+        #[cfg(test)]
+        let in_window = st.in_window.take();
+        let owed = st.changed;
         drop(st);
         if let Some(hook) = radar.on_prompt.get() {
             for root in &prompt {
@@ -460,12 +466,18 @@ fn run(me: &Weak<Radar>) {
                 }
             }
         }
+        #[cfg(test)]
+        if let Some(f) = in_window {
+            f();
+        }
         let mut st = radar.lock();
         if st.stop {
             return;
         }
-        // A feed's change since the unlock is not missed: it set `changed` under the lock.
-        let pending = st.changed && next.is_none();
+        // A feed's change, or a Spy read with a change held, since the unlock is not missed: each
+        // set its flag under the lock, but its wake found no waiter, and `next` (a held change's
+        // bound, say) knows nothing of it. A change held back for RUN_EVERY is in `next` already.
+        let pending = (st.changed && !owed) || (st.reread && st.disk.waiting());
         let parks = !pending && next.is_none_or(|d| !d.is_zero());
         (st.parked, st.armed) = (parks, next);
         let mut st = match next {
@@ -914,6 +926,129 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(1_000));
         assert_eq!((radar.counts().1, spy.lock().unwrap().1), (w, asked), "a wake or a Spy ask with nothing pending");
+        radar.stop();
+    }
+
+    /// Session 3's Spy behind (read to 0) while a change of `src\a.rs` is due: held for it, and the
+    /// thread settled on its one timer, the bound.
+    fn hold(radar: &Arc<Radar>, now: &AtomicU64, spy: &FakeSpy) {
+        pair(radar, "busy");
+        spy.lock().unwrap().0.insert(3, Some(0));
+        now.store(1_000_000, Ordering::SeqCst);
+        radar.disk_changed(r"C:\Repo", r"src\a.rs");
+        now.store(1_000_000 + disk::SETTLE, Ordering::SeqCst);
+        radar.activity(2, Some("idle"));
+        until_disk(radar, |c| c.2 == 1);
+        let (_, armed) = settled(radar);
+        assert_eq!(armed, Some(Duration::from_millis(disk::BOUND - disk::SETTLE)), "held to its bound");
+    }
+
+    /// The thread at a park: what it still owed (a change, a Spy read with a change held), the timer
+    /// it armed, its wakes and runs.
+    #[derive(Debug)]
+    struct Parked {
+        changed: bool,
+        reread: bool,
+        armed: Option<Duration>,
+        wakes: u64,
+        runs: u64,
+    }
+
+    /// Runs `feed` in the thread's next unlocked window (after it decided when to wake next, before
+    /// it waits), started by a bare wake (no feed of its own), and the thread at its first park after.
+    fn in_window(radar: &Arc<Radar>, feed: impl FnOnce(&Arc<Radar>) + Send + 'static) -> Parked {
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (done, weak) = (Arc::clone(&fired), Arc::downgrade(radar));
+        radar.lock().in_window = Some(Box::new(move || {
+            if let Some(r) = weak.upgrade() {
+                feed(&r);
+            }
+            done.store(true, Ordering::SeqCst);
+        }));
+        radar.wake.notify_one();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            {
+                // Parked after the feed: a new park (`parked` is cleared at each wake, before it).
+                let st = radar.lock();
+                if fired.load(Ordering::SeqCst) && st.parked {
+                    return Parked { changed: st.changed, reread: st.reread && st.disk.waiting(), armed: st.armed, wakes: st.wakes, runs: st.runs };
+                }
+            }
+            assert!(Instant::now() < deadline, "the thread never parked after the feed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Waits (at most `ms`) until `pred` holds.
+    fn within(ms: u64, what: &str, pred: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while !pred() {
+            assert!(Instant::now() < deadline, "{what}: not within {ms} ms");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A feed's change landing while the thread is unlocked (sending, asking for a status) sets
+    /// `changed`, but its wake finds no waiter: the thread must not then wait out the timer it had
+    /// armed (a held change's 2.9 s bound). It runs the model within RUN_EVERY. A window with no feed
+    /// costs nothing more (one wake, the same timer); with no timer armed the old guard holds.
+    #[test]
+    fn a_change_landing_while_the_thread_is_unlocked_is_not_held_to_its_timer() {
+        let (radar, now, _b) = world();
+        let spy = fake_spy(&radar);
+        hold(&radar, &now, &spy);
+        let bound = Some(Duration::from_millis(disk::BOUND - disk::SETTLE));
+        // Nothing lands: the test's wake and no other, and the same one timer.
+        let (w, _) = settled(&radar);
+        let p = in_window(&radar, |_| {});
+        assert_eq!((p.changed, p.armed, p.wakes), (false, bound, w + 1), "{p:?}");
+        // A change lands just after a run: owed RUN_EVERY at most, not the bound, and waited for
+        // (one timer, no spinning while the run is held back).
+        let runs = radar.counts().0;
+        radar.activity(2, Some("busy"));
+        within(1_000, "the poke's run", || radar.counts().0 > runs);
+        let (w0, _) = settled(&radar);
+        let p = in_window(&radar, |r| r.activity(3, Some("idle")));
+        assert!(!p.changed || p.armed.is_some_and(|d| d <= RUN_EVERY), "the change waits for the bound: {p:?}");
+        within(1_500, "the model's run", || radar.counts().0 > p.runs || !radar.lock().changed);
+        // The test's wake, the look again at the change, the held-back run's timer.
+        let (w, _) = settled(&radar);
+        assert!(w <= w0 + 3, "{} wakes for one held-back run", w - w0);
+        // Judged (the Spy read past it): no timer. A change landing then (the old guard's case).
+        spy.lock().unwrap().0.insert(3, None);
+        radar.spy_read();
+        until_disk(&radar, |c| c.0 == 1);
+        let (_, armed) = settled(&radar);
+        assert_eq!(armed, None);
+        let p = in_window(&radar, |r| r.activity(3, Some("busy")));
+        assert!(!p.changed || p.armed.is_some_and(|d| d <= RUN_EVERY), "the change waits for a feed: {p:?}");
+        radar.stop();
+    }
+
+    /// A Spy read handed over while the thread is unlocked, with a change held, sets `reread`, but
+    /// its wake finds no waiter: the change is judged on that read, not at its bound. A read while
+    /// nothing is held costs nothing (one wake, no ask, no timer).
+    #[test]
+    fn a_spy_read_landing_while_the_thread_is_unlocked_is_not_held_to_the_bound() {
+        let (radar, now, _b) = world();
+        let spy = fake_spy(&radar);
+        hold(&radar, &now, &spy);
+        // The Spy reads past it and hands the read over in the window.
+        let s = Arc::clone(&spy);
+        let p = in_window(&radar, move |r| {
+            s.lock().unwrap().0.insert(3, None);
+            r.spy_read();
+        });
+        assert!(!p.reread, "the read waits for the bound: {p:?}");
+        within(1_500, "the judgement", || radar.disk_counts().0 == 1);
+        assert_eq!(radar.disk_counts().3, 0, "judged at the bound");
+        // Nothing held now: a read in the window is an atomic load, and the thread parks as it was.
+        let (w, armed) = settled(&radar);
+        assert_eq!(armed, None);
+        let asked = spy.lock().unwrap().1;
+        let p = in_window(&radar, |r| r.spy_read());
+        assert_eq!((p.reread, p.armed, p.wakes, p.runs > 0, spy.lock().unwrap().1), (false, None, w + 1, true, asked), "{p:?}");
         radar.stop();
     }
 
