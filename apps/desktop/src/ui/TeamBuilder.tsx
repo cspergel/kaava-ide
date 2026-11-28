@@ -34,6 +34,8 @@ import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
 import { rectOf } from './Popover';
+import { TeamControls } from './TeamControls';
+import { folderKey } from '../state/projects';
 import studioCss from './studio.css?inline';
 import css from './team.css?inline';
 
@@ -100,6 +102,8 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const root = useRef<HTMLElement>(null);
   const was = useRef<string | undefined>(undefined);
   const reply = runsLink.reply.value;
+  // The project's running team (its active run): Interrupt… and Stop… (M3.2).
+  const running = runsLink.runs.value.get(folderKey(folder));
   // Every live Claude tab, any project's: they all share this PC.
   const live = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before).length;
   const warnings = check(spec, { live, cap }, goal);
@@ -266,6 +270,12 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           <Icon name="x" />
         </button>
       </header>
+      {running && (
+        <p class="st-row" aria-label="Running team">
+          <span class="st-note">{`Running: ${running.name}`}</span>
+          <TeamControls store={store} actions={actions} run={running} />
+        </p>
+      )}
       <div class="st-tabs" role="tablist">
         {(
           [

@@ -2539,6 +2539,12 @@ const actions: Actions = {
     if (!features.includes(FEATURE_COMPOSE) || tabs.get(id)?.view.info.program !== 'claude') return;
     suggestLowerEffort(store.composer, id);
   },
+  // Team controls' Interrupt (the controller plan, M3.2): its two taps were the confirmation, so no
+  // question here; each tab's Esc goes the radar's way (the supervisor types it into a Working one only).
+  interruptMany: (ids) => {
+    if (link !== 'open' || !features.includes(FEATURE_INTERRUPT)) return;
+    for (const id of ids) send(radarActionMsg.interrupt(id));
+  },
   copyText: (text) => void navigator.clipboard.writeText(text).catch((err: unknown) => console.warn('could not copy', err)),
   openUrl: (url) => void openUrl(url).catch((err: unknown) => console.warn('could not open the link', err)),
   askForChanges: (id, resume) => {
