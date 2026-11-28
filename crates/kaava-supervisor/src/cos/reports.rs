@@ -532,7 +532,7 @@ mod tests {
         assert!(t.take_fresh().is_empty() && t.spend().unwrap().agents == 4);
         // A spawn with no tokens: the sum is an estimate; the lead's own spend wins when given.
         t.take_line(sp(r#"{"role":"implementer","ticket":"T03","model":"opus","effort":"high"}"#).as_bytes());
-        assert_eq!(t.spend().unwrap().est, true);
+        assert!(t.spend().unwrap().est);
         t.take_line(br#"{"kind":"heartbeat","spend":{"tokens":410000,"est":true}}"#);
         assert_eq!((t.spend().unwrap().tokens, t.spend().unwrap().est), (Some(410_000), true));
         // On the wire, with the report.

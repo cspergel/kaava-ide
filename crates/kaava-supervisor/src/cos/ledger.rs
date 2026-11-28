@@ -177,7 +177,8 @@ fn cap1(s: &str) -> String {
 pub fn offers(rows: &[Row]) -> Vec<Offer> {
     use std::collections::BTreeMap;
     // (lead, size, model) → (n, passed, failed or retried, tokens of the failed ones).
-    let mut g: BTreeMap<(String, String, String), (u32, u32, u32, u64)> = BTreeMap::new();
+    type Key = (String, String, String);
+    let mut g: BTreeMap<Key, (u32, u32, u32, u64)> = BTreeMap::new();
     for r in rows {
         let Some(size) = &r.size else { continue };
         if !kaava_ipc::cos::SMART_MODELS.contains(&r.model.as_str()) {

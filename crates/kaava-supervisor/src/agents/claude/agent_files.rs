@@ -151,8 +151,11 @@ struct Agent<'a> {
     notes: Option<&'a str>,
     /// A Smart team lead's (Part S): its allowlist and its tier agents' names, each with its model
     /// and effort.
-    smart: Option<(Vec<&'static str>, Vec<(String, &'static str, Effort)>)>,
+    smart: Option<(Vec<&'static str>, Vec<Tier>)>,
 }
+
+/// A Smart lead's tier agent: its name, model and effort.
+type Tier = (String, &'static str, Effort);
 
 /// A scout's tools (§4.3): it reads, and writes only the pack (its body says where; the collision
 /// radar's touch index is the check, after the fact: a tool list can't restrict paths).
@@ -306,7 +309,7 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
         // A Smart team lead (Part S): its implementers' files leave the model to its per-call
         // choice (`model: inherit`, no effort), and its tier agents set a model and an effort each.
         let smart = own.is_some() && n.models == Some(LeadModels::Smart);
-        let mut tiers: Vec<(String, &'static str, Effort)> = Vec::new();
+        let mut tiers: Vec<Tier> = Vec::new();
         if smart {
             let allowed = allowlist(n);
             for (m, e) in SMART_TIERS.into_iter().filter(|(m, _)| allowed.contains(m)) {

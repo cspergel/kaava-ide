@@ -7,7 +7,8 @@ own words are never written into a file Kaava writes, CS12; the lead briefs the 
 `{root}` (the Chief of Staff folder, the goal folder's parent), `{folder}` (the goal's folder),
 `{integration}`,
 `{name}`, `{area}`, `{total}`, `{parallel}`, `{n}` (the heartbeat's minutes), `{fixed}` (the review's
-fixed point), `{leeway}` (one of the three `leeway:` sections below). Each body is at most 2 000
+fixed point), `{leeway}` (one of the three `leeway:` sections below); and in the `models:` sections
+(Part S, a team lead's only), `{allowed}` (its allowlist) and `{tiers}` (its tier agents). Each body is at most 2 000
 characters once filled. Kaava never sends any of it: the files are read by Claude Code, and the
 lead's prompts fill the composer for the user to send.
 
