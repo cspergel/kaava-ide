@@ -37,6 +37,8 @@ export const BUDGETS = {
     Studio: 12_000, // the controller plan, M2.5 ("Decided 2026-11-27": Describe, Presets, the tree)
     TeamBuilder: 10_000, // the controller plan, "Decided 2026-11-27 (the user): Team Builder and the Opus team preset"
     AgentFiles: 5_000, // Team Builder's per-agent models flow, its own chunk (the controller plan, "Decided 2026-11-28")
+    CosStart: 6_000, // the Chief of Staff plan's `Cos` chunk (the sheet, the questions panel), CS11
+    teamShape: 3_000, // the Chief of Staff plan's shaper, CS11
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */
   chunk: 6_000,

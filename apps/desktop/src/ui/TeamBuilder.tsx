@@ -27,12 +27,13 @@
 //   subagent files Kaava would write, and writes them only on Approve.
 import type { ComponentType, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { runsLink, type Effort, type TeamNode, type TeamOpen, type TeamSpec } from '../runs';
-import { askTeamReply, bind, dryRun, openPreset, presetsFor, refusalWords, savePreset, startRun, tabWord } from '../state/runs';
+import { runsLink, type Effort, type Leeway, type TeamNode, type TeamOpen, type TeamSpec } from '../runs';
+import { askTeamReply, bind, dryRun, openCos, openPreset, presetsFor, refusalWords, savePreset, startRun, tabWord } from '../state/runs';
 import {
-  addSub, addTeam, blocks, check, defaultCap, dropTeam, fromInfo, interview, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, modelWords, moveNode, opusPreset, pickOf, pinned,
-  remove, rename, reparent, setLimits, setNode, setPick, stepOf, TEAM_EFFORTS, TEAM_MODELS, teamFixRequest, teamRequest, toPlaybook, warningWords, type Ref,
+  addSub, addTeam, ARCHITECT_PICKS, architectKey, blocks, check, defaultCap, dropTeam, fromInfo, interview, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, modelWords, moveNode, opusPreset, pickOf, pinned,
+  remove, rename, reparent, roleOf, ROLE_WORD, setArchitect, setLimits, setNode, setPick, stepOf, TEAM_EFFORTS, TEAM_MODELS, teamFixRequest, teamRequest, toPlaybook, warningWords, type Ref,
 } from '../state/teams';
+import { buildPrompt, DEFAULT_ROOT, LEEWAY, slugOf, specPhase } from '../state/cosPrompts';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
@@ -73,7 +74,7 @@ export function TeamBuilder(props: Props): JSX.Element | null {
   adoptCss('studio', studioCss);
   adoptCss('team', css);
   const open = runsLink.team.value;
-  return open ? <Sheet {...props} open={open} key={`${open.project}#${open.id ?? ''}#${open.preset ?? ''}`} /> : null;
+  return open ? <Sheet {...props} open={open} key={`${open.project}#${open.id ?? ''}#${open.preset ?? ''}#${open.lead ?? ''}`} /> : null;
 }
 
 function close(p: Props): void {
@@ -94,7 +95,8 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const saved = presetsFor(runsLink.playbooks.value, folder).filter((p) => !p.builtin && p.team);
   const chosen = saved.find((p) => p.id === open.id);
   const tabs = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === open.project).sort((a, b) => a.chip - b.chip);
-  const [spec, setSpec] = useState<TeamSpec>(() => fromInfo(chosen) ?? opusPreset());
+  const [spec, setSpec] = useState<TeamSpec>(() => open.shaped ?? fromInfo(chosen) ?? opusPreset());
+  const [loop, setLoop] = useState(false);
   const [view, setView] = useState<'tree' | 'describe'>('tree');
   const [goal, setGoal] = useState('');
   const [cap, setCap] = useState(storedCap);
@@ -116,7 +118,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const warnings = check(spec, { live, cap }, goal);
   const text = JSON.stringify(toPlaybook(spec, folder, goal), null, 2);
   const key = text;
-  const plan = reply?.type === 'run_plan' && asked === key ? reply : null;
+  const dry = reply?.type === 'run_plan' && asked === key ? reply : null;
   const target = waiting ? waiting.session || (store.composer.awaitingTab.value ? NEW_TAB : (store.composer.to.value[0] ?? NEW_TAB)) : NEW_TAB;
   const state = target ? store.status.value.sessions.get(target)?.state : undefined;
   useEffect(() => root.current?.focus(), []);
@@ -241,8 +243,10 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           {n.subagents.map((s, i) => (
             <li class="tb-sub" key={`s${t}.${i}`} draggable onDragStart={(e) => (e.stopPropagation(), setDrag({ t, s: i }))} onDragEnd={() => setDrag(null)} onKeyDown={(e) => keyMove(e, { t, s: i })}>
               <input class="grow" aria-label={`${who}: subagent ${i + 1}`} maxLength={MAX_TEAM_LABEL} value={s} onInput={(e) => setSpec(rename(spec, { t, s: i }, e.currentTarget.value))} />
-              {spec.agent_files && sel(`${who}: subagent ${i + 1} model`, pickOf(n, i).model ?? '', [THEIRS, ...models(pickOf(n, i).model).filter(([v]) => v)], (m) => setSpec(setPick(spec, { t, s: i }, { model: m || undefined })))}
-              {spec.agent_files && sel(`${who}: subagent ${i + 1} effort`, pickOf(n, i).effort ?? '', [THEIRS, ...efforts], (v) => setSpec(setPick(spec, { t, s: i }, { effort: (v || undefined) as Effort | undefined })))}
+              {roleOf(n, i) && <span class="st-note">{ROLE_WORD[roleOf(n, i)!]}</span>}
+              {roleOf(n, i) === 'architect' && sel('The architect: model and effort', architectKey(spec), ARCHITECT_PICKS, (v) => setSpec(setArchitect(spec, v)), "Your pick: written as its agent file's model and effort, on Approve")}
+              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} model`, pickOf(n, i).model ?? '', [THEIRS, ...models(pickOf(n, i).model).filter(([v]) => v)], (m) => setSpec(setPick(spec, { t, s: i }, { model: m || undefined })))}
+              {spec.agent_files && roleOf(n, i) !== 'architect' && sel(`${who}: subagent ${i + 1} effort`, pickOf(n, i).effort ?? '', [THEIRS, ...efforts], (v) => setSpec(setPick(spec, { t, s: i }, { effort: (v || undefined) as Effort | undefined })))}
               <button type="button" class="icon-btn" aria-label={`Remove ${s || `subagent ${i + 1}`}`} onClick={() => setSpec(remove(spec, { t, s: i }))}>
                 <Icon name="x" />
               </button>
@@ -258,6 +262,29 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
         )}
       </li>
     );
+  };
+  // A Chief of Staff team (spec.cos): its leeway, its plan phase, and the build prompt instead of a launch.
+  const cos = spec.cos;
+  const plan = store.plans.byProject.value.get(open.project)?.plan;
+  const phase = specPhase(plan) ?? '1';
+  const lead = open.lead ?? tabs[0]?.id;
+  const setLeeway = (l: Leeway): void => {
+    setSpec({ ...spec, leeway: l });
+    // The project's default from now on (Kaava's setting; a first run starts at Ask).
+    if (cos) runsLink.send?.({ type: 'set_cos_folder', project: folder, folder: cos.folder.split('/').slice(0, -1).join('/') || DEFAULT_ROOT, leeway: l });
+  };
+  const shapeHere = (): void =>
+    void import('../state/teamShape').then((m) => {
+      const s = m.shapeFromGraph({ plan, slug: slugOf(cos?.folder.split('/').pop() ?? spec.name), root: DEFAULT_ROOT, integration: cos?.integration, live, cap, leeway: spec.leeway ?? 'ask', architect: spec.architect });
+      if (s) setSpec(s.spec);
+      setNote(s ? `Shaped from phase ${s.phase}: ${s.tickets} tickets, widest ready frontier ${s.widest}${s.large.length ? `; split first: ${s.large.join(', ')}` : ''}${s.cycles.length ? `; a cycle: ${s.cycles.join(', ')}` : ''}. Edit it, then preview the files.` : 'No open tickets in docs/BUILD-PLAN.md to shape a team from.');
+    });
+  const fillBuild = (): void => {
+    const c = store.composer;
+    const t = buildPrompt(spec, phase, loop ? { turns: 100 } : undefined);
+    c.play({ mode: 'ask', text: t, caret: [t.length, t.length], ...(lead ? { to: [lead] } : {}) });
+    c.summon();
+    setNote("The build prompt is in the composer, for the lead: your Enter sends it.");
   };
   const envWords = (env: ReadonlyArray<{ name: string; value?: string }> | undefined): string => (env ?? []).map((l) => (l.value === undefined ? `${l.name} taken out` : `${l.name}=${l.value}`)).join(' · ');
   const stepLabel = (id: string): string => (id === 'lead' ? spec.lead.label : (spec.teams.find((_, i) => stepOf(spec, i) === id)?.label ?? id));
@@ -302,6 +329,14 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
         <button type="button" class="btn" onClick={() => setSpec(opusPreset())} title="The lead on Opus at high, its subagents on Opus at medium">
           Opus lead + Opus team
         </button>
+        <button type="button" class="btn" title="A goal, an interview, then a team shaped from the tickets" onClick={() => openCos(open.project, folder)}>
+          Chief of Staff…
+        </button>
+        {Array.isArray(plan?.tasks) && (
+          <button type="button" class="btn" title="A team shaped from docs/BUILD-PLAN.md's task graph: team leads per area, implementers per ready frontier" onClick={shapeHere}>
+            Shape from plan
+          </button>
+        )}
         {saved.map((p) => (
           <button type="button" class="btn" key={p.id} onClick={() => openPreset(open.project, folder, p, false)}>
             {p.name}
@@ -373,6 +408,17 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
               {' comfortably'}
             </label>
           </p>
+          {cos && (
+            <p class="st-row">
+              {sel('Leeway', spec.leeway ?? 'ask', (Object.keys(LEEWAY) as Leeway[]).map((l): [string, string] => [l, `Leeway: ${LEEWAY[l].words}`]), (v) => setLeeway(v as Leeway), "How much the architect and leads may decide alone: written into their briefs, on Approve")}
+              <span class="st-note">{`Waits for your Acknowledge: ${LEEWAY[spec.leeway ?? 'ask'].waits.join(', ')}`}</span>
+              {spec.leeway && spec.leeway !== 'ask' && (
+                <label title="The build prompt starts with /goal: Claude keeps working until every ticket is done (its evaluator's tokens are billed too)">
+                  <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.currentTarget.checked)} /> Keep working until done (/goal)
+                </label>
+              )}
+            </p>
+          )}
         </>
       )}
       <ul class="tb-checks" aria-label="Protection check">
@@ -399,10 +445,10 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
           Check
         </button>
       </p>
-      {plan && (
+      {dry && (
         <>
           <ol aria-label="What starts">
-            {plan.steps.map((s) => (
+            {dry.steps.map((s) => (
               <li class="st-step" key={s.id}>
                 <p class="st-row">{`${stepLabel(s.id)}: ${s.to.map((r) => (r.new ? (r.new.isolated ? `a new isolated session (${r.new.isolated.name})` : 'a new Claude tab') : tabWord(store, r.session_id ?? -1))).join(', ')} · ${modelWords(s.model, s.effort)}`}</p>
                 {s.env && s.env.length > 0 && <p class="st-note">{`Starts with ${envWords(s.env)}`}</p>}
@@ -410,7 +456,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
               </li>
             ))}
           </ol>
-          {plan.shared_copy?.map((c) => (
+          {dry.shared_copy?.map((c) => (
             <p class="st-warn" key={c.steps.join()}>
               {`${c.steps.map(stepLabel).join(' and ')} would work in the shared copy at once. `}
               <label>
@@ -418,23 +464,29 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
               </label>
             </p>
           ))}
-          <p class="st-note">{`Launch starts the lead's tab and puts its instructions in the composer: your Enter sends them. ${plan.new_tabs > 1 ? `The ${plan.new_tabs - 1} team lead tab${plan.new_tabs === 2 ? '' : 's'} start from the run strip, a click each.` : ''}`}</p>
+          <p class="st-note">{`Launch starts the lead's tab and puts its instructions in the composer: your Enter sends them. ${dry.new_tabs > 1 ? `The ${dry.new_tabs - 1} team lead tab${dry.new_tabs === 2 ? '' : 's'} start from the run strip, a click each.` : ''}`}</p>
         </>
       )}
       {reply?.type === 'playbook_refused' && <p class="st-err" role="alert">{`${reply.line ? `Line ${reply.line}: ` : ''}${reply.message}`}</p>}
       {reply?.type === 'run_refused' && <p class="st-err" role="alert">{refusalWords({ reason: reply.reason, detail: reply.detail })}</p>}
       <details class="tb-prompt">
         <summary>The lead's instructions</summary>
-        <p class="st-text">{interview(spec, goal)}</p>
+        <p class="st-text">{cos ? buildPrompt(spec, phase, loop ? { turns: 100 } : undefined) : interview(spec, goal)}</p>
       </details>
       <footer class="st-foot">
         <span class="st-note">{reply?.type === 'saved' ? 'Saved' : reply?.type === 'pending' ? 'Asking…' : 'Kaava never types /effort or /model'}</span>
         <button type="button" class="btn" disabled={blocked} onClick={() => savePreset(chosen?.id, JSON.stringify(toPlaybook(spec, folder), null, 2))}>
           Save
         </button>
-        <button type="button" class="btn btn-quiet" disabled={!plan || blocked} title={plan ? "Starts the lead's tab and puts its instructions in the composer" : 'Check first'} onClick={() => plan && startRun(store, plan, isolate ? (plan.shared_copy ?? []).flatMap((c) => c.steps) : [])}>
-          Launch
-        </button>
+        {cos ? (
+          <button type="button" class="btn btn-quiet" disabled={blocked} title="Puts the lead's build prompt in the composer (after you approve the agent files): your Enter sends it" onClick={fillBuild}>
+            Fill the build prompt
+          </button>
+        ) : (
+          <button type="button" class="btn btn-quiet" disabled={!dry || blocked} title={dry ? "Starts the lead's tab and puts its instructions in the composer" : 'Check first'} onClick={() => dry && startRun(store, dry, isolate ? (dry.shared_copy ?? []).flatMap((c) => c.steps) : [])}>
+            Launch
+          </button>
+        )}
       </footer>
     </section>
   );

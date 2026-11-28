@@ -233,6 +233,16 @@ function LazyTeam(props: Props): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+type CosComponent = typeof import('./CosStart').CosStart;
+let cos: CosComponent | null = null;
+
+/** The Chief of Staff sheet (docs/plans/2026-11-28-chief-of-staff-teams.md, §2.1), the `Cos` chunk, loaded the first time it opens. */
+function LazyCos(props: Props): JSX.Element | null {
+  const [C, setC] = useState<CosComponent | null>(() => cos);
+  useEffect(() => void (C || import('./CosStart').then((m) => setC(() => (cos = m.CosStart)))), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
  * CSS), loaded the first time either opens (then kept).
@@ -341,6 +351,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       <LazyBoard store={store} actions={actions} />
       {runsLink.studio.value && <LazyStudio store={store} actions={actions} />}
       {runsLink.team.value && <LazyTeam store={store} actions={actions} />}
+      {runsLink.cos.value && <LazyCos store={store} actions={actions} />}
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}

@@ -13,7 +13,7 @@
 //   showing it is not drawn again.
 // Only types from runs.ts: a value import of it from this chunk, which main loads, makes the build
 // split Preact's hooks out of the main bundle (k7.test.ts). The link is handed in (`bind`).
-import type { AgentFilesReply, PlaybookInfo, PlaybookReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState, TeamNode, TeamReply, TeamSpec } from '../runs';
+import type { AgentFilesReply, PlaybookInfo, PlaybookReply, QuestionsReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState, TeamNode, TeamReply, TeamSpec } from '../runs';
 import { folderKey } from './projects';
 import type { Store } from './store';
 
@@ -49,14 +49,33 @@ export function checkRun(r: unknown): RunView | null {
 }
 
 const optBool = (v: unknown): boolean => v === undefined || typeof v === 'boolean';
-const pickOk = (p: unknown): boolean => isObj(p) && optStr(p.model) && optStr(p.effort);
+const ROLES = ['architect', 'scout', 'team_lead', 'implementer', 'merger', 'reviewer_standards', 'reviewer_spec'];
+const optRole = (v: unknown): boolean => v === undefined || ROLES.includes(v as string);
+const pickOk = (p: unknown): boolean => isObj(p) && optStr(p.model) && optStr(p.effort) && optRole(p.role) && optStr(p.notes);
 const nodeOk = (n: unknown): n is TeamNode =>
-  isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree) &&
+  isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree) && optRole(n.role) && optStr(n.notes) &&
   (n.picks === undefined || (Array.isArray(n.picks) && n.picks.length <= n.subagents.length && n.picks.every(pickOk)));
+/** The Chief of Staff's fields of a team: strict words (each decides a brief). */
+const cosOk = (t: Record<string, unknown>): boolean =>
+  (t.leeway === undefined || ['ask', 'plan', 'goal'].includes(t.leeway as string)) &&
+  (t.architect === undefined || (isObj(t.architect) && ['opus', 'fable'].includes(t.architect.model as string) && optStr(t.architect.effort))) &&
+  (t.cos === undefined || (isObj(t.cos) && isStr(t.cos.folder) && optStr(t.cos.integration) && optStr(t.cos.fixed) && optNum(t.cos.heartbeat_min)));
 /** A team's tree, checked whole (null: not one); the supervisor's parser has checked its caps. */
 export function checkTeam(t: unknown): TeamSpec | null {
-  if (!isObj(t) || !isStr(t.name) || !nodeOk(t.lead) || !Array.isArray(t.teams) || !t.teams.every(nodeOk) || !isObj(t.limits) || !isNum(t.limits.total) || !isNum(t.limits.parallel) || !optBool(t.agent_files)) return null;
+  if (!isObj(t) || !isStr(t.name) || !nodeOk(t.lead) || !Array.isArray(t.teams) || !t.teams.every(nodeOk) || !isObj(t.limits) || !isNum(t.limits.total) || !isNum(t.limits.parallel) || !optBool(t.agent_files) || !cosOk(t)) return null;
   return t as unknown as TeamSpec;
+}
+
+/** A `questions_reply`, checked whole (null: not one): a block only as the supervisor's parser took it. */
+export function checkQuestions(m: Record<string, unknown>): QuestionsReply | null {
+  if (!isNum(m.session_id) || !optStr(m.text) || !optNum(m.at) || !optNum(m.line) || !optNum(m.column) || !optStr(m.message)) return null;
+  const b = m.block;
+  const qOk = (q: unknown): boolean => isObj(q) && isNum(q.n) && isStr(q.q) && isStr(q.recommended) && optStr(q.why);
+  if (b === undefined) return m as unknown as QuestionsReply;
+  // `questions` is left out when there are none (a done round).
+  const qs = isObj(b) ? (b.questions ?? []) : null;
+  if (!isObj(b) || !isNum(b.round) || !Array.isArray(qs) || qs.length > 12 || !qs.every(qOk) || !optBool(b.done) || !optStr(b.summary)) return null;
+  return { ...(m as unknown as QuestionsReply), block: { ...(b as unknown as NonNullable<QuestionsReply['block']>), questions: qs as NonNullable<QuestionsReply['block']>['questions'] } };
 }
 
 function checkInfo(p: unknown): PlaybookInfo | null {
@@ -161,6 +180,12 @@ export function take(raw: string): boolean {
     case 'team_reply':
       if (isNum(m.session_id) && optStr(m.text) && optNum(m.at) && optNum(m.line) && optNum(m.column) && optStr(m.message) && (m.team === undefined || checkTeam(m.team))) l.reply.value = m as unknown as TeamReply;
       break;
+    // The Chief of Staff's questions panel (FEATURE_COS; ui/Questions.tsx): read-only, types nothing.
+    case 'questions_reply': {
+      const q = checkQuestions(m);
+      if (q) l.questions.value = q;
+      break;
+    }
     // A team's agent files (FEATURE_AGENT_FILES): the guided flow (ui/AgentFiles.tsx) checks and shows them.
     case 'agent_files':
     case 'agent_files_preview':
@@ -241,6 +266,9 @@ export function whenWords(when: string, ids: readonly string[]): string {
   if (kind === 'finished') return all.length > 1 ? `after steps ${all.map((id) => ids.indexOf(id) + 1).join(' and ')} finish` : `after step ${n} finishes`;
   if (kind === 'approved') return `after you approve step ${n}`;
   if (kind === 'tasks') return `after plan tasks ${rest.split(',').join(', ')} are done`;
+  if (kind === 'questions_done') return `after step ${n}'s interview is done`;
+  if (kind === 'team_approved') return "after you approve the team's agent files";
+  if (kind === 'reviews_read') return 'after both reviews are written';
   return kind === 'now' ? 'now' : when;
 }
 
@@ -362,6 +390,17 @@ export function openPreset(project: string, folder: string, p: PlaybookInfo | un
 export function openTeam(project: string, folder: string, preset?: 'opus'): void {
   runsLink.studio.value = null;
   runsLink.team.value = { project, folder, ...(preset ? { preset } : {}) };
+}
+
+/** The Chief of Staff sheet for a project (Start, Team Builder's and Studio's presets): the other sheets close. */
+export function openCos(project: string, folder: string): void {
+  runsLink.studio.value = runsLink.team.value = null;
+  runsLink.cos.value = { project, folder };
+}
+
+/** The questions panel: reads the newest `kaava-questions` block tab `session` wrote since `after` (read-only). */
+export function askQuestions(session: number, after: number): void {
+  send({ type: 'questions_reply', session_id: session, after });
 }
 
 /** Describe: reads the `kaava-playbook` block tab `session` wrote since `after` (read-only; nothing runs). */

@@ -44,6 +44,26 @@ export interface PlaybookStep {
 export interface SubagentPick {
   model?: string;
   effort?: Effort;
+  /** The Chief of Staff's role (crates/kaava-ipc/src/cos.rs `CosRole`): its agent file's body. */
+  role?: CosRole;
+  /** Accepted brief tweaks: its role body's addendum. */
+  notes?: string;
+}
+
+/** The Chief of Staff's roles and leeway levels (strict on the wire: each decides a brief). */
+export type CosRole = 'architect' | 'scout' | 'team_lead' | 'implementer' | 'merger' | 'reviewer_standards' | 'reviewer_spec';
+export type Leeway = 'ask' | 'plan' | 'goal';
+/** The architect's model: Opus at high (xhigh, max), or Fable; never lower. */
+export interface ArchitectPick {
+  model: 'opus' | 'fable';
+  effort?: Effort;
+}
+/** The goal a Chief of Staff team builds: the role bodies' placeholders (no goal text). */
+export interface CosTeam {
+  folder: string;
+  integration?: string;
+  heartbeat_min?: number;
+  fixed?: string;
 }
 
 /** Team Builder's tree (crates/kaava-ipc/src/playbooks.rs `TeamSpec`): the lead, its team leads, their subagents. */
@@ -60,6 +80,9 @@ export interface TeamNode {
   tab?: boolean;
   /** That tab in a worktree of its own (`claude --worktree`). */
   worktree?: boolean;
+  /** A team lead node's Chief of Staff role (`team_lead`). */
+  role?: CosRole;
+  notes?: string;
 }
 
 export interface TeamSpec {
@@ -69,6 +92,9 @@ export interface TeamSpec {
   limits: { total: number; parallel: number };
   /** Per-agent models through the approved subagent files in `.claude/agents/kaava/` (opted in). */
   agent_files?: boolean;
+  architect?: ArchitectPick;
+  leeway?: Leeway;
+  cos?: CosTeam;
 }
 
 /** The supervisor's last word on a project's agent files (`agent_files`, `agent_files_preview`, `agent_files_refused`), as sent. */
@@ -80,6 +106,27 @@ export interface TeamOpen {
   folder: string;
   id?: string;
   preset?: 'opus';
+  /** A team the Chief of Staff sheet shaped from the plan, and its lead's tab. */
+  shaped?: TeamSpec;
+  lead?: number;
+}
+
+/** The Chief of Staff sheet (ui/CosStart.tsx), open for a project. */
+export interface CosOpen {
+  project: ProjectKey;
+  folder: string;
+}
+
+/** `questions_reply`: the newest `kaava-questions` block of a tab, as the supervisor read it. */
+export interface QuestionsReply {
+  type: 'questions_reply';
+  session_id: number;
+  text?: string;
+  at?: number;
+  block?: { round: number; questions: Array<{ n: number; q: string; recommended: string; why?: string }>; done?: boolean; summary?: string };
+  line?: number;
+  column?: number;
+  message?: string;
 }
 
 export interface PlaybookInfo {
@@ -223,6 +270,9 @@ export const runsLink = {
   filesOn: signal(false),
   /** Its last answer about a project's agent files (the guided flow, ui/AgentFiles.tsx, reads it). */
   files: signal<AgentFilesReply | null>(null),
+  /** The Chief of Staff sheet, open for a project, or not; and its questions panel's last read. */
+  cos: signal<CosOpen | null>(null),
+  questions: signal<QuestionsReply | null>(null),
   send: null as ((m: RunMsg) => void) | null,
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: null as ((raw: string) => boolean) | null,
@@ -238,10 +288,10 @@ export function connectRuns(send: ((m: RunMsg) => void) | null, features: readon
   const l = runsLink;
   l.send = on ? send : null;
   l.runs.value = new Map();
-  l.reply.value = l.files.value = null;
+  l.reply.value = l.files.value = l.questions.value = null;
   l.filesOn.value = on && features.includes(FEATURE_AGENT_FILES);
   l.on.value = on;
-  if (!on) l.studio.value = l.team.value = null;
+  if (!on) l.studio.value = l.team.value = l.cos.value = null;
   const g = ++gen;
   if (on) void import('./state/runs').then((m) => g === gen && m.start(runsLink));
 }
