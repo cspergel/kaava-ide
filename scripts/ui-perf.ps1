@@ -62,8 +62,44 @@
     usagelag the forecaster's U7: spy's load (no usage of its own) with Claude's projects folder, and
              5 probes each: a usage line in a linked tab's transcript, then in another terminal's;
              from the line to the usage meter's words changing (a frame after)
+    statuslag the forecaster's U7, its status-line half: usagelag's load; 5 probes each run the bin's
+             kaava-statusline.exe as Claude Code would (its status-line JSON on stdin, made up, the
+             5-hour window at a new percent; --dir the scratch state's samples folder); from the
+             command's start to the usage meter's words changing (a frame after)
+    runidle  the controller plan's C13: 8 Claude stand-ins at their prompt (claude-transcripts
+             --idle-after 5: one short turn, then nothing on screen or disk) in one project folder,
+             and a playbook run waiting at its step 1 there (the run stand-in: ui-perf.mjs run, a
+             run_check and a run_start, nothing ever sent or typed), its strip shown. The driver
+             first (the strip there; 10 s unfocused: frames asked for, recalcs, layouts, fits,
+             renders), then the supervisor's switches as idlewake counts them, and its git spawns
+    spyrun   the controller plan's C14: spy's load in two project folders (runp, other; tab 1 in
+             runp) with a run active in other, so its strip is hidden; spyrunstrip the run in runp,
+             its strip shown; spyrunoff no run (their comparison). Each measured as spy
+    reviewcard the review plan's V1 with a card open: review's load, the first card that offers its
+             review opened before the sample and kept open and live through it
+    reviewscrub the review plan's V7: review's load, a card's review opened and its timeline strip
+             scrubbed (End, then 20 arrow keys): from each keydown to the popover's step and frame
+             shown, and the supervisor's git spawns over the scrub
+    reviewbig the review plan's V6 at its own fixture: one stand-in whose transcript is 64 MiB
+             (--prefill-mib 64) at its prompt (--idle-after 8) in the large repository with 200 dirty
+             files (scripts\repo-safety\review_load.py, built once and kept, about 50 000 files);
+             5 probes: the card clicked, to its shell and to its sections drawn, cold then cached,
+             with each probe's git spawns
+    idlebanner the radar's X2: 8 stand-ins in collide's 2 worktrees, sharing the pool, at their prompt
+             once their first pass and 10 s of edits are done (--collide -Collide --idle-after 10, no
+             build storm): banners up and nothing changing. As runidle: the driver (a banner drawn;
+             10 s unfocused), then the switches and git spawns
+    peekgrid the Spy plan's A8, its grid: whole's load with the preview grid on (Previews: 3 tiles);
+             the UI's CPU over the sample (against whole's: at most +0.5), each tile's frames a second
+             over 10 s after it, then 10 s with the grid closed (0 frames)
+    plantimeline the controller plan's C17: one shell in a repository whose docs\BUILD-PLAN.json has
+             50 git versions (scripts\repo-safety\plan_load.py, fresh each run); from the plan
+             chip's click to the timeline strip drawn with them (cold, then 4 cached opens); a scrub
+             (End, then 20 arrow keys) to each point's board drawn, its git spawns, the strip's slots
+  The cases with git spawns (reviewscrub, reviewbig, idlebanner, runidle, plantimeline) run their
+  scratch supervisor with KAAVA_GIT_STATS=1: a `git spawn <ms> <call>` line on its stderr for each.
 
-    splitc   the split gate (Task 15): whole's load with two claude-like sessions side by side
+    splitc  the split gate (Task 15): whole's load with two claude-like sessions side by side
     splitf   the same with a claude-like session and the flood side by side; each records the UI's
              CPU (to compare with whole's, the same sessions with one tab shown) and the show of
              the tab put into the second pane (kaava:switch)
@@ -117,6 +153,19 @@
   -MaxFrontMs in all fails, and two such runs stop the harness. The driver starts only once the
   user has been idle -UserIdleSeconds; input while it measures makes the run a retry. Neither kind
   is counted in the medians.
+
+  The measure lock: the harness takes %TEMP%\kaava-measure.lock (-LockPath; scripts\measure-lock.ps1)
+  before it builds or measures anything and holds it to the end, so no two series (or a build and
+  a series) run at once. A lock that is held, or a lock file whose owner is still running or that
+  someone made by hand, stops the harness at once, saying who holds it.
+
+  -ProfiledPair (exactly two -Bin): every UI run also samples the CPU time of each thread of its own
+  processes (the scratch supervisor, the desktop, and its WebView2 processes by their profile
+  folder: the browser, GPU (CrGpuMain, VizCompositorThread), renderer and utility processes) every
+  -ThreadEvery s while its driver runs, from Windows' Thread counters read raw (<run>.threads.jsonl;
+  thread names from GetThreadDescription), and adds T.<process>/<thread> and T.<process> (% of
+  one core) to the run; -Trace is on too. The summary gives each a median per bin, so a gap between
+  the two bins (the review plan's V1 UI +0.51) shows in the thread that holds it.
 
 .EXAMPLE
   .\scripts\ui-perf.ps1 -BuildOnly -Label baseline-12cd364
@@ -197,7 +246,13 @@ param(
   [int]$IdleWakeSeconds = 60,
   [int]$IdleWakeEvery = 5,
   # collide: how many of the 8 stand-ins share the pool of files (edits: 0).
-  [ValidateRange(0, 8)][int]$Collide = 8
+  [ValidateRange(0, 8)][int]$Collide = 8,
+  # The measure lock (scripts\measure-lock.ps1), held from the start to the end.
+  [string]$LockPath = '',
+  # A profiled pair (exactly two -Bin): each UI run's per-thread CPU of its own processes, the
+  # WebView2 GPU and compositor threads included, sampled every -ThreadEvery s; and -Trace.
+  [switch]$ProfiledPair,
+  [ValidateRange(1, 60)][int]$ThreadEvery = 5
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -213,7 +268,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -272,6 +327,16 @@ function Build-Bin {
   return $dest
 }
 
+if ($ProfiledPair -and $Bin.Count -ne 2) { throw '-ProfiledPair measures a pair: give exactly two -Bin (built with -BuildOnly)' }
+if ($ProfiledPair) { $Trace = [switch]$true }
+
+# The measure lock, before anything is built or measured: held to the end of the script (the
+# finally at its foot), so no other series or build runs alongside this one.
+. (Join-Path $PSScriptRoot 'measure-lock.ps1')
+if (-not $LockPath) { $LockPath = Join-Path $env:TEMP 'kaava-measure.lock' }
+$script:MeasureLock = Enter-MeasureLock $LockPath ("cases $($Case -join ','); " + $(if ($BuildOnly) { 'building' } else { "$Rounds rounds" }))
+# Not indented: the rest of the script, to its finally, which releases the lock.
+try {
 if ($Bin.Count -eq 0) { $Bin = @(Build-Bin | Select-Object -Last 1) }
 if ($BuildOnly) { return }
 if (-not $Out) { $Out = Join-Path $scratch ("perf-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
@@ -625,6 +690,26 @@ $loads = @{
   # C6, C7: the plan file written into the project's folder before the load (ui-perf.mjs plan).
   buildmap = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('plan'); Plan = $true }
   usagelag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }
+  # U7's status-line half: usagelag's load; the driver runs the bin's kaava-statusline.exe.
+  statuslag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }
+  # C13: 8 stand-ins at their prompt in one project, a run waiting there (Run: the folder of
+  # Folders it is started in); Wake: the driver, then the supervisor's switches under that gate.
+  runidle  = @{ Spec = 'claude-session:8'; Sessions = 8; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('runp'); Run = 'runp'; Wake = 'C13'; GitStats = $true }
+  # C14: spy's load in two projects (tab 1 in runp), a run in the project not shown, the shown one, or none.
+  spyrun   = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Folders = @('runp', 'other'); Run = 'other' }
+  spyrunstrip = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Folders = @('runp', 'other'); Run = 'runp' }
+  spyrunoff = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Folders = @('runp', 'other') }
+  # V1 with a card open, and V7's scrub: review's load.
+  reviewcard = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
+  reviewscrub = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60'; GitStats = $true }
+  # V6's own fixture: one stand-in, its transcript 64 MiB, at its prompt in review_load.py's large repository.
+  reviewbig = @{ Spec = 'claude-session:1'; Sessions = 1; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--prefill-mib 64 --idle-after 8'; Large = $true; GitStats = $true }
+  # X2: collide's stand-ins (no flood), at their prompt once their edits are done, banners up.
+  idlebanner = @{ Spec = 'claude-session:8'; Sessions = 8; Wait = 15; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = "--collide $Collide --idle-after 10"; Wake = 'X2'; GitStats = $true }
+  # A8's grid: whole's load, the preview grid on.
+  peekgrid = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
+  # C17: one shell in plan_load.py's repository (50 versions of docs\BUILD-PLAN.json).
+  plantimeline = @{ Spec = 'idle'; Sessions = 1; Wait = 3; PlanRepo = $true; GitStats = $true }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
@@ -668,6 +753,62 @@ function Get-SupervisorSwitches($sup) {
     $names["$id"] = [UiPerf.Threads]::Name($id, $sup.Handle)
   }
   return @{ threads = $out; names = $names }
+}
+
+# idlewake, and the idle cases after their driver (runidle: C13; idlebanner: X2): the scratch
+# supervisor's context switches a second over -IdleWakeSeconds, sampled every -IdleWakeEvery s with
+# the page left alone; `$merge`: added to the run the driver wrote (`$out`), under gate `$gate`.
+# `$gitLog` (the supervisor's stderr, for a case with GitStats): its git spawns over the same window.
+function Measure-Switches($sup, $g, [string]$run, [string]$out, [string]$label, [int]$round, [string]$gate, [string]$gitLog, [bool]$merge) {
+  $samples = Join-Path $run 'switches.jsonl'
+  $from = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $lines = [Collections.Generic.List[string]]::new()
+  while ($true) {
+    $now = $clock.Elapsed.TotalSeconds
+    $seen = Get-SupervisorSwitches $sup
+    $lines.Add((@{ t = $now; threads = $seen.threads; names = $seen.names } | ConvertTo-Json -Compress))
+    if ($clock.Elapsed.TotalSeconds -ge $IdleWakeSeconds) { break }
+    Watch-Guard $g 'drive' ($IdleWakeEvery * 1000) $null
+  }
+  $to = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  [IO.File]::WriteAllLines($samples, $lines)
+  $more = @('--gate', $gate)
+  if ($merge) { $more += @('--merge', '1') }
+  if ($gitLog) { $more += @('--supervisor-log', $gitLog, '--from', "$from", '--to', "$to") }
+  "  " + (node $driver switches $samples --out $out --bin $label --round $round @more)
+}
+
+# -ProfiledPair: one sample of the CPU time (Thread\% Processor Time, read raw: 100 ns ticks) of
+# every thread of the run's own processes: its scratch supervisor, its desktop, and the WebView2
+# processes whose command line names the run's profile folder ($tp.Wv2), each kind from its
+# --type (ui-perf-lib webviewKind's rule). Appended to $tp.Lines as { t, threads, names }, keyed
+# <pid>:<tid> and named <kind>/<thread name> (GetThreadDescription; else where it started). Read-only.
+function Add-ThreadSample($tp, $sup, $p) {
+  $kinds = @{ "$($sup.Id)" = 'supervisor'; "$($p.Id)" = 'desktop' }
+  foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { "$($_.CommandLine)".Contains($tp.Wv2) })) {
+    $type = if ("$($w.CommandLine)" -match '--type=([\w-]+)') { $Matches[1] } else { 'browser' }
+    $kinds["$($w.ProcessId)"] = switch ($type) { 'gpu-process' { 'gpu' } 'crashpad-handler' { 'crashpad' } default { $type } }
+  }
+  $data = (New-Object Diagnostics.PerformanceCounterCategory 'Thread').ReadCategory()
+  $cpu = $data['% Processor Time']; $tid = $data['ID Thread']; $owner = $data['ID Process']
+  $threads = @{}; $names = @{}
+  foreach ($inst in @($cpu.Keys)) {
+    $procId = "$($owner[$inst].RawValue)"
+    if (-not $kinds.ContainsKey($procId)) { continue }
+    $id = [uint32]$tid[$inst].RawValue
+    $key = "${procId}:$id"
+    $threads[$key] = $cpu[$inst].RawValue
+    if (-not $tp.Names.ContainsKey($key)) {
+      # The process object kept (its handle lives as long as it does), for an unnamed thread's start.
+      if (-not $tp.Procs.ContainsKey($procId)) { $tp.Procs[$procId] = try { [Diagnostics.Process]::GetProcessById([int]$procId) } catch { $null } }
+      $h = try { $tp.Procs[$procId].Handle } catch { [IntPtr]::Zero }
+      $n = [UiPerf.Threads]::Name($id, $(if ($h) { $h } else { [IntPtr]::Zero }))
+      $tp.Names[$key] = "$($kinds[$procId])/$(if ($n) { $n } else { "tid $id" })"
+    }
+    $names[$key] = $tp.Names[$key]
+  }
+  $tp.Lines.Add((@{ t = $tp.Clock.Elapsed.TotalSeconds; threads = $threads; names = $names } | ConvertTo-Json -Compress))
 }
 
 # The signals case's Claude: kaava-loadgen of the tool bin copied as claude-signals.exe, which
@@ -796,8 +937,10 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if ($L.Projects) { New-Item -ItemType Directory -Force (Join-Path $claudeDir 'projects') | Out-Null }
       if (Test-Path (Join-Path $binDir 'spy-off.txt')) { $empty = Join-Path $run 'claude-empty'; New-Item -ItemType Directory -Force $empty | Out-Null; $env:KAAVA_CLAUDE_CONFIG_DIR = $empty }
     }
+    # The cases that count git spawns: the scratch supervisor alone says each on its stderr.
+    if ($L.GitStats) { $env:KAAVA_GIT_STATS = '1' }
     $sup = Start-ScratchSupervisor $binDir $state $claude
-    Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR, Env:KAAVA_GIT_STATS -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
     if ($L.Binders) {
@@ -817,6 +960,21 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     }
     # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).
     if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }
+    # reviewbig: the large repository with its 200 dirty files (built once, kept; review_load.py).
+    if ($L.Large) {
+      $large = (python (Join-Path $repo 'scripts\repo-safety\review_load.py') | Select-Object -Last 1 | ConvertFrom-Json).root
+      if (-not $large) { throw 'the large review fixture was not made' }
+      $env:UI_PERF_CWDS = $large
+    }
+    # plantimeline: a fresh repository whose plan file has 50 git versions (plan_load.py).
+    if ($L.PlanRepo) {
+      $versions = Join-Path $run 'planversions'
+      node $driver planversions $versions | Out-Null
+      $tag = "c17-$name" -replace '[^A-Za-z0-9-]', '-'
+      $planRepo = (python (Join-Path $repo 'scripts\repo-safety\plan_load.py') $tag $versions | ConvertFrom-Json).root
+      if (-not $planRepo) { throw 'the plan timeline fixture was not made' }
+      $env:UI_PERF_CWDS = $planRepo
+    }
     # -RestoreMode: the scratch supervisor's restore mode before any session starts (Tabs: no screens
     # saved, to measure the saver's share). A bin without persistence ignores it.
     # A bin folder's restore-mode.txt overrides it for that bin (a copy of a bin in another mode).
@@ -830,6 +988,14 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     Remove-Item Env:UI_PERF_CWDS, Env:KAAVA_CLAUDE_PATH -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0) { throw "the load failed" }
     "  load $($spec): $ids"
+    # runidle, spyrun, spyrunstrip: the playbook run stand-in in its folder, once the load's tabs are
+    # up (ui-perf.mjs run: a run_check and a run_start; nothing is sent or typed). A supervisor
+    # without playbooks says so and the run goes on without one (an older bin's same load).
+    if ($L.Run) {
+      $runLine = node $driver run $state (Join-Path $run "p\$($L.Run)")
+      if ($LASTEXITCODE -ne 0) { throw "the run stand-in did not start: $runLine" }
+      "  run: $runLine"
+    }
     Start-Sleep -Seconds $L.Wait
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $run 'wv2'
     # -GpuCache warm: the shaders and pipelines this bin's earlier runs compiled (Copy-GpuCache).
@@ -863,18 +1029,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     if ($waited.Elapsed.TotalSeconds -ge 1) { "  waited $([int]$waited.Elapsed.TotalSeconds) s for the user to be idle $UserIdleSeconds s: $gate" }
     if ($gate -eq 'go' -and $kase -eq 'idlewake') {
       # No driver: the page is left alone while the supervisor's threads are counted.
-      $samples = Join-Path $run 'switches.jsonl'
-      $clock = [Diagnostics.Stopwatch]::StartNew()
-      $lines = [Collections.Generic.List[string]]::new()
-      while ($true) {
-        $now = $clock.Elapsed.TotalSeconds
-        $seen = Get-SupervisorSwitches $sup
-        $lines.Add((@{ t = $now; threads = $seen.threads; names = $seen.names } | ConvertTo-Json -Compress))
-        if ($clock.Elapsed.TotalSeconds -ge $IdleWakeSeconds) { break }
-        Watch-Guard $g 'drive' ($IdleWakeEvery * 1000) $null
-      }
-      [IO.File]::WriteAllLines($samples, $lines)
-      "  " + (node $driver switches $samples --out (Join-Path $Out "$name.json") --bin $label --round $round)
+      Measure-Switches $sup $g $run (Join-Path $Out "$name.json") $label $round 'E2' '' $false
     } elseif ($gate -eq 'go') {
       $fg = [IntPtr]::Zero
       $inFront = [UiPerf.User32]::ForegroundPid([ref]$fg) -eq $g.Pid
@@ -882,20 +1037,35 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       $order = if ($round % 2 -eq 1) { 'A' } else { 'B' }
       $secs = if ($kase -eq 'idle') { $IdleSeconds } elseif ($L.Seconds) { $L.Seconds } else { $Seconds }
       $layoutArgs = if ($Layout) { @('--layout', $Layout) + $(if ($LayoutAtStart) { @('--layout-reload', '1') } else { @() }) } else { @() }
-      if ($Profile -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
-      if ($Trace -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
+      if ($Profile -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'reviewcard', 'spyrun', 'spyrunstrip', 'spyrunoff', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--profile', (Join-Path $Out "$name.cpuprofile")) }
+      if ($Trace -and @('whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'reviewcard', 'spyrun', 'spyrunstrip', 'spyrunoff', 'peekgrid', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'typical', 'storm', 'stormheld', 'stormq') -contains $kase) { $layoutArgs += @('--trace', (Join-Path $Out "$name.trace.json")) }
       if ($kase -eq 'shots') { $layoutArgs += @('--shots', $(if ($Shots) { $Shots } else { Join-Path $run 'shots' }), '--shots-queue', '1', '--shots-look', '1') }
-      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt", '--gpu-cache', (Get-GpuCacheMode $binDir)) + $layoutArgs
+      $argv = @($driver, 'drive', $kase, (Join-Path $Out "$name.json"), '--port', "$Port", '--state', $state, '--desktop', "$($p.Id)", '--sessions', "$($L.Sessions)", '--order', $order, '--seconds', "$secs", '--bin', $label, '--round', "$round", '--repo', $repo, '--front', "$inFront", '--launched-at', "$launchedAt", '--gpu-cache', (Get-GpuCacheMode $binDir), '--bindir', $binDir) + $layoutArgs
       # The probes write into the stand-ins' Claude folder (the run's own scratch one).
       if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }
       if ($L.Plan) { $argv += @('--plan-file', $planFile) }
+      # -ProfiledPair: the run's threads sampled while the driver runs (Get-RunThreads).
+      $tp = if ($ProfiledPair) { @{ Lines = [Collections.Generic.List[string]]::new(); Clock = [Diagnostics.Stopwatch]::StartNew(); Next = 0.0; Procs = @{}; Names = @{}; Wv2 = (Join-Path $run 'wv2') } } else { $null }
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
       $null = $dp.Handle # without this, Windows PowerShell loses the exit code
-      Watch-Guard $g 'drive' 0 { $dp.HasExited }
+      Watch-Guard $g 'drive' 0 {
+        if ($tp -and $tp.Clock.Elapsed.TotalSeconds -ge $tp.Next) { Add-ThreadSample $tp $sup $p; $tp.Next += $ThreadEvery }
+        $dp.HasExited
+      }
       $dp.WaitForExit()
-      if ($dp.ExitCode -ne 0) { "  the driver failed: $(Get-Content $errFile -Raw)" }
+      $driven = $dp.ExitCode -eq 0
+      if (-not $driven) { "  the driver failed: $(Get-Content $errFile -Raw)" }
       else { "  $(Get-Content $outFile -Raw)".TrimEnd() }
+      if ($driven -and $tp) {
+        Add-ThreadSample $tp $sup $p
+        $threads = Join-Path $Out "$name.threads.jsonl"
+        [IO.File]::WriteAllLines($threads, $tp.Lines)
+        "  threads: " + (node $driver threads $threads --merge (Join-Path $Out "$name.json"))
+      }
+      # runidle, idlebanner: once the driver has read the page, the page left alone while the
+      # supervisor's threads are counted, added to the driver's run under the case's gate.
+      if ($driven -and $L.Wake) { Measure-Switches $sup $g $run (Join-Path $Out "$name.json") $label $round $L.Wake $(if ($L.GitStats) { Join-Path $state 'supervisor.err' } else { '' }) $true }
     }
   } finally {
     if ($p) {
@@ -905,6 +1075,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     }
     Start-Sleep -Seconds 2
     Stop-ScratchSupervisor $binDir $state $sup
+    # plantimeline's repository is the run's own: removed once its supervisor has stopped.
+    if ($L.PlanRepo -and $tag) { python (Join-Path $repo 'scripts\repo-safety\plan_load.py') $tag --remove | Out-Null }
     # What this run compiled is kept for the bin's next run, once its WebView2 processes (which
     # hold the cache files open) have gone after its desktop.
     if ((Get-GpuCacheMode $binDir) -eq 'warm' -and $p) {
@@ -999,3 +1171,6 @@ for ($r = 1; $r -le $Rounds; $r++) {
   }
 }
 node $driver summary $Out
+} finally {
+  Exit-MeasureLock $script:MeasureLock $LockPath
+}

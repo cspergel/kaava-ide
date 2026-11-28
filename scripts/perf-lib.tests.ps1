@@ -134,6 +134,39 @@ Assert-Equal (Get-KaavaGates -Totals $noUi -Sessions 1 | ForEach-Object { $_.Res
   'N/A (UI not running)', 'PASS'
 ) 'gates: UI gates are not evaluated without the UI'
 
+# --- The measure lock (scripts\measure-lock.ps1, which ui-perf.ps1 takes) ------------------------
+. (Join-Path $PSScriptRoot 'measure-lock.ps1')
+$lockPath = Join-Path ([IO.Path]::GetTempPath()) ("perf-lib-test-lock-$PID-" + [guid]::NewGuid().ToString('N') + '.lock')
+function Test-Throws([scriptblock]$Block) { try { & $Block | Out-Null; '' } catch { "$($_.Exception.Message)" } }
+try {
+  $held = Enter-MeasureLock $lockPath 'a test series'
+  Assert-Equal ((Get-Content -LiteralPath $lockPath -Raw) -match "(?m)^pid=$PID`r?$") $true 'lock: names its owner'
+  Assert-Equal ((Read-MeasureLock $lockPath) -match 'what=a test series') $true 'lock: readable while held'
+  $second = Test-Throws { Enter-MeasureLock $lockPath 'another' }
+  Assert-Equal ($second -match 'is held \(pid=') $true "lock: a second taker fails, naming the holder ($second)"
+  Exit-MeasureLock $held $lockPath
+  Assert-Equal (Test-Path -LiteralPath $lockPath) $false 'lock: released and its file deleted'
+
+  # A file left by an owner that has gone (no process has its pid): taken over.
+  $gone = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'exit 0' -WindowStyle Hidden -PassThru
+  $gone.WaitForExit()
+  [IO.File]::WriteAllText($lockPath, "pid=$($gone.Id)`nby=a crashed run`n")
+  $taken = Enter-MeasureLock $lockPath 'after a crash'
+  Assert-Equal ((Read-MeasureLock $lockPath) -match "pid=$PID") $true 'lock: a dead owner''s file is taken over'
+  Exit-MeasureLock $taken $lockPath
+
+  # A file whose owner still runs (this test's own parent shell stands in), or one with no pid= line
+  # (taken by hand): held.
+  $parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+  [IO.File]::WriteAllText($lockPath, "pid=$parent`nby=someone`n")
+  Assert-Equal ((Test-Throws { Enter-MeasureLock $lockPath 'x' }) -match "names process $parent, which is still running") $true 'lock: a live owner''s file is held'
+  [IO.File]::WriteAllText($lockPath, "taken by hand for the quiet round`n")
+  Assert-Equal ((Test-Throws { Enter-MeasureLock $lockPath 'x' }) -match 'taken by hand') $true 'lock: a hand-made lock is held'
+  Assert-Equal (Get-Content -LiteralPath $lockPath -Raw).Trim() 'taken by hand for the quiet round' 'lock: a held file is left as it was'
+} finally {
+  Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+}
+
 if ($script:failed -gt 0) { Write-Host "$script:failed test(s) failed"; exit 1 }
 Write-Host 'all perf-lib tests passed'
 exit 0

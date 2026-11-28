@@ -147,6 +147,22 @@ pub fn spawns() -> u64 {
     SPAWNS.load(Ordering::Relaxed)
 }
 
+/// Whether each git process started is reported on stderr (`KAAVA_GIT_STATS=1`, the perf harness's
+/// scratch supervisors, whose stderr is a file: the X2, V6, V7 and C17 cases count the spawns in a
+/// window), read once. Off in every other run.
+fn spawn_stats_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KAAVA_GIT_STATS").is_some_and(|v| v == "1"))
+}
+
+/// The stderr line for a git process started at `at_ms` (Unix ms): `git spawn <ms> <call>`, the
+/// call by its name only (never a path, a revision or a count).
+pub fn spawn_line(at_ms: u128, call: &Call) -> String {
+    let name = format!("{call:?}");
+    let name = name.split(['(', '{', ' ']).next().unwrap_or_default();
+    format!("git spawn {at_ms} {name}")
+}
+
 /// The command for `call` in the repository at `repo` (the seam the tests look at), with `git` the
 /// program to run. `None` if the call is refused.
 pub fn command(git: &Path, repo: &Path, call: &Call) -> Option<Command> {
@@ -184,6 +200,10 @@ pub fn git_exe() -> Option<&'static Path> {
 pub fn output(repo: &Path, call: &Call, input: &[u8]) -> Option<Vec<u8>> {
     let mut cmd = command(git_exe()?, repo, call)?;
     SPAWNS.fetch_add(1, Ordering::Relaxed);
+    if spawn_stats_wanted() {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        eprintln!("{}", spawn_line(ms, call));
+    }
     let mut child = cmd.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() {
         // A failed write (git ended early) leaves the answer to its exit code.
@@ -405,6 +425,18 @@ mod tests {
     use super::*;
 
     const SHA: &str = "9e6ccc40afb8c4db6689d563e9679e47f21c10cf";
+
+    /// `KAAVA_GIT_STATS=1`'s line names the call only: no path, revision or count reaches stderr.
+    #[test]
+    fn a_spawn_line_names_the_call_and_nothing_it_was_given() {
+        assert_eq!(spawn_line(1_700_000_000_123, &Call::Status), "git spawn 1700000000123 Status");
+        for call in all() {
+            let line = spawn_line(5, &call);
+            let name = line.strip_prefix("git spawn 5 ").expect("the line's shape");
+            assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()), "{line}");
+            assert!(!line.contains("BUILD-PLAN") && !line.contains(SHA) && !line.contains("500"), "{line}");
+        }
+    }
 
     fn all() -> [Call; 14] {
         [
