@@ -139,6 +139,7 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
 - **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.
 - **Master controller, M3,** as scoped in its plan.
+- **Chief of Staff teams** (planned 2026-11-28, `docs/plans/2026-11-28-chief-of-staff-teams.md`, after Matt Pocock's MIT chief-of-staff skills): goal → grilling interview → spec and tickets as a graph in `docs/BUILD-PLAN.md` → a team shaped from the graph → a run on the Build Map from the leads' reports, with a dated log, a context pack, two-axis review, retro offers and a leeway dial. About 21 agent hours in three lanes, then Smart mode (leads route models themselves) about 10. Its 10 questions are for the user.
 - **Project binders** (see Phase 1's "R: project model").
 - **Multi-provider adapters** (the next section).
 - **Launch prep:** parked.
