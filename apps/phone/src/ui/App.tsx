@@ -27,8 +27,9 @@ const sheetChunk = { mod: null as typeof import('./StartSheet') | null };
 const pairChunk = { mod: null as typeof import('./PairScreen') | null };
 const actionsChunk = { mod: null as typeof import('./Actions') | null };
 const plansChunk = { mod: null as typeof import('./BuildPlans') | null };
+const alertsChunk = { mod: null as typeof import('./Alerts') | null };
 
-export function App({ phone, summary, link, camera = false }: { phone: Phone; summary?: Summary | null; link?: Link; camera?: boolean }) {
+export function App({ phone, summary, link, camera = false, pushEnv }: { phone: Phone; summary?: Summary | null; link?: Link; camera?: boolean; pushEnv?: import('./Alerts').PushEnv }) {
   const v = phone.view.value;
   const open = phone.open.value;
   const session = open === null ? undefined : v.sessions.get(open);
@@ -41,11 +42,19 @@ export function App({ phone, summary, link, camera = false }: { phone: Phone; su
       <main id="main">
         {unpaired && link ? <PairSlot link={link} camera={camera} /> : null}
         {session ? <SessionScreen phone={phone} s={session} v={v} /> : <Workspace phone={phone} v={v} summary={summary ?? null} />}
+        {!session && !unpaired && v.features.includes('phone_push') ? <AlertsSlot phone={phone} env={pushEnv} /> : null}
         {link && pairing?.kind === 'paired' && !session ? <Unpair link={link} /> : null}
       </main>
       {phone.sheet.value ? <SheetSlot phone={phone} v={v} /> : null}
     </div>
   );
+}
+
+/** Alerts (Task 10), from their chunk, once the PC says it can push. */
+function AlertsSlot({ phone, env }: { phone: Phone; env?: import('./Alerts').PushEnv }) {
+  const chunk = useChunk(() => import('./Alerts'), true, alertsChunk);
+  if (!chunk.mod) return null;
+  return <chunk.mod.Alerts phone={phone} env={env} />;
 }
 
 /** The pairing screen, from its chunk (Task 6). */

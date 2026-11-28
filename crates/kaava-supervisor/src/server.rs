@@ -297,6 +297,8 @@ struct Shared {
     bridge: Arc<crate::bridge_host::BridgeHost>,
     /// Pairing a phone and the paired devices (phone_pair.rs, Task 6): only with `state.db`.
     pairing: Option<Arc<crate::phone_pair::Hub>>,
+    /// Web Push to the installed phone app (phone_push.rs, Task 10): only with `state.db`.
+    phone_push: Option<Arc<crate::phone_push::Hub>>,
     /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
     starts: crate::phone_start::Hub,
 }
@@ -468,12 +470,29 @@ pub async fn serve_with(
         // The Tailscale check (Task 7), asked of the bridge through the same hub.
         features.push(kaava_ipc::FEATURE_PHONE_SERVE.into());
     }
-    if let Some(store) = manager.store()
-        && store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on"))
-    {
+    let phone_on = manager.store().is_some_and(|store| store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on")));
+    if phone_on {
         bridge.set_on(true);
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, starts: crate::phone_start::Hub::default() });
+    // Web Push to the installed phone app (Task 10): off (no client, no sink) unless Phone is on
+    // and a device has a subscription.
+    let phone_push = match (manager.store(), &pairing) {
+        (Some(store), Some(pairing)) => match crate::phone_push::Hub::start(Arc::clone(store), Arc::clone(&manager) as Arc<dyn crate::notify::Host>, phone_on).await {
+            Ok(h) => {
+                pairing.set_push(Arc::clone(&h));
+                Some(h)
+            }
+            Err(e) => {
+                eprintln!("web push could not load its subscriptions ({e:#}); it stays off");
+                None
+            }
+        },
+        _ => None,
+    };
+    if phone_push.is_some() {
+        features.push(kaava_ipc::FEATURE_PHONE_PUSH.into());
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -710,6 +729,8 @@ impl Conn {
             (_, ClientMsg::ReviewApprove { seen_to: None, .. }) => "seen_to",
             // Start from phone: only with the paired device the bridge names (phone_start.rs).
             (_, ClientMsg::StartSession(kaava_ipc::StartSession { device, .. }) | ClientMsg::ResumeSession(kaava_ipc::ResumeSession { device, .. })) if !device.as_ref().is_some_and(kaava_ipc::PhoneDevice::valid) => "device",
+            // Web Push (Task 10): only for the paired device the bridge names.
+            (_, ClientMsg::PhonePush(kaava_ipc::PhonePush { device, .. })) if !device.as_ref().is_some_and(kaava_ipc::PhoneDevice::valid) => "device",
             (_, ClientMsg::Compose { to, text, hold, .. }) => match kaava_ipc::bridge::bridge_compose(to, text, *hold) {
                 Ok(()) => return Ok(()),
                 Err(kaava_ipc::ComposeRefusal::OneRecipient) => "one_recipient",
@@ -719,7 +740,7 @@ impl Conn {
             // The Build Map's summary (Task 8): a plan only for a folder some session works in, so
             // the phone can't make the PC read the plan file of any folder it names.
             (_, ClientMsg::WatchPlan { path }) if !self.session_folder(path) => "folder",
-            (Rule::Read | Rule::Act, _) => return Ok(()),
+            (Rule::Read | Rule::Act | Rule::Own, _) => return Ok(()),
         };
         Err(anyhow!("{NO}: {why}"))
     }
@@ -846,6 +867,17 @@ impl Conn {
             ClientMsg::PhoneUnpairAll => self.pairing()?.unpair_all(&self.backlog),
             // The Tailscale check (Task 7): read-only, run by the bridge, only when asked.
             ClientMsg::PhoneServe => self.pairing()?.serve_check(&self.backlog),
+            // Web Push (phone_push.rs, Task 10): the subscription from the bridge's role only (the
+            // role's rule checked its device); Send test from the desktop (refused for the role).
+            ClientMsg::PhonePush(p) => {
+                anyhow::ensure!(self.role == Some(kaava_ipc::Role::Bridge), "a push subscription from the phone comes through the bridge only");
+                let (hub, b) = (Arc::clone(self.phone_push()?), Arc::clone(&self.backlog));
+                tokio::spawn(async move { hub.op(&b, p).await });
+            }
+            ClientMsg::PhonePushTest { device_id } => {
+                let (hub, b) = (Arc::clone(self.phone_push()?), Arc::clone(&self.backlog));
+                tokio::spawn(async move { hub.test(&b, &device_id).await });
+            }
             // Playbooks and their runs (the controller plan, M2.2; FEATURE_PLAYBOOKS; playbooks/):
             // nothing here types. The preview and a step's new tabs read files and start processes:
             // off this thread, a spawn under the spawn guard as every spawn is.
@@ -1106,6 +1138,9 @@ impl Conn {
                 // The phone companion's switch: the bridge starts or stops at once.
                 if key == "phone" {
                     self.shared.bridge.set_on(value == "on");
+                    if let Some(p) = &self.shared.phone_push {
+                        p.set_phone(value == "on");
+                    }
                 }
                 // Screens are saved only under the restore mode that restores them.
                 if key == "restore_mode" {
@@ -1416,6 +1451,10 @@ impl Conn {
     /// Pairing (phone_pair.rs), only with `state.db`.
     fn pairing(&self) -> Result<&Arc<crate::phone_pair::Hub>> {
         self.shared.pairing.as_ref().ok_or_else(|| anyhow!("pairing is not available: the state database is not open"))
+    }
+
+    fn phone_push(&self) -> Result<&Arc<crate::phone_push::Hub>> {
+        self.shared.phone_push.as_ref().ok_or_else(|| anyhow!("web push is not available: the state database is not open"))
     }
 
     fn push(&self) -> Result<&Arc<crate::notify::Push>> {

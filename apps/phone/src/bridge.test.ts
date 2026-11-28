@@ -3,6 +3,7 @@ import allow from '../../../crates/kaava-ipc/fixtures/bridge_allow.json';
 import phoneMsgs from '../../../crates/kaava-ipc/fixtures/phone_msgs.json';
 import serverMsgs from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import { out, parseInMsg, parsePhoneMsg, versionWords } from './bridge';
+import { pushOut } from './alerts';
 
 type Fixture = { name: string; json: Record<string, unknown> };
 const welcome = (phoneMsgs.bridge as Fixture[]).find((f) => f.name === 'welcome_phone')!.json;
@@ -59,6 +60,11 @@ describe("the companion's own messages (phone_msgs.json, lane P-B's)", () => {
     for (const m of asks) {
       const f = (allow.messages as Array<{ json: Record<string, unknown> }>).find((x) => x.json.type === m.type)!.json;
       expect([m.type, Object.keys(m).sort()]).toEqual([m.type, Object.keys(f).sort()]);
+    }
+    // Web Push's three (Task 10): the role's own, sent as it is; the bridge adds the paired device.
+    for (const m of [pushOut.state(), pushOut.subscribe({ endpoint: 'https://web.push.apple.com/x', p256dh: 'K', auth: 'A' }), pushOut.unsubscribe()]) {
+      expect([m.op, rule.get(m.type)]).toEqual([m.op, 'own']);
+      expect('device' in m).toBe(false);
     }
   });
 });

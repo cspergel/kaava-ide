@@ -81,3 +81,37 @@ fn only_the_supervisor_asks_for_an_http_client() {
         }
     }
 }
+
+/// Web Push (the phone companion plan, Task 10) goes through `notify/egress.rs` too: the bridge
+/// has no HTTP client of its own. Its only outward connection is its loopback one to the supervisor
+/// (`supervisor.rs`, `ws://127.0.0.1`), and its manifest asks for no client crate (hyper only with
+/// `server`).
+#[test]
+fn the_bridge_has_no_http_client_of_its_own() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    rust_files(&crates.join("kaava-bridge/src"), &mut files);
+    assert!(files.len() > 8, "the walk found only {} files", files.len());
+    let needles = ["reqwest", "ureq", "TcpStream::connect", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "lookup_host", "native_tls", "schannel", "client::conn", "hyper_util::client", "HttpConnector"];
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(crates).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(f).unwrap();
+        for n in needles {
+            if hits(&text, n) && !(rel == "kaava-bridge/src/supervisor.rs" && n == "connect_async") {
+                found.push(format!("{rel}: {n}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "network code in the bridge: {found:?}");
+    let manifest = std::fs::read_to_string(crates.join("kaava-bridge/Cargo.toml")).unwrap();
+    for l in manifest.lines().map(str::trim_start) {
+        assert!(!["reqwest", "ureq", "native-tls", "rustls"].iter().any(|n| l.starts_with(n)), "the bridge asks for {l}");
+        if l.starts_with("hyper ") || l.starts_with("hyper=") {
+            assert!(l.contains(r#"features = ["server", "http1"]"#) && !l.contains("client"), "{l}");
+        }
+        if l.starts_with("hyper-util") {
+            assert!(!l.contains("client"), "{l}");
+        }
+    }
+}

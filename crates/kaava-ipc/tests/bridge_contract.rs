@@ -146,9 +146,12 @@ fn variant(m: &ClientMsg) -> usize {
         M::PhoneServe => 112,
         // Team Builder's Describe reader ("Decided 2026-11-27"): refused.
         M::TeamReply { .. } => 113,
+        // Web Push (Task 10): the phone's own subscription (the bridge's role only), and Send test
+        // (the desktop's alone).
+        M::PhonePush(_) => 114, M::PhonePushTest { .. } => 115,
     }
 }
-const VARIANTS: usize = 114;
+const VARIANTS: usize = 116;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -184,7 +187,9 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Read), reads.map(String::from).into_iter().collect());
     // Start from phone's two (the plan's "Decided 2026-11-27: start from phone"): through the supervisor's own checks.
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve"] {
+    // Web Push (Task 10): the phone's own subscription, and nothing else is the role's own.
+    assert_eq!(named(Rule::Own), ["phone_push".to_owned()].into_iter().collect());
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
 }

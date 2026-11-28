@@ -95,6 +95,9 @@ fn aimed(mut m: Value, id: SessionId, folder: &str) -> Value {
         // Start from phone: as the bridge sends them, with its device (refused here by the setting,
         // off without a state database: nothing starts).
         "start_session" | "resume_session" => m["device"] = serde_json::json!({ "id": "plaintext-test", "name": "Test phone" }),
+        // Web Push (Task 10): as the bridge sends it, with its device (no state database here: the
+        // supervisor answers it can't, but the role took it).
+        "phone_push" => m["device"] = serde_json::json!({ "id": "plaintext-test", "name": "Test phone" }),
         _ => {}
     }
     m
@@ -109,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 114, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 116, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -121,7 +124,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
                 assert_eq!(errors, [NOT_ALLOWED_FOR_ROLE], "{m}: refused, with that error alone");
                 refused += 1;
             }
-            Rule::Read | Rule::Act => {
+            Rule::Read | Rule::Act | Rule::Own => {
                 assert_eq!(role_refused, 0, "{m}: taken ({errors:?})");
                 taken += 1;
             }
@@ -135,7 +138,8 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // Pairing and the device list (Task 6): six more, every one refused (the desktop's alone).
     // The Build Map's summary (Task 8): `watch_plan` and `unwatch_plan` taken, read-only.
     // Team Builder's Describe reader (`team_reply`): one more, refused.
-    assert_eq!((taken, refused), (25, 89));
+    // Web Push (Task 10): `phone_push` taken (the role's own, with its device), Send test refused.
+    assert_eq!((taken, refused), (26, 90));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;

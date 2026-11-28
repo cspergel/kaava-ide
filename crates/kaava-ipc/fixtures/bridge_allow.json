@@ -1,5 +1,5 @@
 {
-  "about": "One message of every ClientMsg variant and what the bridge role may do with it (crates/kaava-ipc/src/bridge.rs, rule). read: the phone sends it as it is; act: only inside the phone channel's act; refused: never. tests/bridge_contract.rs holds this list to every variant.",
+  "about": "One message of every ClientMsg variant and what the bridge role may do with it (crates/kaava-ipc/src/bridge.rs, rule). read: the phone sends it as it is; act: only inside the phone channel's act; own: the phone's own setting for its own paired device, rebuilt by the bridge with that device; refused: never. tests/bridge_contract.rs holds this list to every variant.",
   "messages": [
     { "rule": "refused",  "json": {"type": "hello", "token": "t0k"} },
     { "rule": "refused",  "json": {"type": "spawn", "program": "claude", "cwd": "C:\\work", "cols": 120, "rows": 40} },
@@ -114,6 +114,8 @@
     { "rule": "refused",  "json": {"type": "phone_revoke", "device_id": "ph-1"} },
     { "rule": "refused",  "json": {"type": "phone_unpair_all"} },
     { "rule": "refused",  "json": {"type": "phone_serve"} },
-    { "rule": "refused",  "json": {"type": "team_reply", "session_id": 3, "after": 1795700000000} }
+    { "rule": "refused",  "json": {"type": "team_reply", "session_id": 3, "after": 1795700000000} },
+    { "rule": "own",      "json": {"type": "phone_push", "op": "subscribe", "subscription": {"endpoint": "https://web.push.apple.com/QGx0b2tlbg", "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg"}} },
+    { "rule": "refused",  "json": {"type": "phone_push_test", "device_id": "ph-0123456789abcdef"} }
   ]
 }

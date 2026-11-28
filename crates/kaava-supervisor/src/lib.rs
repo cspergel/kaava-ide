@@ -27,6 +27,7 @@ pub mod playbooks;
 pub mod phone_start;
 // Pairing a phone and the paired devices (the phone companion plan, Task 6).
 pub mod phone_pair;
+pub mod phone_push;
 // The planning files a project already has (planning presets for an existing project).
 pub mod plan_survey;
 // The Build Map's plan files watched (the controller plan, M1.5).

@@ -109,6 +109,15 @@ socket2.workspace = true
 # in the lock through Tauri, here with Windows' own TLS (SChannel, `native-tls`) and nothing else:
 # no HTTP/2, no proxy detection, no cookies, no rustls.
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+# Web Push to the installed phone app (src/notify/webpush.rs; the phone companion plan, Task 10):
+# RFC 8291's message encryption and RFC 8292's VAPID signature, composed from RustCrypto's
+# primitives that the bridge already uses (all in the lock: no new crate): P-256 ECDH and ECDSA
+# (RFC 6979, deterministic), HKDF-SHA-256 and AES-128-GCM. Nothing here is a primitive of its own.
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
+hkdf = "0.12"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+sha2 = "0.10"
+base64 = "0.22"
 # process: kaava-bridge.exe, started only while Phone is on (src/bridge_host.rs).
 tokio = { workspace = true, features = ["process"] }
 tokio-tungstenite.workspace = true

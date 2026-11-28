@@ -41,7 +41,7 @@ pub fn body(topic: &str, m: &Message) -> String {
 /// The request: to the server's URL (a self-hosted ntfy under a path keeps its path).
 pub fn request(server: &Url, topic: &str, m: &Message, token: Option<crate::environment::SecretValue>) -> Request {
     let secret = token.map(|t| ("authorization".to_owned(), crate::environment::SecretValue::new(format!("Bearer {}", t.as_str()))));
-    Request { url: server.clone(), headers: Vec::new(), secret, body: body(topic, m).into_bytes() }
+    Request { url: server.clone(), content_type: "application/json", headers: Vec::new(), secret, body: body(topic, m).into_bytes() }
 }
 
 #[cfg(test)]

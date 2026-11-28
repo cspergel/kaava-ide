@@ -11,7 +11,7 @@
 //!   sign-in) is no device: it can't connect, and Unpair all clears it.
 
 use anyhow::{Context, Result, anyhow, bail};
-use kaava_ipc::{BridgeDevice, DeviceInfo, SecretB64, Suite, phone_pair::MAX_DEVICES};
+use kaava_ipc::{BridgeDevice, DeviceInfo, PushSubscription, SecretB64, Suite, phone_pair::MAX_DEVICES};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +53,7 @@ pub struct Device {
 
 impl Device {
     pub fn info(&self) -> DeviceInfo {
-        DeviceInfo { id: self.id.clone(), name: self.name.clone(), suite: self.suite, paired_at: self.paired_at, last_seen: self.last_seen }
+        DeviceInfo { id: self.id.clone(), name: self.name.clone(), suite: self.suite, paired_at: self.paired_at, last_seen: self.last_seen, push: None }
     }
 
     pub fn bridge(&self) -> BridgeDevice {
@@ -129,9 +129,14 @@ pub fn count(db: &mut Db) -> Result<usize> {
     Ok(db.conn().query_row("SELECT count(*) FROM phone_devices", [], |r| r.get::<_, i64>(0))? as usize)
 }
 
-/// Removes device `id`; whether it was there. (`secure_delete` zeroes its pages.)
+/// Removes device `id` and its push subscription; whether it was there. (`secure_delete` zeroes
+/// their pages.)
 pub fn remove(db: &mut Db, id: &str) -> Result<bool> {
-    Ok(db.conn().execute("DELETE FROM phone_devices WHERE id = ?1", [id])? == 1)
+    let tx = db.conn().transaction()?;
+    tx.execute("DELETE FROM phone_push WHERE device_id = ?1", [id])?;
+    let gone = tx.execute("DELETE FROM phone_devices WHERE id = ?1", [id])? == 1;
+    tx.commit()?;
+    Ok(gone)
 }
 
 /// Device `id` connected at `at`.
@@ -139,13 +144,89 @@ pub fn seen(db: &mut Db, id: &str, at: u64) -> Result<bool> {
     Ok(db.conn().execute("UPDATE phone_devices SET last_seen = ?2 WHERE id = ?1", params![id, at as i64])? == 1)
 }
 
-/// Unpair all: every device and the PC's keys.
+/// Unpair all: every device, every push subscription, and the PC's keys (the VAPID key too).
 pub fn unpair_all(db: &mut Db) -> Result<()> {
     let tx = db.conn().transaction()?;
+    tx.execute("DELETE FROM phone_push", [])?;
+    tx.execute("DELETE FROM phone_vapid", [])?;
     tx.execute("DELETE FROM phone_devices", [])?;
     tx.execute("DELETE FROM phone_keys", [])?;
     tx.commit()?;
     Ok(())
+}
+
+// ---- Web Push (Task 10) ----
+
+/// A push subscription row's DPAPI entropy.
+pub fn push_entropy(device_id: &str) -> Vec<u8> {
+    format!("kaava-phone-push-v1:{device_id}").into_bytes()
+}
+
+/// The VAPID key's DPAPI entropy.
+pub const VAPID_ENTROPY: &[u8] = b"kaava-phone-vapid-v1";
+
+/// Every push subscription that unwraps, of a device that is still paired: `(device id, its
+/// subscription, since)`.
+pub fn push_list(db: &mut Db, wrap: &dyn Wrap) -> Result<Vec<(String, PushSubscription, u64)>> {
+    let mut stmt = db.conn().prepare("SELECT p.device_id, p.wrapped, p.since FROM phone_push p JOIN phone_devices d ON d.id = p.device_id ORDER BY p.since, p.device_id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let mut out = Vec::new();
+    for (id, wrapped, since) in rows {
+        let Ok(mut plain) = wrap.unprotect(&wrapped, &push_entropy(&id), DPAPI_FLAGS) else { continue };
+        let sub = serde_json::from_slice::<PushSubscription>(&plain);
+        zero_bytes(&mut plain);
+        if let Ok(sub) = sub {
+            out.push((id, sub, since as u64));
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps `sub` for paired device `device_id` (an earlier one is replaced); since when. `None`: no
+/// such device.
+pub fn push_set(db: &mut Db, wrap: &dyn Wrap, device_id: &str, sub: &PushSubscription) -> Result<Option<u64>> {
+    let paired: Option<i64> = db.conn().query_row("SELECT 1 FROM phone_devices WHERE id = ?1", [device_id], |r| r.get(0)).optional()?;
+    if paired.is_none() {
+        return Ok(None);
+    }
+    let now = db.now_ms();
+    let mut plain = serde_json::to_vec(sub)?;
+    let wrapped = wrap.protect(&plain, &push_entropy(device_id), DPAPI_FLAGS).map_err(|c| anyhow!("CryptProtectData failed: error {c}"));
+    zero_bytes(&mut plain);
+    db.conn().execute("INSERT OR REPLACE INTO phone_push (device_id, wrapped, since) VALUES (?1, ?2, ?3)", params![device_id, wrapped?, now]).context("keep a push subscription")?;
+    Ok(Some(now as u64))
+}
+
+/// Whether device `id` is paired now.
+pub fn paired(db: &mut Db, id: &str) -> Result<bool> {
+    Ok(db.conn().query_row("SELECT count(*) FROM phone_devices WHERE id = ?1", [id], |r| r.get::<_, i64>(0))? == 1)
+}
+
+/// Deletes device `device_id`'s push subscription; whether it had one.
+pub fn push_remove(db: &mut Db, device_id: &str) -> Result<bool> {
+    Ok(db.conn().execute("DELETE FROM phone_push WHERE device_id = ?1", [device_id])? == 1)
+}
+
+/// The PC's VAPID private key (32 bytes), made and kept at the first ask.
+pub fn vapid(db: &mut Db, wrap: &dyn Wrap) -> Result<Vec<u8>> {
+    let wrapped: Option<Vec<u8>> = db.conn().query_row("SELECT wrapped FROM phone_vapid WHERE id = 1", [], |r| r.get(0)).optional()?;
+    if let Some(w) = wrapped
+        && let Ok(plain) = wrap.unprotect(&w, VAPID_ENTROPY, DPAPI_FLAGS)
+    {
+        return Ok(plain);
+    }
+    let (mut secret, _) = crate::notify::webpush::Vapid::generate()?;
+    let now = db.now_ms();
+    let kept = match wrap.protect(&secret, VAPID_ENTROPY, DPAPI_FLAGS) {
+        Ok(w) => db.conn().execute("INSERT OR REPLACE INTO phone_vapid (id, wrapped, created_at) VALUES (1, ?1, ?2)", params![w, now]).map(|_| ()).map_err(anyhow::Error::from),
+        Err(c) => Err(anyhow!("CryptProtectData failed: error {c}")),
+    };
+    if let Err(e) = kept {
+        zero_bytes(&mut secret);
+        return Err(e);
+    }
+    Ok(secret)
 }
 
 #[cfg(test)]
@@ -199,6 +280,41 @@ mod tests {
         set_keys(&mut db, &Dpapi, &SecretB64(KEY.into()), &SecretB64(KEY.into())).unwrap();
         unpair_all(&mut db).unwrap();
         assert_eq!((count(&mut db).unwrap(), keys(&mut db, &Dpapi).unwrap()), (0, None));
+    }
+
+    #[test]
+    fn a_push_subscription_is_sealed_kept_only_for_a_paired_device_and_goes_with_it() {
+        let (dir, mut db) = open();
+        let sub = PushSubscription { endpoint: "https://web.push.apple.com/MARKER-ENDPOINT".into(), p256dh: "MARKER-P256DH".into(), auth: "MARKER-AUTH".into() };
+        assert_eq!(push_set(&mut db, &Dpapi, "ph-1", &sub).unwrap(), None, "no such device: nothing kept");
+        add(&mut db, &Dpapi, &device("ph-1")).unwrap();
+        add(&mut db, &Dpapi, &device("ph-2")).unwrap();
+        assert!(push_set(&mut db, &Dpapi, "ph-1", &sub).unwrap().is_some());
+        assert!(push_set(&mut db, &Dpapi, "ph-2", &sub).unwrap().is_some());
+        assert_eq!(push_list(&mut db, &Dpapi).unwrap().iter().map(|(id, s, _)| (id.as_str(), s == &sub)).collect::<Vec<_>>(), [("ph-1", true), ("ph-2", true)]);
+        let key = vapid(&mut db, &Dpapi).unwrap();
+        assert_eq!(key.len(), 32);
+        assert_eq!(vapid(&mut db, &Dpapi).unwrap(), key, "made once, then kept");
+        // A row moved to another device does not open.
+        db.conn().execute("UPDATE phone_push SET wrapped = (SELECT wrapped FROM phone_push WHERE device_id = 'ph-1') WHERE device_id = 'ph-2'", []).unwrap();
+        assert_eq!(push_list(&mut db, &Dpapi).unwrap().len(), 1);
+        db.conn().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        for f in ["state.db", "state.db-wal"] {
+            let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+            for marker in [b"MARKER-ENDPOINT".as_slice(), b"MARKER-P256DH", b"MARKER-AUTH", &key] {
+                assert!(!bytes.windows(marker.len()).any(|w| w == marker), "plain in {f}");
+            }
+        }
+        // Revoke takes the device's subscription with it; Unpair all every one, and the VAPID key.
+        assert!(remove(&mut db, "ph-1").unwrap());
+        assert_eq!(db.conn().query_row("SELECT count(*) FROM phone_push WHERE device_id = 'ph-1'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        push_set(&mut db, &Dpapi, "ph-2", &sub).unwrap();
+        assert!(push_remove(&mut db, "ph-2").unwrap());
+        assert!(!push_remove(&mut db, "ph-2").unwrap());
+        push_set(&mut db, &Dpapi, "ph-2", &sub).unwrap();
+        unpair_all(&mut db).unwrap();
+        assert_eq!(db.conn().query_row("SELECT (SELECT count(*) FROM phone_push) + (SELECT count(*) FROM phone_vapid)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_ne!(vapid(&mut db, &Dpapi).unwrap(), key, "a new VAPID key after Unpair all");
     }
 
     #[test]

@@ -28,6 +28,7 @@ import { PhoneModel, tabName, type PhoneSession, type SessionId, type WorkspaceV
 import { refusedWords, starts, type StartBinder } from './starts';
 import { clock as desktopClock, interruptRefusedWords } from './shared';
 import { saveSummary, summarize, type KeyValue } from './summary';
+import { pushOut, type PushOut, type PushState } from './alerts';
 
 /** Peek's frames a second from a phone, by default (§2.5; the bridge caps it at 4). */
 export const PHONE_PEEK_FPS = 2;
@@ -45,6 +46,9 @@ const WATCHES: ReadonlyArray<[feature: string, msg: OutMsg]> = [
   ['remote_link', starts.watchLinks()],
   // Start from phone: what the PC lets this phone start (answered again when the setting changes).
   ['phone_start', starts.options()],
+  // Web Push (Task 10): the PC's VAPID key and whether this phone's alerts are on. Nothing is asked of
+  // the browser here: the permission only on the user's tap (ui/Alerts.tsx).
+  ['phone_push', pushOut.state()],
 ];
 
 /** Where a confirm sheet is. */
@@ -127,6 +131,12 @@ export interface Phone {
   /** Each session's draft message (kept on the phone, never sent by itself). */
   drafts: ReadonlySignal<ReadonlyMap<SessionId, string>>;
   setDraft(id: SessionId, text: string): void;
+  /** Web Push (Task 10): the PC's last `phone_push` on this channel (null: none yet, or no channel). */
+  push: ReadonlySignal<PushState | null>;
+  /** Sends one `phone_push` while the channel is live; false (nothing sent) otherwise. */
+  sendPush(m: PushOut): boolean;
+  /** A tapped notification asks for session `id`: its screen opens once the PC has named it. */
+  openWhenKnown(id: SessionId): void;
   /** The channel couldn't be opened: "PC unreachable since". */
   unreachable(): void;
   /** Closes the channel (Unpair on the phone). */
@@ -152,6 +162,9 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
   const peeking = signal<SessionId | null>(null);
   const sheet = signal<Sheet | null>(null);
   const drafts = signal<ReadonlyMap<SessionId, string>>(new Map());
+  const push = signal<PushState | null>(null);
+  /** A tapped notification's session, until the PC names it. */
+  let wantOpen: SessionId | null = null;
   let acted = 0;
   let transport: Transport | null = null;
   let live = false;
@@ -312,6 +325,7 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
     armPing();
     if (!m) return;
     model.take(m, now());
+    if (m.type === 'phone_push') push.value = m;
     // Turned off on the PC: an unconfirmed start sheet goes (nothing would be taken).
     if (m.type === 'start_options' && !m.on && sheet.peek()?.at.step === 'confirm' && !isAction(sheet.peek()!)) sheet.value = null;
     if (m.type === 'welcome_phone' && model.link.kind === 'live') {
@@ -328,6 +342,10 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
       syncPeek();
     }
     publish();
+    if (wantOpen !== null && view.peek().sessions.has(wantOpen)) {
+      open.value = wantOpen;
+      wantOpen = null;
+    }
     answered(m);
     if (m.type === 'sessions' || m.type === 'spawned' || m.type === 'phone_started' || m.type === 'exited') syncPlans();
   };
@@ -340,6 +358,7 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
     stateAsked = false;
     stopPing();
     planWatched.clear();
+    push.value = null;
     model.closed(now());
     peeking.value = null;
     // An act in flight: the PC may or may not have it. Said, never retried.
@@ -358,6 +377,7 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
     live = false;
     planWatched.clear();
     model.forgetPlans();
+    push.value = null;
     model.connecting();
     t.onMessage((text) => {
       if (transport === t) onText(text);
@@ -412,7 +432,18 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
   };
 
   return {
-    view, open, review, peek, reviewing, peeking, model, clock, attach, sheet, drafts, sheetStale,
+    view, open, review, peek, reviewing, peeking, model, clock, attach, sheet, drafts, sheetStale, push,
+    sendPush: (m) => {
+      if (!transport || !live) return false;
+      send(m);
+      return true;
+    },
+    openWhenKnown: (id) => {
+      if (view.peek().sessions.has(id)) {
+        open.value = id;
+        wantOpen = null;
+      } else wantOpen = id;
+    },
     openSession: (id) => {
       open.value = id;
     },

@@ -10,7 +10,9 @@
 //   paired before Pair. The secret and the code are shown only here, only while the offer lives;
 //   closing the sheet cancels it;
 // - **the paired phones**, each with when it last connected and **Revoke** (two taps; it is
-//   disconnected at once), and **Unpair all** (new PC keys: every earlier QR is void);
+//   disconnected at once), and **Unpair all** (new PC keys: every earlier QR is void); each says
+//   whether its alerts are on (Web Push, Task 10: the phone turns them on in its installed app) and
+//   their last send, with **Send test** while they are on;
 // - "Allow starting sessions from my phone" (start from phone), off by default.
 // The phone's bridge can't change any of this: the supervisor refuses these messages from its role.
 import type { JSX } from 'preact';
@@ -21,7 +23,7 @@ import { adoptCss } from './adopt-css';
 import { Popover, type CloseReason } from './Popover';
 import type { Actions, Rect, Store } from '../state/store';
 import { PHONE_SETTING, PHONE_START_SETTING, phoneStartLink } from '../phoneStart';
-import { countdown, endWords, formatCode, formatSas, originOk, pairUrl, phonePair, readyUrl, take, type Device } from './phonePair';
+import { countdown, endWords, formatCode, formatSas, originOk, pairUrl, phonePair, pushWords, readyUrl, take, type Device } from './phonePair';
 
 adoptCss('phone', css);
 /** The Tailscale row's chunk, once loaded (its messages are read only then: it is loaded before the first check is asked for). */
@@ -259,6 +261,7 @@ function Pending({ offerId, sas, suggested, left }: { offerId: string; sas: stri
   );
 }
 
+const clock = (t: number): string => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const when = (t: number | undefined): string => (t === undefined ? 'never' : new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 
 function Devices(): JSX.Element | null {
@@ -273,6 +276,23 @@ function Devices(): JSX.Element | null {
         <div class="ph-device" key={d.id} data-device={d.id}>
           <span class="lbl">{d.name}</span>
           <span class="hint">last connected {when(d.last_seen)}</span>
+          {phoneStartLink.pushOn ? (
+            <span class="hint" data-push={d.id}>
+              {pushWords(d, clock)}
+              {phonePair.testing.value?.device === d.id && phonePair.testing.value.words ? ` · ${phonePair.testing.value.words}` : ''}
+            </span>
+          ) : null}
+          {phoneStartLink.pushOn && d.push ? (
+            <button
+              type="button"
+              class="ph-cancel"
+              data-push-test={d.id}
+              disabled={phonePair.testing.value?.device === d.id && phonePair.testing.value.words === null}
+              onClick={() => ((phonePair.testing.value = { device: d.id, words: null }), send({ type: 'phone_push_test', device_id: d.id }))}
+            >
+              Send test
+            </button>
+          ) : null}
           {asking === d.id ? (
             <>
               <button type="button" class="ph-go" data-revoke-confirm={d.id} onClick={() => (setAsking(null), send({ type: 'phone_revoke', device_id: d.id }))}>

@@ -1,0 +1,26 @@
+{
+  "about": "Web Push to the installed phone app (crates/kaava-ipc/src/phone_push.rs; the phone companion plan, Task 10). client: the phone's (through the bridge, which adds the device) and the desktop's Send test. server: the answers, and the desktop's device list with push. payload: what the PC encrypts into a push. tests/phone_push_contract.rs round-trips each; the PWA's and the desktop's tests read them. The subscription values are RFC 8291's example keys.",
+  "client": [
+    { "name": "phone_push_state", "json": { "type": "phone_push", "op": "state" } },
+    { "name": "phone_push_subscribe", "json": { "type": "phone_push", "op": "subscribe", "subscription": { "endpoint": "https://web.push.apple.com/QGx0b2tlbg", "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg" } } },
+    { "name": "phone_push_unsubscribe", "json": { "type": "phone_push", "op": "unsubscribe" } },
+    { "name": "phone_push_with_device", "json": { "type": "phone_push", "op": "unsubscribe", "device": { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)" } } },
+    { "name": "phone_push_test", "json": { "type": "phone_push_test", "device_id": "ph-0123456789abcdef" } }
+  ],
+  "not_messages": [
+    { "why": "an unknown field", "json": { "type": "phone_push", "op": "state", "url": "https://example.com" } },
+    { "why": "an unknown field in the subscription", "json": { "type": "phone_push", "op": "subscribe", "subscription": { "endpoint": "https://web.push.apple.com/x", "p256dh": "K", "auth": "A", "expirationTime": null } } },
+    { "why": "an unknown op", "json": { "type": "phone_push", "op": "send" } }
+  ],
+  "server": [
+    { "name": "phone_push_on", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": true } },
+    { "name": "phone_push_off", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": false } },
+    { "name": "phone_push_refused_host", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": false, "refused": "host" } },
+    { "name": "phone_devices_push", "json": { "type": "phone_devices", "devices": [ { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)", "suite": "x25519", "paired_at": 1764166920000, "last_seen": 1764167000000, "push": { "since": 1764167001000, "last": { "state": "sent", "at": 1764167100000 } } }, { "id": "ph-fedcba9876543210", "name": "Pixel", "suite": "p256", "paired_at": 1764166930000, "push": { "since": 1764167002000, "last": { "state": "failed", "at": 1764167200000, "detail": "HTTP 403" } } }, { "id": "ph-00000000000000aa", "name": "Old phone", "suite": "x25519", "paired_at": 1764166940000 } ] } },
+    { "name": "pair_refused_no_push", "json": { "type": "pair_refused", "reason": "no_push" } }
+  ],
+  "payload": [
+    { "name": "done", "json": { "title": "Kaava", "body": "App · S02 Done", "session": 7 } },
+    { "name": "test", "json": { "title": "Kaava", "body": "Kaava · a test message: push works" } }
+  ]
+}

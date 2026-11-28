@@ -58,6 +58,9 @@ pub struct Hub {
     bridge: Arc<BridgeHost>,
     state_dir: Option<PathBuf>,
     inner: Mutex<Inner>,
+    /// Web Push (phone_push.rs, Task 10): each device's push in the list; Revoke and Unpair all
+    /// delete its subscription.
+    push: std::sync::OnceLock<Arc<crate::phone_push::Hub>>,
 }
 
 fn hex_id(prefix: &str) -> Result<String> {
@@ -74,7 +77,7 @@ impl Hub {
     /// A hub over `store`, telling `bridge`; it reads the bridge's events from `events` on a task
     /// of its own.
     pub fn start(store: Arc<Store>, bridge: Arc<BridgeHost>, state_dir: Option<PathBuf>, mut events: mpsc::UnboundedReceiver<BridgeEvent>) -> Arc<Self> {
-        let hub = Arc::new(Hub { store, bridge, state_dir, inner: Mutex::default() });
+        let hub = Arc::new(Hub { store, bridge, state_dir, inner: Mutex::default(), push: std::sync::OnceLock::new() });
         let weak = Arc::downgrade(&hub);
         tokio::spawn(async move {
             while let Some(e) = events.recv().await {
@@ -83,6 +86,22 @@ impl Hub {
             }
         });
         hub
+    }
+
+    /// Web Push's hub: its changes are published with the list (once).
+    pub fn set_push(self: &Arc<Self>, push: Arc<crate::phone_push::Hub>) {
+        let weak = Arc::downgrade(self);
+        push.on_change(Box::new(move || {
+            if let Some(hub) = weak.upgrade() {
+                tokio::spawn(async move { hub.publish().await });
+            }
+        }));
+        let _ = self.push.set(push);
+    }
+
+    /// The desktop's view of device `d`, with its push.
+    fn info(&self, d: &phone::Device) -> kaava_ipc::DeviceInfo {
+        kaava_ipc::DeviceInfo { push: self.push.get().and_then(|p| p.status(&d.id)), ..d.info() }
     }
 
     fn owner(&self, offer_id: &str) -> Option<Arc<Backlog>> {
@@ -115,7 +134,7 @@ impl Hub {
     async fn publish(&self) {
         let Ok(list) = self.devices().await else { return };
         let _ = self.bridge.send(&ToBridge::Devices { devices: list.iter().map(phone::Device::bridge).collect() });
-        let msg = ServerMsg::PhoneDevices { devices: list.iter().map(phone::Device::info).collect() };
+        let msg = ServerMsg::PhoneDevices { devices: list.iter().map(|d| self.info(d)).collect() };
         let watchers: Vec<_> = {
             let mut i = self.inner.lock().unwrap();
             i.watchers.retain(|w| w.strong_count() > 0);
@@ -242,7 +261,7 @@ impl Hub {
         let (hub, b) = (Arc::clone(self), Arc::clone(b));
         tokio::spawn(async move {
             if let Ok(list) = hub.devices().await {
-                b.send(ServerMsg::PhoneDevices { devices: list.iter().map(phone::Device::info).collect() });
+                b.send(ServerMsg::PhoneDevices { devices: list.iter().map(|d| hub.info(d)).collect() });
             }
         });
     }
@@ -329,7 +348,13 @@ impl Hub {
         tokio::spawn(async move {
             let id = device_id.clone();
             match hub.store.exec_async(move |db| phone::remove(db, &id)).await {
-                Ok(true) => hub.publish().await,
+                Ok(true) => {
+                    // Its push subscription went with its row: nothing is pushed to it after.
+                    if let Some(p) = hub.push.get() {
+                        p.forget(&device_id);
+                    }
+                    hub.publish().await
+                }
                 Ok(false) => {
                     b.send(ServerMsg::PairRefused { reason: PairRefusal::NoDevice, offer_id: None });
                 }
@@ -347,6 +372,9 @@ impl Hub {
             if hub.store.exec_async(phone::unpair_all).await.is_err() {
                 b.send(ServerMsg::PairRefused { reason: PairRefusal::Store, offer_id: None });
                 return;
+            }
+            if let Some(p) = hub.push.get() {
+                p.forget_all();
             }
             let id = hub.inner.lock().unwrap().offer.as_ref().map(|o| o.id.clone());
             if let Some(id) = id {

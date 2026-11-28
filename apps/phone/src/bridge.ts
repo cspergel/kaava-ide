@@ -12,11 +12,13 @@
 // - `act_refused { id, reason }`: an action not passed on (Task 9's; parsed, not acted on here);
 // - `pc { state: asleep | awake, at }` (the bridge's last word before the PC sleeps);
 // - `ping` → `pong`.
-// What the phone may send as it is: bridge_allow.json's `read` messages only (the test holds it).
+// What the phone may send as it is: bridge_allow.json's `read` messages, and its one `own` (`phone_push`,
+// alerts.ts), which the bridge passes on only for this channel's own paired device (the test holds it).
 // A message that is not exactly one of these, nor a `ServerMsg`, is dropped: never half-understood.
 import { parseServerMsg, type ClientMsg, type ServerMsg } from './shared';
 import { parseStartMsg, START_TYPES, type StartAct, type StartMsg } from './starts';
 import { parseReviewRefused, type Act, type ReviewRefused } from './actions';
+import { parsePushState, type PushOut, type PushState } from './alerts';
 
 /** The channel's major version this app speaks (§2.3: an unknown one is "Update" or "Reload"). */
 export const PHONE_PROTOCOL = 1;
@@ -41,10 +43,10 @@ export type ReadOnlyClientMsg = Extract<
   { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' | 'watch_plan' | 'unwatch_plan' }
 >;
 /** Start from phone's: its read, and its two acts (starts.ts). */
-export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct | Act;
+export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct | Act | PushOut;
 
 /** A message from the bridge: the companion's own, start from phone's, or the supervisor's. */
-export type InMsg = PhoneServerMsg | StartMsg | ReviewRefused | ServerMsg;
+export type InMsg = PhoneServerMsg | StartMsg | ReviewRefused | PushState | ServerMsg;
 
 /**
  * The channel as the views see it: JSON text in and out, and its end. The real one (Task 6) is
@@ -110,6 +112,8 @@ export function parseInMsg(text: string): InMsg | null {
   if (START_TYPES.includes(m.type)) return parseStartMsg(m);
   // Approve's refusal (the bridge role's `seen_to`; the desktop's protocol.ts doesn't read it).
   if (m.type === 'review_refused') return parseReviewRefused(m);
+  // Web Push (Task 10): the PC's VAPID key and this phone's subscription (alerts.ts).
+  if (m.type === 'phone_push') return parsePushState(m);
   return parseServerMsg(text);
 }
 

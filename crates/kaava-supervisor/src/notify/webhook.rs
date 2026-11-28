@@ -106,7 +106,7 @@ pub fn request(url: &super::egress::Url, m: &Message, at: u64, header: Option<&s
         (Some(h), Some(v)) if check_header(h).is_ok() => Some((h.to_owned(), v)),
         _ => None,
     };
-    Request { url: url.clone(), headers: Vec::new(), secret, body: body(m, at).into_bytes() }
+    Request { url: url.clone(), content_type: "application/json", headers: Vec::new(), secret, body: body(m, at).into_bytes() }
 }
 
 #[cfg(test)]

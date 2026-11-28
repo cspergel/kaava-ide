@@ -16,6 +16,8 @@
 //!   that only turns the title's spinner glyph is dropped (its start and stop still go, so
 //!   `status.ts` sees Working). After each forwarded message that changed a session, the session's
 //!   revision ([`PhoneServerMsg::Rev`]), which `act`'s `based_on: state` names.
+//! - **Web Push** (Task 10): `phone_push` (the role's own, [`Rule::Own`]) only from a channel whose
+//!   handshake proved a paired device, rebuilt with that device; its answer goes back as it is.
 //! - **Start from phone** (`kaava_ipc::phone_start`): `start_session` only with `based_on:
 //!   options`, its `rev` the count of `start_options` forwarded on this channel, and only with ids
 //!   from the last of them (a binder, a profile, `isolated` where offered); `resume_session` only
@@ -125,6 +127,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::StartRefused { .. }
         // The Build Map's summary (Task 8), reduced (`plan_summary`).
         | M::Plan { .. }
+        // Web Push (Task 10): the answer to the phone's own `phone_push`.
+        | M::PhonePush(_)
         | M::Error { .. } => true,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
@@ -215,6 +219,7 @@ pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_REMOTE_LINK,
     kaava_ipc::FEATURE_PHONE_START,
     kaava_ipc::FEATURE_PLAN,
+    kaava_ipc::FEATURE_PHONE_PUSH,
 ];
 
 /// A folder as Windows compares paths (the supervisor's `plan_watch::key_of`).
@@ -302,6 +307,15 @@ impl Relay {
         };
         if !self.hello {
             return FromPhone::Close(json(&ServerMsg::Error { message: "hello_phone first".into() }));
+        }
+        // Web Push (Task 10): the phone's own subscription, only from a channel whose handshake
+        // proved a paired device, rebuilt with that device (the phone's word for it never goes on).
+        if let ClientMsg::PhonePush(p) = msg {
+            let Some(device) = self.device.clone().filter(|_| ready) else { return not_allowed() };
+            if !self.connected {
+                return FromPhone::Phone(json(&ServerMsg::Error { message: REFUSED_BY_PC.into() }));
+            }
+            return FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: p.op, subscription: p.subscription, device: Some(device) })]);
         }
         if kaava_ipc::bridge::rule(&msg) != Rule::Read {
             // Refused, or an action sent outside `act`.
@@ -675,6 +689,37 @@ mod tests {
 
     fn dev() -> kaava_ipc::PhoneDevice {
         kaava_ipc::PhoneDevice { id: "plaintext-test".into(), name: "Test phone".into() }
+    }
+
+    /// Web Push (Task 10): the subscription goes on only from a proven, paired channel, with the
+    /// channel's device in place of the phone's word; inside `act` it is no action; its answer goes back.
+    #[test]
+    fn a_push_subscription_goes_on_only_from_a_paired_channel_with_its_own_device() {
+        let sub = r#"{"type":"phone_push","op":"subscribe","subscription":{"endpoint":"https://web.push.apple.com/x","p256dh":"K","auth":"A"},"device":{"id":"ph-someone-else","name":"Not me"}}"#;
+        let want = |d: kaava_ipc::PhoneDevice| {
+            FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush {
+                op: kaava_ipc::PushOp::Subscribe,
+                subscription: Some(kaava_ipc::PushSubscription { endpoint: "https://web.push.apple.com/x".into(), p256dh: "K".into(), auth: "A".into() }),
+                device: Some(d),
+            })])
+        };
+        // No device proven on this channel (pairing, or the handshake not done): refused.
+        let mut r = relay();
+        assert_eq!(r.from_phone(sub, true), not_allowed());
+        r.device = Some(dev());
+        assert_eq!(r.from_phone(sub, false), not_allowed(), "before the handshake is complete");
+        assert_eq!(r.from_phone(sub, true), want(dev()));
+        assert_eq!(r.from_phone(r#"{"type":"phone_push","op":"state"}"#, true), FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: kaava_ipc::PushOp::State, subscription: None, device: Some(dev()) })]));
+        // Never as an action, never queued.
+        let m: ClientMsg = serde_json::from_str(sub).unwrap();
+        assert_eq!(r.from_phone(&act("p1", BasedKind::State, 0, m), true), act_refused("p1", ActRefusal::NotAllowed));
+        r.connected = false;
+        assert_eq!(r.from_phone(sub, true), FromPhone::Phone(json(&ServerMsg::Error { message: REFUSED_BY_PC.into() })));
+        // Send test is the desktop's.
+        r.connected = true;
+        assert_eq!(r.from_phone(r#"{"type":"phone_push_test","device_id":"plaintext-test"}"#, true), not_allowed());
+        let answer = ServerMsg::PhonePush(kaava_ipc::PhonePushState { key: "BK".into(), on: true, refused: None });
+        assert_eq!(r.from_supervisor(answer.clone()), vec![json(&answer)]);
     }
 
     fn options(on: bool) -> ServerMsg {

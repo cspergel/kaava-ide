@@ -13,6 +13,7 @@ import { createLink } from './channel/run';
 import { indexedDbStore } from './channel/store';
 import { createPhone, documentVisibility } from './phone';
 import { loadSummary, type KeyValue } from './summary';
+import { sessionFromHash } from './alerts';
 import { App } from './ui/App';
 
 function storage(): KeyValue | null {
@@ -25,6 +26,13 @@ function storage(): KeyValue | null {
 
 const kept = storage();
 const phone = createPhone({ storage: kept, visibility: documentVisibility(document) });
+// A tapped notification (public/sw.js) opened the app at `#session=<n>`: that session's screen opens
+// once the PC names it. Read and cleared before the pairing link looks at the fragment.
+const tapped = sessionFromHash(location.hash);
+if (tapped !== null) {
+  history.replaceState(null, '', location.pathname + location.search);
+  phone.openWhenKnown(tapped);
+}
 const link = createLink(phone, {
   open: browserSocket(location),
   store: indexedDbStore(),
@@ -44,4 +52,9 @@ void link.start();
 // can't be reached. Only in a secure context (Tailscale Serve's https), where it is allowed.
 if (window.isSecureContext && 'serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // A tapped notification while the app is open: the service worker names the session.
+  navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
+    const d = e.data as { type?: unknown; session?: unknown } | null;
+    if (d?.type === 'kaava-open' && Number.isInteger(d.session) && (d.session as number) >= 0) phone.openWhenKnown(d.session as number);
+  });
 }

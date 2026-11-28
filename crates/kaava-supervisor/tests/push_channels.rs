@@ -379,7 +379,7 @@ async fn only_the_configured_host_is_reached() {
     let b = Server::start(vec![(200, None)]).await;
     let e = Egress::new().unwrap();
     let allowed = Allowed::of(&egress::check_url(&a.url()).unwrap());
-    let to_b = Request { url: egress::check_url(&b.url()).unwrap(), headers: vec![], secret: None, body: b"{}".to_vec() };
+    let to_b = Request { url: egress::check_url(&b.url()).unwrap(), content_type: "application/json", headers: vec![], secret: None, body: b"{}".to_vec() };
     assert_eq!(e.post(&allowed, to_b).await, Outcome::Refused);
     assert_eq!(b.conns(), 0, "another port on this PC was reached");
     // A redirect to b.

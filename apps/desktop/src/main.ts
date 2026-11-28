@@ -1976,6 +1976,7 @@ function onServer(m: ServerMsg): void {
       phoneStartLink.on = features.includes(FEATURE_PHONE_START);
       phoneStartLink.pairOn = features.includes('phone_pair');
       phoneStartLink.serveOn = features.includes('phone_serve');
+      phoneStartLink.pushOn = features.includes('phone_push');
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();

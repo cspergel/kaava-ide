@@ -90,6 +90,9 @@ pub struct DeviceInfo {
     /// The last time it connected (Unix ms), if it has since pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// Web Push (Task 10): present while the device's subscription is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<crate::phone_push::DevicePush>,
 }
 
 /// Why a pairing ended. Strict: the desktop acts on each.
@@ -126,6 +129,8 @@ pub enum PairRefusal {
     Full,
     /// No such device.
     NoDevice,
+    /// The device has no push subscription (Send test; Task 10).
+    NoPush,
     /// The store said no (`state.db` read-only, or a write failed).
     Store,
 }

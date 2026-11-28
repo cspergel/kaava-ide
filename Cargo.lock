@@ -2487,14 +2487,18 @@ dependencies = [
 name = "kaava-supervisor"
 version = "0.0.1"
 dependencies = [
+ "aes-gcm",
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hashbrown 0.15.5",
+ "hkdf",
  "kaava-ipc",
  "kaava-statusline",
  "memchr",
+ "p256",
  "reqwest",
  "rusqlite",
  "serde",

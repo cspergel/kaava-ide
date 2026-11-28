@@ -20,6 +20,8 @@ export const phoneStartLink: {
   pairOn: boolean;
   /** The supervisor lists `phone_serve` (the Tailscale check, Task 7). */
   serveOn: boolean;
+  /** The supervisor lists `phone_push` (Web Push and Send test, Task 10). */
+  pushOn: boolean;
   /** The setting, as the last `state` said (and as this window last set it). */
   allowed: Signal<boolean>;
   /** Phone on (the `phone` setting), as the last `state` said. */
@@ -30,4 +32,4 @@ export const phoneStartLink: {
   raw: ((m: Record<string, unknown> & { type: string }) => void) | null;
   /** The chunk's reader of the pairing messages (main.ts's parser doesn't know them). */
   take: ((raw: string) => boolean) | null;
-} = { on: false, pairOn: false, serveOn: false, allowed: signal(false), phoneOn: signal(false), send: null, raw: null, take: null };
+} = { on: false, pairOn: false, serveOn: false, pushOn: false, allowed: signal(false), phoneOn: signal(false), send: null, raw: null, take: null };

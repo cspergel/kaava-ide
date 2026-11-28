@@ -20,6 +20,7 @@ pub mod levels;
 pub mod ntfy;
 pub mod triggers;
 pub mod webhook;
+pub mod webpush;
 pub mod words;
 
 use std::{
@@ -55,6 +56,20 @@ pub struct TabFacts {
     pub key: Option<String>,
     pub files: Vec<String>,
     pub tests: Option<(u32, u32)>,
+}
+
+/// The desktop's chip for the tab whose key is `key`, from its saved layout's `chips`.
+pub async fn chip(store: &Store, key: Option<String>) -> Option<u32> {
+    let key = key?;
+    store
+        .exec_async(move |db| {
+            let json: Option<String> = rusqlite::OptionalExtension::optional(db.conn().query_row("SELECT json FROM layouts WHERE client = 'desktop' AND project_path = ''", [], |r| r.get(0)))?;
+            let v: Option<serde_json::Value> = json.and_then(|j| serde_json::from_str(&j).ok());
+            Ok(v.and_then(|v| v["chips"][&key].as_u64()).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0))
+        })
+        .await
+        .ok()
+        .flatten()
 }
 
 struct Chan {
@@ -172,24 +187,10 @@ impl Push {
         rt.spawn(async move { me.deliver(t).await });
     }
 
-    /// The desktop's chip for the tab whose key is `key`, from its saved layout's `chips`.
-    async fn chip(&self, key: Option<String>) -> Option<u32> {
-        let key = key?;
-        self.store
-            .exec_async(move |db| {
-                let json: Option<String> = rusqlite::OptionalExtension::optional(db.conn().query_row("SELECT json FROM layouts WHERE client = 'desktop' AND project_path = ''", [], |r| r.get(0)))?;
-                let v: Option<serde_json::Value> = json.and_then(|j| serde_json::from_str(&j).ok());
-                Ok(v.and_then(|v| v["chips"][&key].as_u64()).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0))
-            })
-            .await
-            .ok()
-            .flatten()
-    }
-
     /// Tab `t`'s message through every live channel, each at its level and within its rate.
     async fn deliver(self: Arc<Self>, t: Trigger) {
         let Some(tab) = self.host.push_facts(t.session_id) else { return };
-        let facts = Facts { project: words::folder_name(tab.cwd.as_deref()), chip: self.chip(tab.key).await, files: tab.files, tests: tab.tests };
+        let facts = Facts { project: words::folder_name(tab.cwd.as_deref()), chip: chip(&self.store, tab.key).await, files: tab.files, tests: tab.tests };
         let kinds: Vec<PushKind> = {
             let mut st = self.lock();
             let (h, m) = crate::state::keys::local_hour_minute(t.at as i64);

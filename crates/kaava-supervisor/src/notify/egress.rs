@@ -2,7 +2,8 @@
 //! other source file is held to that by `tests/egress_source.rs`, as `git.rs` holds git.
 //!
 //! - **The host allow-list:** a request goes only to the scheme, host and port of the URL the user
-//!   configured for that channel ([`Allowed`]); anything else is refused before a connection is
+//!   configured for that channel ([`Allowed`]), or, for Web Push to the phone app (Task 10), of a
+//!   subscription's endpoint on the push services' list (`webpush::endpoint`); anything else is refused before a connection is
 //!   made. No redirect is followed, and no proxy is read (Windows' or the environment's): either
 //!   could send the message somewhere the user didn't name.
 //! - **HTTPS**, through Windows' own TLS (SChannel, by `reqwest`'s `native-tls`): certificates are
@@ -78,6 +79,8 @@ impl Allowed {
 /// One POST.
 pub struct Request {
     pub url: Url,
+    /// `application/json` for ntfy and the webhook; `application/octet-stream` for Web Push.
+    pub content_type: &'static str,
     /// Plain headers, then the secret ones (marked sensitive: `reqwest` never prints them).
     pub headers: Vec<(&'static str, String)>,
     pub secret: Option<(String, crate::environment::SecretValue)>,
@@ -146,7 +149,7 @@ impl Egress {
             return Outcome::Refused;
         }
         let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(req.content_type));
         for (name, value) in &req.headers {
             let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) else { return Outcome::Refused };
             headers.insert(n, v);

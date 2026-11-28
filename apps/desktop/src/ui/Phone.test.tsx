@@ -9,11 +9,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/pair_msgs.json';
 import serveFixtures from '../../../../crates/kaava-ipc/fixtures/serve_msgs.json';
+import pushFixtures from '../../../../crates/kaava-ipc/fixtures/phone_push_msgs.json';
 import { mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { phoneStartLink } from '../phoneStart';
 import { Overlays } from './mount';
-import { originOk, pairUrl, parsePairMsg, phonePair, take } from './phonePair';
+import { originOk, pairUrl, parsePairMsg, phonePair, pushWords, take } from './phonePair';
 import { parseServeMsg, takeServe } from './PhoneServe';
 import { qrPath } from './phoneQr';
 
@@ -24,7 +25,8 @@ let unmounts: (() => void)[] = [];
 afterEach(() => {
   for (const u of unmounts) u();
   unmounts = [];
-  Object.assign(phoneStartLink, { on: false, pairOn: false, serveOn: false, send: null, raw: null, take: null });
+  Object.assign(phoneStartLink, { on: false, pairOn: false, serveOn: false, pushOn: false, send: null, raw: null, take: null });
+  phonePair.testing.value = null;
   phoneStartLink.phoneOn.value = false;
   phonePair.step.value = null;
   phonePair.devices.value = null;
@@ -236,5 +238,50 @@ describe('the Tailscale check', () => {
     const old = await open(true, false);
     expect(old.sent()).toEqual(['phone_devices']);
     expect(old.q('[data-serve]')).toBeNull();
+  });
+});
+
+// ---- Web Push (Task 10): per phone, whether its alerts are on, and Send test ----
+const pfx = (name: string): Record<string, unknown> => pushFixtures.server.find((e) => e.name === name)!.json as Record<string, unknown>;
+const utc = (t: number): string => new Date(t).toISOString().slice(11, 16);
+
+describe("a phone's alerts", () => {
+  it('takes the fixture with push, and refuses a push of another shape', () => {
+    expect(parsePairMsg(JSON.stringify(pfx('phone_devices_push')))?.type).toBe('phone_devices');
+    expect(parsePairMsg(JSON.stringify(pfx('pair_refused_no_push')))?.type).toBe('pair_refused');
+    const d = (pfx('phone_devices_push').devices as Record<string, unknown>[])[0];
+    for (const push of [{}, { since: -1 }, { since: 1, last: { state: 'maybe', at: 1 } }, { since: 1, last: { state: 'sent', at: 1, detail: 3 } }, 'on']) {
+      expect(parsePairMsg(JSON.stringify({ type: 'phone_devices', devices: [{ ...d, push }] })), JSON.stringify(push)).toBeNull();
+    }
+  });
+
+  it('says on since when and the last send, or off and where to turn them on', () => {
+    const [a, b, c] = (parsePairMsg(JSON.stringify(pfx('phone_devices_push'))) as { devices: Parameters<typeof pushWords>[0][] }).devices;
+    expect(pushWords(a, utc)).toBe('Alerts on since 14:23 · last sent 14:25');
+    expect(pushWords(b, utc)).toBe('Alerts on since 14:23 · failed 14:26: HTTP 403');
+    expect(pushWords(c, utc)).toBe('Alerts off (turn them on in the Kaava app on the phone)');
+  });
+
+  it('shows Send test only with the feature and only for a phone whose alerts are on; one tap sends one test to that phone', async () => {
+    const { root, raw, q } = await open();
+    take(JSON.stringify(pfx('phone_devices_push')));
+    await vi.waitFor(() => expect(root.querySelectorAll('[data-device]')).toHaveLength(3), { timeout: 5000, interval: 5 });
+    // An older supervisor (no phone_push): no word about alerts, and no button.
+    expect(root.querySelectorAll('[data-push-test]')).toHaveLength(0);
+    expect(root.textContent).not.toContain('Alerts');
+    phoneStartLink.pushOn = true;
+    phonePair.devices.value = [...phonePair.devices.value!];
+    await vi.waitFor(() => expect(root.querySelectorAll('[data-push-test]')).toHaveLength(2), { timeout: 5000, interval: 5 });
+    expect(q('[data-push-test="ph-00000000000000aa"]')).toBeNull();
+    expect(q('[data-push="ph-00000000000000aa"]')!.textContent).toBe('Alerts off (turn them on in the Kaava app on the phone)');
+    raw.mockClear();
+    q<HTMLButtonElement>('[data-push-test="ph-0123456789abcdef"]')!.click();
+    expect(raw.mock.calls.map((c) => c[0])).toEqual([pushFixtures.client.find((e) => e.name === 'phone_push_test')!.json]);
+    // While it waits, a second tap sends nothing more.
+    await vi.waitFor(() => expect(q<HTMLButtonElement>('[data-push-test="ph-0123456789abcdef"]')!.disabled).toBe(true), { timeout: 5000, interval: 5 });
+    // The PC refuses: said by that phone.
+    take(JSON.stringify(pfx('pair_refused_no_push')));
+    await vi.waitFor(() => expect(q('[data-push="ph-0123456789abcdef"]')!.textContent).toContain('Alerts are off on that phone'), { timeout: 5000, interval: 5 });
+    expect(q('[data-push="ph-fedcba9876543210"]')!.textContent).not.toContain('Alerts are off on that phone');
   });
 });

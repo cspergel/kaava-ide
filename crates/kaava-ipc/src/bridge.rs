@@ -57,6 +57,10 @@ pub enum Rule {
     /// One of the five actions (§2.6), checked again for the role. The phone sends it inside
     /// [`PhoneMsg::Act`], never as it is.
     Act,
+    /// The phone's own setting for itself (Web Push, Task 10: `phone_push`). The phone sends it as
+    /// it is, but the bridge passes it on only from a channel whose handshake proved a paired
+    /// device, rebuilt with that device; the supervisor takes it from the bridge's role only.
+    Own,
     /// Never from the bridge.
     Refused,
 }
@@ -95,6 +99,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // Start from phone's two (phone_start.rs): a new session in a project, and Resume. Each
         // goes on to the supervisor's own checks, the setting first.
         M::StartSession(_) | M::ResumeSession(_) => Rule::Act,
+        // Web Push (Task 10): the phone's own subscription, for its own paired device only.
+        M::PhonePush(_) => Rule::Own,
         // Authentication happens once, before any rule.
         M::Hello { .. }
         // Input and output.
@@ -200,7 +206,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PhoneRevoke { .. }
         | M::PhoneUnpairAll
         // The Tailscale check (Task 7): the desktop's alone; a phone learns nothing of the PC's set-up.
-        | M::PhoneServe => Rule::Refused,
+        | M::PhoneServe
+        // Send test to a phone (Task 10): the desktop's alone.
+        | M::PhonePushTest { .. } => Rule::Refused,
     }
 }
 

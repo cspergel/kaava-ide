@@ -881,6 +881,15 @@ pub enum ClientMsg {
     /// Phone opened, or its Check again; never on a timer). Answered by [`ServerMsg::PhoneServe`].
     /// The desktop's alone (refused for the bridge).
     PhoneServe,
+    // ---- Web Push to the installed phone app (the same plan, Task 10; FEATURE_PHONE_PUSH; phone_push.rs) ----
+    /// Optional ([`crate::FEATURE_PHONE_PUSH`]), from the bridge's role only (the bridge builds it
+    /// with the channel's paired device): the PC's VAPID key, or this device's subscription kept or
+    /// deleted. Answered by [`ServerMsg::PhonePush`].
+    PhonePush(crate::phone_push::PhonePush),
+    /// Optional ([`crate::FEATURE_PHONE_PUSH`]): Send test to device `device_id`'s subscription.
+    /// Answered by `phone_devices` with its push's new status, or `pair_refused` (`no_device`,
+    /// `no_push`). The desktop's alone (refused for the bridge).
+    PhonePushTest { device_id: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1479,4 +1488,8 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         moved_from: Option<u16>,
     },
+    // ---- Web Push to the installed phone app (FEATURE_PHONE_PUSH; crates/kaava-ipc/src/phone_push.rs) ----
+    /// After [`ClientMsg::PhonePush`]: the PC's VAPID key and whether this device's subscription
+    /// is kept, or why the message changed nothing.
+    PhonePush(crate::phone_push::PhonePushState),
 }

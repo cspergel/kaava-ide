@@ -26,13 +26,13 @@ describe('the phone app, built', () => {
     expect(overBudget({ ...m, chunks: { ...m.chunks, X: BUDGETS.chunk + 1 } })).toEqual([`X ${((BUDGETS.chunk + 1) / 1000).toFixed(2)} KB > ${(BUDGETS.chunk / 1000).toFixed(2)} KB`]);
   });
 
-  it('loads the review and Peek views, the actions, the Build Map summary, the start sheet, the pairing screen, the scanner and its decoder only when opened', () => {
+  it('loads the review and Peek views, the actions, the alerts, the Build Map summary, the start sheet, the pairing screen, the scanner and its decoder only when opened', () => {
     // `review`: the desktop's review card model, shared by the review view and Approve's sheet.
-    expect(Object.keys(m.chunks).sort()).toEqual(['Actions', 'BuildPlans', 'PairScreen', 'PeekPanel', 'QrScan', 'ReviewPanel', 'StartSheet', 'decode', 'review']);
+    expect(Object.keys(m.chunks).sort()).toEqual(['Actions', 'Alerts', 'BuildPlans', 'PairScreen', 'PeekPanel', 'QrScan', 'ReviewPanel', 'StartSheet', 'decode', 'review']);
     const first = ['index', ...m.statics.index].flatMap((c) => m.modules[c]);
     for (const lazy of [
       'apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx', 'apps/phone/src/ui/StartSheet.tsx', 'apps/phone/src/ui/PairScreen.tsx', 'apps/phone/src/ui/QrScan.tsx', 'apps/phone/src/qr/decode.ts',
-      'apps/phone/src/ui/Actions.tsx', 'apps/desktop/src/state/composeLogic.ts', 'apps/phone/src/ui/BuildPlans.tsx', 'apps/desktop/src/state/buildmap.ts',
+      'apps/phone/src/ui/Actions.tsx', 'apps/desktop/src/state/composeLogic.ts', 'apps/phone/src/ui/Alerts.tsx', 'apps/phone/src/ui/BuildPlans.tsx', 'apps/desktop/src/state/buildmap.ts',
     ]) expect(first).not.toContain(lazy);
     // The channel itself is in the first screen: a kept pairing connects at once.
     expect(first).toContain('apps/phone/src/channel/noise.ts');

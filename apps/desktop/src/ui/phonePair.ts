@@ -16,9 +16,15 @@ export interface Device {
   suite: Suite;
   paired_at: number;
   last_seen?: number;
+  /** Web Push (Task 10): present while the phone's subscription is kept; its last send this run. */
+  push?: DevicePush;
+}
+export interface DevicePush {
+  since: number;
+  last?: { state: 'sent' | 'failed' | 'unknown'; at: number; detail?: string };
 }
 export type PairEnd = 'paired' | 'expired' | 'tries' | 'cancelled' | 'replaced' | 'left' | 'failed';
-export type PairRefusal = 'off' | 'unknown' | 'name' | 'full' | 'no_device' | 'store';
+export type PairRefusal = 'off' | 'unknown' | 'name' | 'full' | 'no_device' | 'no_push' | 'store';
 
 export type Step =
   | { step: 'asking' }
@@ -32,7 +38,7 @@ const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as num
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
 const isSuite = (v: unknown): v is Suite => v === 'x25519' || v === 'p256';
 const ENDS: readonly string[] = ['paired', 'expired', 'tries', 'cancelled', 'replaced', 'left', 'failed'];
-const REFUSALS: readonly string[] = ['off', 'unknown', 'name', 'full', 'no_device', 'store'];
+const REFUSALS: readonly string[] = ['off', 'unknown', 'name', 'full', 'no_device', 'no_push', 'store'];
 
 export type PairMsg =
   | { type: 'phone_devices'; devices: Device[] }
@@ -41,8 +47,11 @@ export type PairMsg =
   | { type: 'pair_ended'; offer_id: string; reason: PairEnd }
   | { type: 'pair_refused'; reason: PairRefusal; offer_id?: string };
 
+const isLast = (l: unknown): boolean =>
+  isObj(l) && (l.state === 'sent' || l.state === 'failed' || l.state === 'unknown') && isTime(l.at) && (l.detail === undefined || typeof l.detail === 'string');
+const isPush = (p: unknown): boolean => p === undefined || (isObj(p) && isTime(p.since) && (p.last === undefined || isLast(p.last)));
 const isDevice = (d: unknown): d is Device =>
-  isObj(d) && isId(d.id) && typeof d.name === 'string' && isSuite(d.suite) && isTime(d.paired_at) && (d.last_seen === undefined || isTime(d.last_seen));
+  isObj(d) && isId(d.id) && typeof d.name === 'string' && isSuite(d.suite) && isTime(d.paired_at) && (d.last_seen === undefined || isTime(d.last_seen)) && isPush(d.push);
 
 /** One of the pairing messages, or null. */
 export function parsePairMsg(raw: string): PairMsg | null {
@@ -123,6 +132,8 @@ export function endWords(reason: PairEnd | PairRefusal): string {
       return 'Sixteen phones are paired: revoke one first.';
     case 'no_device':
       return 'That phone is no longer paired.';
+    case 'no_push':
+      return 'Alerts are off on that phone: turn them on in the Kaava app on the phone first.';
     case 'store':
       return "Kaava's state file said no: nothing changed.";
   }
@@ -133,7 +144,17 @@ export const phonePair = {
   devices: signal<Device[] | null>(null),
   step: signal<Step | null>(null),
   serve: signal<Serve | 'checking' | null>(null),
+  /** Send test (Task 10): the phone asked for, then the PC's refusal in words if it refused. */
+  testing: signal<{ device: string; words: string | null } | null>(null),
 };
+
+/** A phone's alerts, in words: on since when, and the last send's status. */
+export function pushWords(d: Device, clock: (at: number) => string): string {
+  if (!d.push) return 'Alerts off (turn them on in the Kaava app on the phone)';
+  const last = d.push.last;
+  const tail = !last ? '' : last.state === 'sent' ? ` · last sent ${clock(last.at)}` : last.state === 'failed' ? ` · failed ${clock(last.at)}${last.detail ? `: ${last.detail}` : ''}` : '';
+  return `Alerts on since ${clock(d.push.since)}${tail}`;
+}
 
 /** The address the phone opens, once the check says Serve is ready. */
 export function readyUrl(s: Serve | 'checking' | null): string | null {
@@ -149,6 +170,8 @@ export function take(raw: string): boolean {
   switch (m.type) {
     case 'phone_devices':
       phonePair.devices.value = m.devices;
+      // Send test's answer is the device's new status.
+      if (phonePair.testing.peek()?.words === null) phonePair.testing.value = null;
       break;
     case 'pair_offer':
       if (step?.step === 'asking') phonePair.step.value = { step: 'offer', offerId: m.offer_id, secret: m.secret, code: m.code, expiresAt: m.expires_at, port: m.port };
@@ -159,9 +182,15 @@ export function take(raw: string): boolean {
     case 'pair_ended':
       if (mine(m.offer_id)) phonePair.step.value = { step: 'ended', reason: m.reason };
       break;
-    case 'pair_refused':
+    case 'pair_refused': {
+      const t = phonePair.testing.peek();
+      if (t && t.words === null && m.offer_id === undefined) {
+        phonePair.testing.value = { device: t.device, words: endWords(m.reason) };
+        break;
+      }
       if (step && step.step !== 'ended' && (m.offer_id === undefined || mine(m.offer_id))) phonePair.step.value = { step: 'ended', reason: m.reason };
       break;
+    }
   }
   return true;
 }
