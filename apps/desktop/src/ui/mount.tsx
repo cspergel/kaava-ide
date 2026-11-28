@@ -223,6 +223,16 @@ function LazyStudio(props: Props): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+type TeamComponent = typeof import('./TeamBuilder').TeamBuilder;
+let team: TeamComponent | null = null;
+
+/** Team Builder's sheet ("Decided 2026-11-27"), from its own chunk, loaded the first time it opens. */
+function LazyTeam(props: Props): JSX.Element | null {
+  const [C, setC] = useState<TeamComponent | null>(() => team);
+  useEffect(() => void (C || import('./TeamBuilder').then((m) => setC(() => (team = m.TeamBuilder)))), []);
+  return C ? <C {...props} /> : null;
+}
+
 /**
  * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
  * CSS), loaded the first time either opens (then kept).
@@ -323,6 +333,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       <LazyBrief store={store} actions={actions} />
       <LazyBoard store={store} actions={actions} />
       {runsLink.studio.value && <LazyStudio store={store} actions={actions} />}
+      {runsLink.team.value && <LazyTeam store={store} actions={actions} />}
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}

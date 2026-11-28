@@ -3270,6 +3270,11 @@ impl SessionManager {
     /// from `after` on (`playbooks::describe`), read-only from the end of its transcript; `None`
     /// for none yet, a tab not linked, or not a Claude tab.
     pub fn playbook_reply(&self, id: SessionId, after: u64) -> Result<Option<(String, u64)>> {
+        self.block_reply(id, after, crate::playbooks::describe::FENCE)
+    }
+
+    /// [`Self::playbook_reply`] for blocks that open with `fence` (Team Builder's `kaava-team`).
+    pub fn block_reply(&self, id: SessionId, after: u64, fence: &str) -> Result<Option<(String, u64)>> {
         use crate::agents::transcript;
         let _low = BelowNormal::enter();
         let (conv, link_cwd, start) = self.resume_facts(id);
@@ -3281,7 +3286,7 @@ impl SessionManager {
         let found = conv.as_deref().zip(agent.and_then(|a| a.home(None).map(|h| (a, h)))).and_then(|(c, (a, dir))| a.transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
         let Some(path) = found else { return Ok(None) };
         let w = transcript::tail(&path, crate::playbooks::describe::MAX_BACK)?;
-        Ok(crate::playbooks::describe::newest_block(&w, conv.as_deref().unwrap_or_default(), after))
+        Ok(crate::playbooks::describe::newest_block_of(&w, conv.as_deref().unwrap_or_default(), after, fence))
     }
 
     pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {

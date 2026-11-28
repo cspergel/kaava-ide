@@ -15,7 +15,7 @@ import type { ProjectKey } from './state/projects';
 export const FEATURE_PLAYBOOKS = 'playbooks';
 
 export type StepMode = 'ask' | 'plan' | 'delegate' | 'review';
-export type Effort = 'low' | 'medium' | 'high' | 'max' | 'unknown';
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'unknown';
 export type StepStateKind = 'waiting' | 'ready' | 'sent' | 'finished' | 'approved' | 'skipped' | 'held' | 'refused' | 'unknown';
 
 /** A step as saved (`kaava.playbook/1`). */
@@ -31,6 +31,38 @@ export interface PlaybookStep {
   profile?: string;
   /** The model it suits: a new tab's `ANTHROPIC_MODEL`; a hint to a running tab. */
   model?: string;
+  /** Its new tabs' subagents' (`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`). */
+  subagent_model?: string;
+  subagent_effort?: Effort;
+}
+
+/** Team Builder's tree (crates/kaava-ipc/src/playbooks.rs `TeamSpec`): the lead, its team leads, their subagents. */
+export interface TeamNode {
+  label: string;
+  model?: string;
+  effort?: Effort;
+  subagent_model?: string;
+  subagent_effort?: Effort;
+  subagents: string[];
+  /** A team lead in a Claude tab of its own (the lead always is one). */
+  tab?: boolean;
+  /** That tab in a worktree of its own (`claude --worktree`). */
+  worktree?: boolean;
+}
+
+export interface TeamSpec {
+  name: string;
+  lead: TeamNode;
+  teams: TeamNode[];
+  limits: { total: number; parallel: number };
+}
+
+/** Team Builder's sheet, for a project: a saved team (`id`), the Opus preset, or a new one. */
+export interface TeamOpen {
+  project: ProjectKey;
+  folder: string;
+  id?: string;
+  preset?: 'opus';
 }
 
 export interface PlaybookInfo {
@@ -41,6 +73,8 @@ export interface PlaybookInfo {
   updated: number;
   /** The folder a saved one is scoped to (absent: every project offers it). */
   project?: string;
+  /** A saved team's tree (Team Builder opens it). */
+  team?: TeamSpec;
 }
 
 export interface StepRefusal {
@@ -63,6 +97,10 @@ export interface PlannedStep {
   text: string;
   refused?: StepRefusal;
   model?: string;
+  subagent_model?: string;
+  subagent_effort?: Effort;
+  /** A new tab's model and effort variables as it will start (no value: taken out). */
+  env?: Array<{ name: string; value?: string }>;
 }
 
 /** `run_plan`: the dry run, as `run_start` would start it. */
@@ -115,7 +153,20 @@ export type RunReply =
   | { type: 'run_refused'; reason: string; detail?: string }
   | { type: 'pending'; save?: boolean }
   | PlaybookReply
+  | TeamReply
   | { type: 'saved'; at: number };
+
+/** Team Builder's Describe: the `kaava-team` block Claude wrote, and the team the parser took from it. */
+export interface TeamReply {
+  type: 'team_reply';
+  session_id: number;
+  text?: string;
+  at?: number;
+  team?: TeamSpec;
+  line?: number;
+  column?: number;
+  message?: string;
+}
 
 /** Describe's answer: the `kaava-playbook` block Claude wrote, and the parser's error if it has one. */
 export interface PlaybookReply {
@@ -147,6 +198,8 @@ export const runsLink = {
   playbooks: signal<readonly PlaybookInfo[]>([]),
   /** Studio's sheet, open for a project, or not. */
   studio: signal<StudioOpen | null>(null),
+  /** Team Builder's sheet (ui/TeamBuilder.tsx), open for a project, or not. */
+  team: signal<TeamOpen | null>(null),
   /** Studio's last answer. */
   reply: signal<RunReply | null>(null),
   send: null as ((m: RunMsg) => void) | null,
@@ -166,7 +219,7 @@ export function connectRuns(send: ((m: RunMsg) => void) | null, features: readon
   l.runs.value = new Map();
   l.reply.value = null;
   l.on.value = on;
-  if (!on) l.studio.value = null;
+  if (!on) l.studio.value = l.team.value = null;
   const g = ++gen;
   if (on) void import('./state/runs').then((m) => g === gen && m.start(runsLink));
 }

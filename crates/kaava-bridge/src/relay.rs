@@ -184,6 +184,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Conversations { .. }
         // Studio's Describe reader (M2.5): the PC's alone.
         | M::PlaybookReply { .. }
+        // Team Builder's Describe reader: the PC's alone.
+        | M::TeamReply { .. }
         // Pairing and the device list (Task 6): the desktop's alone, and never asked for by the
         // role; a pairing secret never reaches a phone this way.
         | M::PhoneDevices { .. }

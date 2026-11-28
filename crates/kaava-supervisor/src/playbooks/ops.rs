@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kaava_ipc::{
     Program, ServerMsg, SessionId,
-    playbooks::{IsolatedName, MAX_RUN_NEW_TABS, NewTab, PlannedStep, PlaybookInfo, Recipient, RunPick, RunRefusal, SharedCopy, StepMode, StepRefusal, StepRefusalReason},
+    playbooks::{Effort, EnvLine, IsolatedName, MAX_RUN_NEW_TABS, NewTab, PlannedStep, PlaybookInfo, Recipient, RunPick, RunRefusal, SharedCopy, StepMode, StepRefusal, StepRefusalReason},
 };
 
 use super::{
@@ -152,9 +152,14 @@ pub fn check(m: &SessionManager, project: &str, p: &Playbook, goal: &str, picks:
             }
         };
         let text = format::with_goal(&s.text, goal);
-        planned.push(PlannedStep { id: s.id.clone(), to: recipients, mode: s.mode, effort: s.effort, when: s.when.word(), text: text.clone(), refused: refused.clone(), model: s.model.clone() });
+        // A new tab's model and effort variables, exactly as its spawn merges them (the project's
+        // setting, then the step's): the preview says what the tab will start with.
+        let env = if matches!(s.to, To::New { .. }) { env_lines(&m.project_model_vars(Some(&root)), &step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort)) } else { Vec::new() };
+        planned.push(PlannedStep { id: s.id.clone(), to: recipients, mode: s.mode, effort: s.effort, when: s.when.word(), text: text.clone(), refused: refused.clone(), model: s.model.clone(), subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort, env });
         let mut step = StepRun::new(&s.id, &s.to, s.mode, s.effort, &s.when, text, own, root, s.profile.clone(), names, refused);
         step.model = s.model.clone();
+        step.subagent_model = s.subagent_model.clone();
+        step.subagent_effort = s.subagent_effort;
         steps.push(step);
     }
     let shared_copy = shared_copies(p, &planned, &tabs);
@@ -267,10 +272,11 @@ pub fn spawn(m: &SessionManager, run_id: &str, step: &str, cols: u16, rows: u16,
             let (mut spec, keys) = crate::programs::spawn_spec_profiled(Program::Claude, Some(plan.root.clone()), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow::anyhow!(e))?;
             // The project's model and effort, over the profile's (a step's own override goes after).
             crate::project_model::apply(&mut spec, &m.project_model_vars(Some(&plan.root)));
-            // The step's model and effort, as a launch profile would set them: its environment
-            // only, over the profile's ("Decided 2026-11-27"); never an argument, the key store untouched.
+            // The step's model and effort, and its subagents', as a launch profile would set them:
+            // its environment only, over the profile's ("Decided 2026-11-27"); never an argument,
+            // the key store untouched. One merge (`profiles::tab_vars`), as the preview's `env`.
             if let Some(env) = spec.env.as_mut() {
-                crate::profiles::merge_model_effort(env, &step_env(plan.model.as_deref(), plan.effort));
+                crate::profiles::merge_tab_vars(env, &step_env(plan.model.as_deref(), plan.effort, plan.subagent_model.as_deref(), plan.subagent_effort));
             }
             let launch = crate::profiles::Launch::new(chosen.as_ref(), keys);
             match plan.isolated.get(k) {
@@ -328,19 +334,46 @@ pub fn reply(m: &SessionManager, id: SessionId, after: u64) -> ServerMsg {
     }
 }
 
-/// A new tab's environment for a step: its model, when it names one, and its effort, through the
-/// shared merge's variables (`profiles::model_effort_vars`). An effort this build doesn't know sets
+/// Team Builder's Describe ([`kaava_ipc::ClientMsg::TeamReply`]): the newest `kaava-team` block
+/// session `id`'s conversation holds from `after` on, checked whole by the one parser
+/// (`format::parse_team`): the team when it parses, else its error.
+pub fn team_reply(m: &SessionManager, id: SessionId, after: u64) -> ServerMsg {
+    match m.block_reply(id, after, super::describe::TEAM_FENCE) {
+        Ok(Some((text, at))) => {
+            let (team, line, column, message) = match format::parse_team(&text) {
+                Ok(t) => (Some(Box::new(t)), None, None, None),
+                Err(e) => (None, e.line, e.column, Some(e.message)),
+            };
+            ServerMsg::TeamReply { session_id: id, text: Some(text), at: Some(at), team, line, column, message }
+        }
+        Ok(None) => ServerMsg::TeamReply { session_id: id, text: None, at: None, team: None, line: None, column: None, message: None },
+        Err(e) => ServerMsg::Error { message: format!("team_reply: {e:#}") },
+    }
+}
+
+/// A new tab's environment for a step: its model, when it names one, its effort, and its
+/// subagents' model and effort, through the shared merge (`profiles::tab_vars`: the tab's effort is
+/// pinned only when its subagents' is none or the same). An effort this build doesn't know sets
 /// nothing.
-pub fn step_env(model: Option<&str>, effort: kaava_ipc::playbooks::Effort) -> Vec<(&'static str, String)> {
-    use kaava_ipc::playbooks::Effort;
-    let word = match effort {
-        Effort::Low => Some("low"),
-        Effort::Medium => Some("medium"),
-        Effort::High => Some("high"),
-        Effort::Max => Some("max"),
-        Effort::Unknown => None,
-    };
-    crate::profiles::model_effort_vars(model, word)
+pub fn step_env(model: Option<&str>, effort: Effort, subagent_model: Option<&str>, subagent_effort: Option<Effort>) -> crate::profiles::TabVars {
+    crate::profiles::tab_vars(&crate::profiles::TabModels { model, effort: format::effort_word(effort), subagent_model, subagent_effort: subagent_effort.and_then(format::effort_word) })
+}
+
+/// The preview's `env` (Team Builder): the four names a new tab's model and effort can set, as the
+/// spawn's merge leaves them over the project's setting `project` (absent: the user's or the
+/// profile's own value stays); one the step takes out has no value.
+pub fn env_lines(project: &[(&'static str, String)], step: &crate::profiles::TabVars) -> Vec<EnvLine> {
+    use crate::profiles::{EFFORT_VAR, MODEL_VAR, SUBAGENT_EFFORT_VAR, SUBAGENT_MODEL_VAR};
+    let mut env: crate::environment::EnvVars = Vec::new();
+    crate::profiles::merge_model_effort(&mut env, project);
+    crate::profiles::merge_tab_vars(&mut env, step);
+    [MODEL_VAR, EFFORT_VAR, SUBAGENT_MODEL_VAR, SUBAGENT_EFFORT_VAR]
+        .into_iter()
+        .filter_map(|name| match env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)) {
+            Some((_, v)) => Some(EnvLine { name: name.to_owned(), value: Some(v.to_string_lossy().into_owned()) }),
+            None => step.unset.contains(&name).then(|| EnvLine { name: name.to_owned(), value: None }),
+        })
+        .collect()
 }
 
 /// Retarget ([`kaava_ipc::ClientMsg::RunRetarget`]): `to` must be a live Claude tab that takes the
@@ -368,12 +401,12 @@ pub fn list(m: &SessionManager) -> ServerMsg {
         .iter()
         .map(|(id, text)| {
             let p = format::parse(text).expect("a built-in playbook parses");
-            PlaybookInfo { id: (*id).to_owned(), name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: true, updated: 0, project: None }
+            PlaybookInfo { id: (*id).to_owned(), name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: true, updated: 0, project: None, team: None }
         })
         .collect();
     if let Some(store) = m.store() {
         let saved = store.exec(super::store::playbooks).unwrap_or_default();
-        list.extend(saved.into_iter().filter_map(|s| format::parse(&s.body).ok().map(|p| PlaybookInfo { id: s.id, name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: false, updated: s.updated, project: p.project })));
+        list.extend(saved.into_iter().filter_map(|s| format::parse(&s.body).ok().map(|p| PlaybookInfo { id: s.id, name: p.name, steps: p.steps.iter().map(format::wire_step).collect(), builtin: false, updated: s.updated, project: p.project, team: p.team.map(Box::new) })));
     }
     ServerMsg::Playbooks { list }
 }
@@ -440,10 +473,35 @@ mod tests {
     /// A new tab's step environment: Claude Code's documented variables only, the model when named.
     #[test]
     fn a_step_s_environment_is_its_model_and_effort_only() {
-        assert_eq!(step_env(Some("opus"), Effort::High), [("ANTHROPIC_MODEL", "opus".to_owned()), ("CLAUDE_CODE_EFFORT_LEVEL", "high".to_owned())]);
-        assert_eq!(step_env(None, Effort::Low), [("CLAUDE_CODE_EFFORT_LEVEL", "low".to_owned())]);
-        assert_eq!(step_env(None, Effort::Max)[0].1, "max");
-        assert_eq!(step_env(Some("sonnet"), Effort::Unknown), [("ANTHROPIC_MODEL", "sonnet".to_owned())]);
+        assert_eq!(step_env(Some("opus"), Effort::High, None, None).set, [("ANTHROPIC_MODEL", "opus".to_owned()), ("CLAUDE_CODE_EFFORT_LEVEL", "high".to_owned())]);
+        assert_eq!(step_env(None, Effort::Low, None, None).set, [("CLAUDE_CODE_EFFORT_LEVEL", "low".to_owned())]);
+        assert_eq!(step_env(None, Effort::Max, None, None).set[0].1, "max");
+        assert_eq!(step_env(None, Effort::Xhigh, None, None).set[0].1, "xhigh");
+        assert_eq!(step_env(Some("sonnet"), Effort::Unknown, None, None).set, [("ANTHROPIC_MODEL", "sonnet".to_owned())]);
+    }
+
+    /// The preview's `env` is the spawn's merge (one function): the Opus team preset's lead over a
+    /// project whose fixed effort is `max` starts with Opus, its subagents' Opus at medium, and no
+    /// `CLAUDE_CODE_EFFORT_LEVEL` (said taken out); with the same effort for both, it is pinned.
+    #[test]
+    fn the_preview_says_exactly_what_the_spawn_merges() {
+        let p = format::parse(include_str!("../../../kaava-ipc/fixtures/team_preset.json")).unwrap();
+        let s = &p.steps[0];
+        let v = step_env(s.model.as_deref(), s.effort, s.subagent_model.as_deref(), s.subagent_effort);
+        let project = crate::profiles::model_effort_vars(Some("sonnet"), Some("max"));
+        let line = |n: &str, v: Option<&str>| EnvLine { name: n.into(), value: v.map(Into::into) };
+        assert_eq!(env_lines(&project, &v), [line("ANTHROPIC_MODEL", Some("opus")), line("CLAUDE_CODE_EFFORT_LEVEL", None), line("CLAUDE_CODE_SUBAGENT_MODEL", Some("opus")), line("CLAUDE_CODE_SUBAGENT_EFFORT", Some("medium"))]);
+        // What the spawn does to a real environment: the same four names, the same way.
+        let mut env: crate::environment::EnvVars = vec![("PATH".into(), "p".into())];
+        crate::profiles::merge_model_effort(&mut env, &project);
+        crate::profiles::merge_tab_vars(&mut env, &v);
+        let names: Vec<String> = env.iter().map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy())).collect();
+        assert_eq!(names, ["PATH=p", "ANTHROPIC_MODEL=opus", "CLAUDE_CODE_SUBAGENT_MODEL=opus", "CLAUDE_CODE_SUBAGENT_EFFORT=medium"]);
+        let same = step_env(Some("opus"), Effort::Xhigh, None, Some(Effort::Xhigh));
+        assert_eq!(env_lines(&[], &same).iter().find(|l| l.name == "CLAUDE_CODE_EFFORT_LEVEL").and_then(|l| l.value.as_deref()), Some("xhigh"));
+        // A project setting the step leaves alone shows as it is; nothing named, nothing listed.
+        assert_eq!(env_lines(&project, &step_env(None, Effort::Unknown, None, None)), [line("ANTHROPIC_MODEL", Some("sonnet")), line("CLAUDE_CODE_EFFORT_LEVEL", Some("max"))]);
+        assert!(env_lines(&[], &step_env(None, Effort::Unknown, None, None)).is_empty());
     }
 
     fn tab(id: SessionId, folder: &std::path::Path) -> TabFact {
@@ -478,7 +536,7 @@ mod tests {
             b.1
         );
         let p = format::parse(&text).unwrap();
-        let planned: Vec<PlannedStep> = [("a", a.2), ("b", b.2)].into_iter().map(|(id, to)| PlannedStep { id: id.into(), to, mode: StepMode::Ask, effort: Effort::Low, when: String::new(), text: String::new(), refused: None, model: None }).collect();
+        let planned: Vec<PlannedStep> = [("a", a.2), ("b", b.2)].into_iter().map(|(id, to)| PlannedStep { id: id.into(), to, mode: StepMode::Ask, effort: Effort::Low, when: String::new(), text: String::new(), refused: None, model: None, subagent_model: None, subagent_effort: None, env: Vec::new() }).collect();
         shared_copies(&p, &planned, tabs).into_iter().map(|c| c.steps).collect()
     }
 

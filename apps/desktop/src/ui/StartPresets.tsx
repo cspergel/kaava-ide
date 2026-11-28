@@ -2,10 +2,12 @@
 // presets first, above the one-step chips, and after them the built-in multi-step presets and
 // **Edit presets…**, which opens Strategy Studio for the project. A preset opens Studio to run it
 // (its dry run, a goal, Run plan); nothing is sent from here. In Start's chunk; shown only while the
-// supervisor keeps playbooks (FEATURE_PLAYBOOKS).
+// supervisor keeps playbooks (FEATURE_PLAYBOOKS). Team Builder ("Decided 2026-11-27") is offered here
+// too: the Opus lead + Opus team preset, and Team Builder… for a team of one's own; a saved team
+// opens it.
 import type { JSX } from 'preact';
 import { runsLink, type PlaybookInfo } from '../runs';
-import { bind, folderOf, presetsFor } from '../state/runs';
+import { bind, folderOf, openPreset, openTeam, presetsFor } from '../state/runs';
 import type { Store } from '../state/store';
 
 bind(runsLink);
@@ -24,7 +26,11 @@ export function StartPresets({ store, onClose, part }: Props): JSX.Element | nul
   const folder = folderOf(store, project);
   if (!runsLink.on.value || project === null || folder === null) return null;
   const open = (id?: string, preview = false): void => {
-    runsLink.studio.value = { project, folder, ...(id ? { id } : {}), preview };
+    openPreset(project, folder, runsLink.playbooks.peek().find((p) => p.id === id), preview);
+    onClose('done');
+  };
+  const team = (preset?: 'opus'): void => {
+    openTeam(project, folder, preset);
     onClose('done');
   };
   const rows = presetsFor(runsLink.playbooks.value, folder).filter((p) => p.builtin === (part === 'more'));
@@ -38,7 +44,15 @@ export function StartPresets({ store, onClose, part }: Props): JSX.Element | nul
   return (
     <>
       {rows.map(row)}
-      <button type="button" role="menuitem" class="menu-row" title="Edit presets…: Strategy Studio" onClick={() => open(presetsFor(runsLink.playbooks.peek(), folder).find((p) => !p.builtin)?.id)}>
+      <button type="button" role="menuitem" class="menu-row" title="Opus lead + Opus team: the lead on Opus at high, its subagents on Opus at medium" onClick={() => team('opus')}>
+        <span class="lbl">Opus lead + Opus team</span>
+        <span class="hint">Team Builder · the lead asks you first</span>
+      </button>
+      <button type="button" role="menuitem" class="menu-row" title="Team Builder…: a lead, team leads and their subagents" onClick={() => team()}>
+        <span class="lbl">Team Builder…</span>
+        <span class="hint">lead, team leads, subagents</span>
+      </button>
+      <button type="button" role="menuitem" class="menu-row" title="Edit presets…: Strategy Studio" onClick={() => open(presetsFor(runsLink.playbooks.peek(), folder).find((p) => !p.builtin && !p.team)?.id)}>
         <span class="lbl">Edit presets…</span>
         <span class="hint">Strategy Studio</span>
       </button>

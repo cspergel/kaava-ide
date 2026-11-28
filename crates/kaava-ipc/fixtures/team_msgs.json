@@ -1,0 +1,28 @@
+{
+  "client": [
+    { "name": "team_reply", "json": { "type": "team_reply", "session_id": 3, "after": 1795700000000 } }
+  ],
+  "server": [
+    { "name": "team_reply", "json": { "type": "team_reply", "session_id": 3, "text": "{\"schema\": \"kaava.team/1\"}", "at": 1795700060000,
+      "team": { "name": "Opus lead + Opus team",
+        "lead": { "label": "Lead", "model": "opus", "effort": "high", "subagent_model": "opus", "subagent_effort": "medium", "subagents": ["Researcher"], "tab": true },
+        "teams": [
+          { "label": "Backend lead", "model": "opus", "effort": "xhigh", "subagent_model": "opus", "subagent_effort": "low", "subagents": ["API", "Database"], "tab": true, "worktree": true },
+          { "label": "Planning lead", "subagents": [] }
+        ],
+        "limits": { "total": 8, "parallel": 3 } } } },
+    { "name": "team_reply_refused", "json": { "type": "team_reply", "session_id": 3, "text": "{\"schema\": \"kaava.team/1\", \"name\": \"T\"}", "at": 1795700060000, "line": 1, "column": 40, "message": "missing field `lead`" } },
+    { "name": "team_reply_none", "json": { "type": "team_reply", "session_id": 3 } },
+    { "name": "playbooks", "json": { "type": "playbooks", "list": [
+      { "id": "pb-0a1b2c3d4e5f", "name": "Opus lead + Opus team", "builtin": false, "updated": 1795700000000, "project": "C:\\Work\\App", "steps": [
+        { "id": "lead", "to": "new", "mode": "ask", "effort": "high", "model": "opus", "subagent_model": "opus", "subagent_effort": "medium", "when": "now", "text": "You lead." }
+      ],
+        "team": { "name": "Opus lead + Opus team", "lead": { "label": "Lead", "model": "opus", "effort": "high", "subagent_model": "opus", "subagent_effort": "medium", "subagents": [], "tab": true }, "teams": [], "limits": { "total": 6, "parallel": 3 } } }
+    ] } },
+    { "name": "run_plan", "json": { "type": "run_plan", "plan_id": "p0123456789ab", "project": "C:\\Work\\App", "name": "Opus lead + Opus team", "goal": "", "new_tabs": 1,
+      "steps": [
+        { "id": "lead", "to": [{ "new": { "root": "C:\\Work\\App" } }], "mode": "ask", "effort": "high", "model": "opus", "subagent_model": "opus", "subagent_effort": "medium", "when": "now", "text": "You lead.",
+          "env": [{ "name": "ANTHROPIC_MODEL", "value": "opus" }, { "name": "CLAUDE_CODE_EFFORT_LEVEL" }, { "name": "CLAUDE_CODE_SUBAGENT_MODEL", "value": "opus" }, { "name": "CLAUDE_CODE_SUBAGENT_EFFORT", "value": "medium" }] }
+      ] } }
+  ]
+}

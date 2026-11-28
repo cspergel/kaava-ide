@@ -853,6 +853,10 @@ pub enum ClientMsg {
     /// read-only from its transcript. Answered by [`ServerMsg::PlaybookReply`]. Kaava never calls a
     /// model itself: the request went by the user's Enter, as any message.
     PlaybookReply { session_id: SessionId, after: u64 },
+    /// Optional (Team Builder's Describe, "Decided 2026-11-27"): the newest `kaava-team` block
+    /// Claude wrote in session `session_id` at or after `after`, read-only from its transcript.
+    /// Answered by [`ServerMsg::TeamReply`]. As [`ClientMsg::PlaybookReply`], nothing else.
+    TeamReply { session_id: SessionId, after: u64 },
     // ---- Pairing a phone (the phone companion plan, §2.2, Task 6; FEATURE_PHONE_PAIR; phone_pair.rs) ----
     /// Optional ([`crate::FEATURE_PHONE_PAIR`]): answered by [`ServerMsg::PhoneDevices`] at once,
     /// and again to this connection on each change. The desktop's alone (refused for the bridge).
@@ -1411,6 +1415,24 @@ pub enum ServerMsg {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The reply to [`ClientMsg::TeamReply`]: the block's `text` and when it was written, and the
+    /// team it holds once the one parser took it whole (`team`), else its error's `line`, `column`
+    /// and `message`. Nothing is saved or run.
+    TeamReply {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<Box<crate::playbooks::TeamSpec>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

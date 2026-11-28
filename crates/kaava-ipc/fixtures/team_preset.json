@@ -1,0 +1,34 @@
+{
+  "schema": "kaava.playbook/1",
+  "name": "Opus lead + Opus team",
+  "team": {
+    "name": "Opus lead + Opus team",
+    "lead": {
+      "label": "Lead",
+      "model": "opus",
+      "effort": "high",
+      "subagent_model": "opus",
+      "subagent_effort": "medium",
+      "subagents": [],
+      "tab": true
+    },
+    "teams": [],
+    "limits": {
+      "total": 6,
+      "parallel": 3
+    }
+  },
+  "steps": [
+    {
+      "id": "lead",
+      "to": "new",
+      "mode": "ask",
+      "effort": "high",
+      "model": "opus",
+      "subagent_model": "opus",
+      "subagent_effort": "medium",
+      "when": "now",
+      "text": "You lead a team I set up in Kaava (\"Opus lead + Opus team\"). You plan, make the decisions and orchestrate; the team does the work.\n\nThe team:\n- You, the Lead: Opus at high effort. Your subagents: Opus at medium effort: none named yet.\n\nLimits: send out at most 6 agents in all, and run at most 3 at once.\n\nBefore any work:\n1. Ask me what each team should do, and how many subagents each should use, within those limits.\n2. Then propose the plan: who does what, what runs in parallel and what waits, and where two agents might touch the same files.\n3. Wait for my go-ahead before you delegate, start a subagent or edit anything."
+    }
+  ]
+}

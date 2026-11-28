@@ -144,9 +144,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::PhoneDevices => 106, M::PairStart => 107, M::PairConfirm { .. } => 108, M::PairCancel { .. } => 109, M::PhoneRevoke { .. } => 110, M::PhoneUnpairAll => 111,
         // The Tailscale check (Task 7): refused.
         M::PhoneServe => 112,
+        // Team Builder's Describe reader ("Decided 2026-11-27"): refused.
+        M::TeamReply { .. } => 113,
     }
 }
-const VARIANTS: usize = 113;
+const VARIANTS: usize = 114;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

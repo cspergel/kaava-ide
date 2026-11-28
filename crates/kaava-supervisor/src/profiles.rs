@@ -37,9 +37,72 @@ pub fn model_effort_vars(model: Option<&str>, effort: Option<&str>) -> Vec<(&'st
 /// Sets each of `vars` in `env` over any value there under that name (as Windows compares names:
 /// case aside), as a profile's `set` does; everything else kept, in order.
 pub fn merge_model_effort(env: &mut environment::EnvVars, vars: &[(&str, String)]) {
+    merge(env, vars, &[]);
+}
+
+// ---- A new tab's subagents too (Team Builder, "Decided 2026-11-27") ----
+//
+// Claude Code's documented variables (code.claude.com/docs/en/env-vars, /sub-agents, read
+// 2026-11-27): `CLAUDE_CODE_SUBAGENT_MODEL` ("the default model for subagents … that aren't
+// assigned a model another way"; a model Claude passes when it starts one, and a definition's
+// `model`, take precedence) and `CLAUDE_CODE_SUBAGENT_EFFORT` (`low` to `max`; not for forks or
+// teammates). **But a subagent with no `effort` of its own runs first at `CLAUDE_CODE_EFFORT_LEVEL`,
+// if that is set** (/sub-agents, "When a subagent has no effort field or parameter"): it outranks
+// `CLAUDE_CODE_SUBAGENT_EFFORT`, and even an effort Claude passes when it starts one. So a tab whose
+// own effort differs from its subagents' can't carry its own in `CLAUDE_CODE_EFFORT_LEVEL`: the
+// merge takes that variable out (any value from the user, a profile or the project's setting too),
+// and the tab's effort is then the user's to pick in it (`/effort`, which Kaava never types).
+
+/// The variable that sets a new tab's subagents' default model.
+pub const SUBAGENT_MODEL_VAR: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
+/// The variable that sets a new tab's subagents' default effort.
+pub const SUBAGENT_EFFORT_VAR: &str = "CLAUDE_CODE_SUBAGENT_EFFORT";
+
+/// A new Claude tab's model and effort, and its subagents' (each when given; efforts as Claude
+/// Code's words: `low`, `medium`, `high`, `xhigh`, `max`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TabModels<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub subagent_model: Option<&'a str>,
+    pub subagent_effort: Option<&'a str>,
+}
+
+impl TabModels<'_> {
+    /// Whether the tab's own effort goes in `CLAUDE_CODE_EFFORT_LEVEL`: only when that puts its
+    /// subagents at no other level than theirs (none named, or the same).
+    pub fn effort_pinned(&self) -> bool {
+        self.subagent_effort.is_none() || self.subagent_effort == self.effort
+    }
+}
+
+/// What a new tab's environment gets: `set` over any value of those names, `unset` taken out.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TabVars {
+    pub set: Vec<(&'static str, String)>,
+    pub unset: Vec<&'static str>,
+}
+
+/// The variables for `t` (see the section's docs): the model, the effort when it is pinned, the
+/// subagents' model and effort; `CLAUDE_CODE_EFFORT_LEVEL` taken out when it is not.
+pub fn tab_vars(t: &TabModels) -> TabVars {
+    let pinned = t.effort_pinned();
+    let mut set = model_effort_vars(t.model, t.effort.filter(|_| pinned));
+    set.extend(t.subagent_model.map(|m| (SUBAGENT_MODEL_VAR, m.to_owned())));
+    set.extend(t.subagent_effort.map(|e| (SUBAGENT_EFFORT_VAR, e.to_owned())));
+    TabVars { set, unset: if pinned { Vec::new() } else { vec![EFFORT_VAR] } }
+}
+
+/// The one merge: each of `v.set` over any value of that name (as Windows compares names), each of
+/// `v.unset` taken out; everything else kept, in order.
+pub fn merge_tab_vars(env: &mut environment::EnvVars, v: &TabVars) {
+    merge(env, &v.set, &v.unset);
+}
+
+fn merge(env: &mut environment::EnvVars, set: &[(&str, String)], unset: &[&str]) {
     let named = |k: &std::ffi::OsString, name: &str| k.to_string_lossy().eq_ignore_ascii_case(name);
-    env.retain(|(k, _)| !vars.iter().any(|(n, _)| named(k, n)));
-    env.extend(vars.iter().map(|(n, v)| (std::ffi::OsString::from(n), std::ffi::OsString::from(v))));
+    env.retain(|(k, _)| !set.iter().any(|(n, _)| named(k, n)) && !unset.iter().any(|n| named(k, n)));
+    env.extend(set.iter().map(|(n, val)| (std::ffi::OsString::from(n), std::ffi::OsString::from(val))));
 }
 
 /// What a tab starts with besides its spec: its profile as the tab names it, and the keys it holds
@@ -265,6 +328,33 @@ mod model_effort_tests {
         merge_model_effort(&mut env, &model_effort_vars(None, None));
         assert_eq!(env, before);
         assert_eq!(model_effort_vars(None, Some("low")), [(EFFORT_VAR, "low".to_owned())]);
+    }
+
+    /// The Opus team preset's lead: its subagents' model and effort set, and, its own effort being
+    /// another than theirs, `CLAUDE_CODE_EFFORT_LEVEL` taken out (from wherever it came), since it
+    /// would put the subagents at the lead's level (the docs' order). One effort for both: pinned.
+    #[test]
+    fn a_tab_with_its_subagents_pins_its_effort_only_when_theirs_is_the_same() {
+        let os = |k: &str, v: &str| (OsString::from(k), OsString::from(v));
+        let lead = TabModels { model: Some("opus"), effort: Some("high"), subagent_model: Some("opus"), subagent_effort: Some("medium") };
+        assert!(!lead.effort_pinned());
+        let v = tab_vars(&lead);
+        assert_eq!(v.set, [(MODEL_VAR, "opus".to_owned()), (SUBAGENT_MODEL_VAR, "opus".to_owned()), (SUBAGENT_EFFORT_VAR, "medium".to_owned())]);
+        assert_eq!(v.unset, [EFFORT_VAR]);
+        // The user's (or the project's) fixed effort is taken out too, case aside; the rest kept.
+        let mut env = vec![os("PATH", "p"), os("claude_code_effort_level", "max"), os("CLAUDE_CODE_SUBAGENT_MODEL", "haiku")];
+        merge_tab_vars(&mut env, &v);
+        assert_eq!(env, [os("PATH", "p"), os("ANTHROPIC_MODEL", "opus"), os("CLAUDE_CODE_SUBAGENT_MODEL", "opus"), os("CLAUDE_CODE_SUBAGENT_EFFORT", "medium")]);
+        // The boundary: the same effort for both is pinned, nothing taken out.
+        let same = TabModels { subagent_effort: Some("high"), ..lead };
+        assert!(same.effort_pinned());
+        assert_eq!(tab_vars(&same), TabVars { set: vec![(MODEL_VAR, "opus".into()), (EFFORT_VAR, "high".into()), (SUBAGENT_MODEL_VAR, "opus".into()), (SUBAGENT_EFFORT_VAR, "high".into())], unset: vec![] });
+        // No subagent effort: the tab's own effort pinned as before (the M2 step's case).
+        assert_eq!(tab_vars(&TabModels { model: None, effort: Some("low"), ..TabModels::default() }).set, [(EFFORT_VAR, "low".to_owned())]);
+        // A subagent effort with none for the tab: the variable taken out all the same.
+        assert_eq!(tab_vars(&TabModels { subagent_effort: Some("low"), ..TabModels::default() }).unset, [EFFORT_VAR]);
+        // Nothing named: nothing changes.
+        assert_eq!(tab_vars(&TabModels::default()), TabVars::default());
     }
 }
 

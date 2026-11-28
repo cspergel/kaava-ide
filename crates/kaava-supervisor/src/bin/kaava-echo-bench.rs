@@ -632,6 +632,7 @@ impl Bench {
                     | ServerMsg::RunEnded { .. }
                     | ServerMsg::RunRefused { .. }
                     | ServerMsg::PlaybookReply { .. }
+                    | ServerMsg::TeamReply { .. }
                     | ServerMsg::PhoneDevices { .. }
                     | ServerMsg::PairOffer { .. }
                     | ServerMsg::PairPending { .. }

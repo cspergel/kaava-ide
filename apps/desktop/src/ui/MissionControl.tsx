@@ -14,7 +14,7 @@
 import type { JSX } from 'preact';
 import { chipFacts, chipWords } from '../plan';
 import { runsLink } from '../runs';
-import { bind, current, presetsFor, sendable, sendStep } from '../state/runs';
+import { bind, current, openPreset, openTeam, presetsFor, sendable, sendStep } from '../state/runs';
 import type { RowState } from '../state/status';
 import { close, Sheet, type Props } from './BuildMap';
 import { Chip } from './Chip';
@@ -32,7 +32,7 @@ function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element 
   const run = runsLink.runs.value.get(folderKey(folder));
   const at = run && current(run);
   const presets = presetsFor(runsLink.playbooks.value, folder);
-  const studio = (id?: string, preview = false): void => void (runsLink.studio.value = { project: p.key, folder, ...(id ? { id } : {}), preview });
+  const studio = (id?: string, preview = false): void => openPreset(p.key, folder, presets.find((b) => b.id === id), preview);
   return (
     <p class="mc-run">
       {run ? (
@@ -60,8 +60,11 @@ function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element 
           </button>
         ))
       )}
-      <button type="button" class="btn" onClick={() => studio(presets.find((b) => !b.builtin)?.id)}>
+      <button type="button" class="btn" onClick={() => studio(presets.find((b) => !b.builtin && !b.team)?.id)}>
         Presets…
+      </button>
+      <button type="button" class="btn" title="Team Builder: a lead, team leads and their subagents" onClick={() => openTeam(p.key, folder)}>
+        Team…
       </button>
     </p>
   );

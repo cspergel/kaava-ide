@@ -35,6 +35,7 @@ export const BUDGETS = {
     BuildMap: 12_000, // the controller plan, C10
     Start: 3_000, // C10
     Studio: 12_000, // the controller plan, M2.5 ("Decided 2026-11-27": Describe, Presets, the tree)
+    TeamBuilder: 10_000, // the controller plan, "Decided 2026-11-27 (the user): Team Builder and the Opus team preset"
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */
   chunk: 6_000,

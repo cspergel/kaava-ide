@@ -5,7 +5,7 @@
 // show as steps (the Text tab keeps it, and the supervisor names its line). The shared fixture
 // (crates/kaava-ipc/fixtures/playbook_studio.json) holds what `toJson` writes, which the parser
 // takes whole (its test).
-import type { Effort, PlaybookInfo, PlaybookStep, StepMode } from '../runs';
+import type { Effort, PlaybookInfo, PlaybookStep, StepMode, TeamSpec } from '../runs';
 
 export const SCHEMA = 'kaava.playbook/1';
 /** The format's caps (crates/kaava-ipc/src/playbooks.rs). */
@@ -16,10 +16,12 @@ export interface Draft {
   /** The project folder it is saved for (Save is scoped to the project). */
   project?: string;
   steps: PlaybookStep[];
+  /** A saved team's tree (Team Builder's), kept as it is through an edit here. */
+  team?: TeamSpec;
 }
 
 export const MODES: readonly StepMode[] = ['ask', 'plan', 'delegate', 'review'];
-export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'max'];
+export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /** The JSON of a draft, its keys in the format's order, two spaces (what the Text tab shows). */
 export function toJson(d: Draft): string {
@@ -30,16 +32,18 @@ export function toJson(d: Draft): string {
     mode: s.mode,
     effort: s.effort,
     ...(s.model ? { model: s.model } : {}),
+    ...(s.subagent_model ? { subagent_model: s.subagent_model } : {}),
+    ...(s.subagent_effort ? { subagent_effort: s.subagent_effort } : {}),
     when: s.when,
     text: s.text,
     ...(s.root ? { root: s.root } : {}),
     ...(s.profile ? { profile: s.profile } : {}),
   }));
-  return JSON.stringify({ schema: SCHEMA, name: d.name, ...(d.project ? { project: d.project } : {}), steps }, null, 2);
+  return JSON.stringify({ schema: SCHEMA, name: d.name, ...(d.project ? { project: d.project } : {}), ...(d.team ? { team: d.team } : {}), steps }, null, 2);
 }
 
 /** A saved preset (or a built-in, to duplicate) as a draft for `folder`. */
-export const fromInfo = (p: PlaybookInfo, folder: string): Draft => ({ name: p.name, project: folder, steps: p.steps.map((s) => ({ ...s })) });
+export const fromInfo = (p: PlaybookInfo, folder: string): Draft => ({ name: p.name, project: folder, steps: p.steps.map((s) => ({ ...s })), ...(p.team ? { team: p.team } : {}) });
 
 /** The Text tab's JSON as steps; an error when it is no such shape (the supervisor checks the rest). */
 export function fromJson(text: string): { draft: Draft } | { error: string } {
@@ -58,7 +62,7 @@ export function fromJson(text: string): { draft: Draft } | { error: string } {
     if (!strs) return { error: `Step ${i + 1} needs id, to, mode, effort, when and text` };
     steps.push(r as unknown as PlaybookStep);
   }
-  return { draft: { name: o.name, ...(typeof o.project === 'string' ? { project: o.project } : {}), steps } };
+  return { draft: { name: o.name, ...(typeof o.project === 'string' ? { project: o.project } : {}), ...(o.team && typeof o.team === 'object' ? { team: o.team as TeamSpec } : {}), steps } };
 }
 
 /** A step id not taken yet: s1, s2, … */

@@ -185,6 +185,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::RunRetarget { .. }
         | M::RunEnd { .. }
         | M::PlaybookReply { .. }
+        // Team Builder's Describe reader: the PC's alone.
+        | M::TeamReply { .. }
         | M::WatchRuns
         // Kaava's conversation picker: the PC's alone (its prompts never reach the phone).
         | M::Conversations { .. }
