@@ -21,6 +21,12 @@ tokio-tungstenite = "0.30"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = "0.61"
 
+# Dev and test builds (2026-11-27, the user): line tables only, so a panic still names its file and
+# line, without the full debug info that made each build folder tens of GB (the debugger's variable
+# view is what goes; release builds are unchanged).
+[profile.dev]
+debug = "line-tables-only"
+
 # The supervisor's release build: `cargo build -p kaava-supervisor --bin kaava-supervisor --profile
 # release-supervisor`, which apps/desktop/scripts/prepare-supervisor.mjs runs for a release desktop
 # and installs beside it. Fat LTO and one codegen unit speed up the engine's parse by 9-17 %
