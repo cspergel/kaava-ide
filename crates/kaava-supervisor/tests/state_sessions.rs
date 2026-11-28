@@ -416,3 +416,45 @@ async fn prepare_restore20() {
     assert_eq!(n, 20, "every session's screen saved");
     println!("restore20: 20 sessions, {raw} bytes of screens");
 }
+
+/// Quit Kaava… → End all sessions and quit (the Phase 1 plan, "Decided 2026-11-27 (the user): Quit
+/// Kaava"): the desktop's `shutdown` over its own connection ends every session (none of its
+/// processes is left), saves their screens, and the supervisor exits; the next run offers the tab
+/// back, ended, with its last screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clients_shutdown_ends_its_sessions_saves_their_screens_and_the_next_run_offers_them_back() {
+    let state = tempfile::tempdir().unwrap();
+    let _guard = StopOnDrop(state.path().to_path_buf());
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    let _ = load_state(&mut c).await;
+    let s = spawn_shell(&mut c).await;
+    let key = s.key.clone().unwrap();
+    save_tab(&mut c, &key).await;
+    c.attach(s.session_id).await;
+    // Program output, then at once the quit: no idle save has had its 2 s.
+    c.run_marker(s.session_id, "kaava-before-", "the-quit").await;
+    let tree = process_tree(child.id());
+    assert!(tree.iter().any(|p| p.name.eq_ignore_ascii_case("pwsh.exe") || p.name.eq_ignore_ascii_case("powershell.exe") || p.name.eq_ignore_ascii_case("cmd.exe")), "the session's shell: {tree:?}");
+    c.send(&ClientMsg::Shutdown).await;
+    wait_exit(&mut child);
+    let left: Vec<_> = tree.iter().filter(|p| !p.exited_within(Duration::from_secs(10))).map(|p| p.name.clone()).collect();
+    end_leftovers(&tree);
+    assert!(left.is_empty(), "still running after the quit: {left:?}");
+    assert!(endpoint::read_live(state.path()).is_none(), "the supervisor is gone");
+
+    let (mut child, ep) = start(state.path());
+    let (mut c, _) = connect(&ep).await;
+    assert_eq!(tabs_of(&load_state(&mut c).await), [TabRecord { position: 0, session_key: key.clone(), project: None }]);
+    let sessions = list(&mut c).await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let r = &sessions[0];
+    assert_eq!((r.key.as_deref(), r.alive), (Some(key.as_str()), false), "{r:?}");
+    assert!(r.restored.as_ref().is_some_and(|x| !x.lost), "ended by the quit, not lost: {r:?}");
+    c.attach(r.session_id).await;
+    c.output_until(r.session_id, "kaava-before-the-quit").await;
+    c.output_until(r.session_id, "[Restored ").await;
+    c.close().await;
+    assert!(stop(state.path()).status.success());
+    wait_exit(&mut child);
+}

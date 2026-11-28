@@ -453,6 +453,7 @@ Kaava must never steal keys that the shell or Claude Code expects (terminal pari
 | Ctrl+Shift+J | Attention queue / jump to the next item | always |
 | (none) | Layout presets Focus / Dev / Agents / Custom | no default keys. Bind your own in Customize → Layout & panels → Bind keys to presets… |
 | Ctrl+1…9 | Switch to project 1…9 | chrome only |
+| Ctrl+Q | Quit Kaava… (Keep sessions running, or End all sessions and quit) | chrome only: in the terminal it reaches the PTY (XON), as in Windows Terminal |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous session tab | always (Windows Terminal parity) |
 | **Alt+←↑→↓** | Move the keyboard to the nearest split pane in that direction, skipping Watch-only panes | **only while split**; otherwise it reaches the PTY. Windows Terminal's own move-focus key |
 | Alt+Shift+Plus / Alt+Shift+Minus | Split side by side / stacked; pressed again, add a pane (Plus: three columns, then the grid; Minus: One + two, then the grid); the other key switches the arrangement | always (Windows Terminal's split-pane keys) |

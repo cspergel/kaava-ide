@@ -69,6 +69,23 @@ export function appKey(ev: KeyLike, ctx: AppKeyContext): AppAction | null {
   return null;
 }
 
+/** Kaava's keys for the chrome only (DESIGN §9's "chrome only", as Ctrl+1…9). */
+export type ChromeAction =
+  /** Ctrl+Q: Quit Kaava… (Customize's row). */
+  'quit';
+
+const VK_Q = 0x51;
+
+/**
+ * Kaava's action for a key pressed outside the terminal (the sidebar, a menu, the window itself),
+ * or null. Plain Ctrl+letter always reaches the PTY (§9), so these are never `appKey`s: in the
+ * terminal Ctrl+Q stays the shell's (XON), exactly as in Windows Terminal, and main.ts looks at
+ * them only for a key-down whose target is not in a terminal.
+ */
+export function chromeKey(ev: KeyLike): ChromeAction | null {
+  return ev.type === 'keydown' && ev.keyCode === VK_Q && mods(ev) === 'C' ? 'quit' : null;
+}
+
 /**
  * The tab `step` places from `current` among `tabs` (the current project's, in order), wrapping
  * around; null with none. A current tab not among them (none shown) starts from the first.

@@ -457,7 +457,10 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
 /// phone companion's switch (its plan, CP9): `kaava-bridge` runs only while it is `on`.
 /// `phone_start`: `on` or `off`, "Allow starting sessions from my phone" (the phone companion
 /// plan, "Decided 2026-11-27: start from phone"; off unless set): the desktop's alone, never the bridge's.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start"];
+/// `quit_note`: `due` or `seen`, Quit Kaava's one-time note (the Phase 1 plan, "Decided 2026-11-27
+/// (the user): Quit Kaava"): `due` once the window was closed while sessions ran, `seen` once the
+/// next launch showed it.
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start", "quit_note"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -468,6 +471,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
         "restore_mode" => restore_mode_of(value).is_some(),
         "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
         "phone" | "phone_start" => matches!(value, "on" | "off"),
+        "quit_note" => matches!(value, "due" | "seen"),
         "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
         _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
     };
@@ -578,7 +582,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start', 'quit_note') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })
@@ -775,6 +779,25 @@ mod tests {
         let settings = load_state(&mut db, "desktop").unwrap().settings;
         assert_eq!(settings.get("tour_seen").map(String::as_str), Some("1"));
         assert_eq!(settings.len(), 1, "one row, however often it is written");
+    }
+
+    /// Quit Kaava's one-time note (the Phase 1 plan, "Decided 2026-11-27 (the user): Quit Kaava"):
+    /// `due` when the window was first closed with sessions running, `seen` once shown; nothing
+    /// else. Kept, one row, and given back with the state as `tour_seen` is.
+    #[test]
+    fn quit_note_is_due_or_seen_kept_and_given_back_with_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        for bad in ["", "1", "Due", "seen\n", "shown"] {
+            assert!(set_setting(&mut db, "quit_note", bad).is_err(), "{bad:?}");
+        }
+        assert!(load_state(&mut db, "desktop").unwrap().settings.is_empty(), "a refused value is not kept");
+        set_setting(&mut db, "quit_note", "due").unwrap();
+        assert_eq!(load_state(&mut db, "desktop").unwrap().settings.get("quit_note").map(String::as_str), Some("due"));
+        set_setting(&mut db, "quit_note", "seen").unwrap();
+        let settings = load_state(&mut db, "desktop").unwrap().settings;
+        assert_eq!(settings.get("quit_note").map(String::as_str), Some("seen"));
+        assert_eq!(settings.len(), 1, "one row");
     }
 
     #[test]

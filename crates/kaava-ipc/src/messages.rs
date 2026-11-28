@@ -358,7 +358,7 @@ pub enum ClientMsg {
     SaveLayout { client: String, tabs: Vec<TabRecord>, layout: serde_json::Value },
     /// Optional ([`FEATURE_PERSIST`]): one setting, from an allow-list (`restore_mode`,
     /// `retention_days`, `theme`, `ambient`, `terminal_colours`, `recent_folders`, `tour_seen`: the
-    /// first-run tour was dismissed). No reply; an
+    /// first-run tour was dismissed; `quit_note`: `due` or `seen`, Quit Kaava's one-time note). No reply; an
     /// unknown key or a bad value is an `error`, and changes nothing.
     SetSetting { key: String, value: String },
     /// Optional ([`FEATURE_PERSIST`]): save every session's screen that changed since its last

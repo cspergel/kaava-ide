@@ -1,0 +1,11 @@
+/* Quit Kaava… and its one-time note (ui/Quit.tsx, its own chunk): the menu's own classes, the live
+   tabs named, the three choices; the note bottom right, where the toast goes. Tokens only. */
+.quit { width: 380px; }
+.quit .quit-tabs { margin: 0; padding: var(--k-space-2) var(--k-space-5) var(--k-space-2) calc(var(--k-space-5) + var(--k-space-6)); max-height: 30vh; overflow-y: auto; color: var(--k-text-primary); }
+.quit .quit-acts { display: flex; flex-wrap: wrap; gap: var(--k-space-3); padding: var(--k-space-3) var(--k-space-5); }
+.quit-note {
+  position: fixed; right: var(--k-space-7); bottom: calc(var(--k-space-7) * 2); z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3);
+  max-width: 360px; padding: var(--k-space-4) var(--k-space-5); background: var(--k-surface-3); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); box-shadow: var(--k-shadow-1);
+  color: var(--k-text-primary);
+}
+.quit-note .hint { color: var(--k-text-secondary); font-size: var(--k-fs-xs); }

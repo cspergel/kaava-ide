@@ -178,6 +178,8 @@ export interface Actions {
   minimize(): void;
   toggleMaximize(): void;
   closeWindow(): void;
+  /** Quit Kaava… (ui/Quit.tsx): `keep` closes the window only (the sessions run on); `end` ends every session (`shutdown`) and then closes it. */
+  quit?(how: 'keep' | 'end'): void;
   /** Split ▾ and its keys: two to four panes in an arrangement (split.ts); null: one session. */
   setSplit(arrangement: Arrangement | null): void;
   /**
@@ -272,6 +274,8 @@ export type Overlay =
   | { kind: 'session'; anchor: Rect; session: SessionId }
   /** The header's Customize: appearance and layout, only rows that work. */
   | { kind: 'customize'; anchor: Rect }
+  /** Quit Kaava… (ui/Quit.tsx, its own chunk): Customize, or Ctrl+Q outside the terminal. */
+  | { kind: 'quit'; anchor: Rect | null }
   /** Customize → Profiles (the adapters plan, Task B4): its own chunk. */
   | { kind: 'profiles'; anchor: Rect }
   /** A project's Model and effort (ui/ProjectModel.tsx, its own chunk): `folder`, else the current project's. */
@@ -367,6 +371,10 @@ export interface Store {
   claudeHintDismissed: Signal<boolean>;
   /** Customize → Windows notifications (`kaava.osNotify`, off by default; osNotify.ts). */
   osNotify: Signal<boolean>;
+  /** Quit Kaava… → End all sessions and quit is under way (the supervisor is stopping). */
+  quitting: Signal<boolean>;
+  /** Quit Kaava's one-time note shows (the launch after the first close with sessions running). */
+  quitNote: Signal<boolean>;
   /** The window is narrower than 960 px: the sidebar collapses (DESIGN §3). main.ts follows matchMedia. */
   narrow: Signal<boolean>;
   /** The sidebar shows icons only: in Focus, or in a narrow window. */
@@ -493,6 +501,8 @@ export function createStore(
     terminalLight: signal(false),
     claudeHintDismissed: signal(opts.claudeHintDismissed ?? false),
     osNotify: signal(false),
+    quitting: signal(false),
+    quitNote: signal(false),
     narrow,
     collapsed: computed(() => layout.value === 'focus' || narrow.value),
     recent: signal<readonly string[]>(opts.recent ?? []),
