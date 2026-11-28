@@ -114,6 +114,30 @@ pub fn writes(db: &mut Db, max: u32) -> Result<Vec<SettingWrite>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter(|(k, _)| k == ClaudeSettingKey::EffortLevel.json_key()).map(|(_, w)| w).collect())
 }
 
+/// Write `id` as recorded, without the copies of the file: what the agent files' Undo needs to put
+/// the key back by its value (`agent_files`, migration 0019).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub project: String,
+    pub file: String,
+    /// The key's value before and after it, as JSON text (`None`: absent).
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// It created the file (`None`: recorded before migration 0016, or by a read-only store).
+    pub created: Option<bool>,
+}
+
+/// Write `id`'s record (`None`: no such write, or not of `effortLevel`).
+pub fn written(db: &mut Db, id: i64) -> Result<Option<Written>> {
+    let row: Option<(String, Written)> = db
+        .conn()
+        .query_row("SELECT key, project, file, before, after, created FROM claude_setting_writes WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, Written { project: r.get(1)?, file: r.get(2)?, before: r.get(3)?, after: r.get(4)?, created: r.get(5)? }))
+        })
+        .optional()?;
+    Ok(row.filter(|(k, _)| k == ClaudeSettingKey::EffortLevel.json_key()).map(|(_, w)| w))
+}
+
 /// What undoing write `id` needs: its project and file, and the copies of the file around it,
 /// unwrapped; or why it can't be undone.
 pub fn undo_of(db: &mut Db, id: i64) -> Result<UndoOf> {

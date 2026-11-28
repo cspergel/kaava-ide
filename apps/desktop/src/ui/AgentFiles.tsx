@@ -10,7 +10,10 @@
 //    full text line by line, and the settings change. Nothing is written.
 // 3. **Approve**, one button, sends back the token and exactly the texts shown (`agent_files_write`);
 //    the supervisor writes only if they are the preview's and every file is still as it was read.
-// 4. **Undo** is a preview of the project's last write undone, then Approve.
+// 4. **Undo** is a preview of the project's last write undone, then Approve: the files and the lead's
+//    effortLevel that same Approve wrote, both back in one preview, all or nothing.
+// 5. **Stop using them** keeps the files; while the effortLevel still holds the lead's effort
+//    (`effort_back`), it offers a preview of only that put back.
 //
 // Its link and its words come in as props (types only from runs.ts): a lazy chunk never imports
 // `@preact/signals`, the protocol, or the module that loads it. No timer.
@@ -86,10 +89,66 @@ export function AgentFiles(p: Props): JSX.Element {
     link.files.value = null;
     send({ type: 'agent_files', project: folder });
   };
-  if (!spec.agent_files) {
+  const refusal = r?.type === 'agent_files_refused' && (
+    <p class="st-err" role="alert">
+      {String(r.message ?? '')}
+    </p>
+  );
+  if (preview) {
+    const back = preview.undo !== undefined && preview.files.length === 0;
     return (
       <section class="af" aria-label="Per-agent models">
         <h3>Per-agent models</h3>
+        <p class="st-note">
+          {preview.undo
+            ? `Undo: ${back ? "the project's effortLevel back as it was before Kaava's change; the files stay, in" : `every file back exactly as it was before Kaava's last change${preview.setting ? ", and the lead's effortLevel with them," : ''} in`} ${preview.folder}`
+            : `The files, exactly as they would be written, in ${preview.folder}`}
+        </p>
+        {preview.files.map((f) => (
+          <details key={f.file} open={preview.files.length <= 3}>
+            <summary>{`${f.file} · ${ACTION[f.action] ?? f.action}`}</summary>
+            {diffOf(f.diff, `${f.file}: the change`)}
+          </details>
+        ))}
+        {preview.unchanged && preview.unchanged.length > 0 && <p class="st-note">{`Already as shown: ${preview.unchanged.join(', ')}`}</p>}
+        {preview.setting && (
+          <details open>
+            <summary>{`${preview.setting.file} · the lead's effort${preview.undo ? ', back as it was' : ''}`}</summary>
+            {diffOf(preview.setting.diff, 'The settings change')}
+          </details>
+        )}
+        {preview.setting_note && <p class="st-note">{preview.setting_note}</p>}
+        {preview.git === 'not_ignored' && <p class="st-note">Git doesn't ignore the folder yet: its own .gitignore, shown above, does that.</p>}
+        <p class="st-row">
+          <button
+            type="button"
+            class="btn btn-quiet"
+            disabled={preview.files.length === 0 && !preview.setting}
+            onClick={() => send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })) })}
+          >
+            Approve
+          </button>
+          <button type="button" class="btn" onClick={dismiss}>
+            Cancel
+          </button>
+        </p>
+      </section>
+    );
+  }
+  if (!spec.agent_files) {
+    const back = state && typeof state.effort_back === 'number' ? state.effort_back : null;
+    return (
+      <section class="af" aria-label="Per-agent models">
+        <h3>Per-agent models</h3>
+        {refusal}
+        {back !== null && (
+          <p class="st-row">
+            <span class="st-note">The project's effortLevel still holds the lead's effort from the agent files.</span>
+            <button type="button" class="btn" onClick={() => send({ type: 'agent_files_preview', project: folder, undo: back, effort_only: true })}>
+              Put effortLevel back…
+            </button>
+          </p>
+        )}
         <ol>
           <li>{`Each subagent gets its own model and effort: Kaava writes one Claude Code subagent file for each (and for each team lead without a tab of its own) into ${folder}\\.claude\\agents\\kaava\\, with a .gitignore there so git leaves them out.`}</li>
           <li>Nothing is written until you have seen every file and approved it. A file Kaava didn't write is never changed, and Undo puts back what was there.</li>
@@ -110,62 +169,22 @@ export function AgentFiles(p: Props): JSX.Element {
     <section class="af" aria-label="Per-agent models">
       <h3>Per-agent models</h3>
       <p class="st-note">Pick each subagent's model and effort in the tree, then preview the files. Save keeps the choice with the team.</p>
-      {r?.type === 'agent_files_refused' && (
-        <p class="st-err" role="alert">
-          {String(r.message ?? '')}
-        </p>
-      )}
-      {preview ? (
-        <>
-          <p class="st-note">{`${preview.undo ? 'Undo: every file back exactly as it was before Kaava\'s last change, in' : 'The files, exactly as they would be written, in'} ${preview.folder}`}</p>
-          {preview.files.map((f) => (
-            <details key={f.file} open={preview.files.length <= 3}>
-              <summary>{`${f.file} · ${ACTION[f.action] ?? f.action}`}</summary>
-              {diffOf(f.diff, `${f.file}: the change`)}
-            </details>
-          ))}
-          {preview.unchanged && preview.unchanged.length > 0 && <p class="st-note">{`Already as shown: ${preview.unchanged.join(', ')}`}</p>}
-          {preview.setting && (
-            <details open>
-              <summary>{`${preview.setting.file} · the lead's effort`}</summary>
-              {diffOf(preview.setting.diff, 'The settings change')}
-            </details>
-          )}
-          {preview.setting_note && <p class="st-note">{preview.setting_note}</p>}
-          {preview.git === 'not_ignored' && <p class="st-note">Git doesn't ignore the folder yet: its own .gitignore, shown above, does that.</p>}
-          <p class="st-row">
-            <button
-              type="button"
-              class="btn btn-quiet"
-              disabled={preview.files.length === 0 && !preview.setting}
-              onClick={() => send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })) })}
-            >
-              Approve
-            </button>
-            <button type="button" class="btn" onClick={dismiss}>
-              Cancel
-            </button>
-          </p>
-        </>
-      ) : (
-        <>
-          {mine.length > 0 && <p class="st-note">{`Kaava's files here now: ${mine.join(', ')}`}</p>}
-          {state && typeof state.setting === 'string' && <p class="st-note">{state.setting}</p>}
-          <p class="st-row">
-            <button type="button" class="btn btn-quiet" onClick={() => send({ type: 'agent_files_preview', project: folder, team: spec, ...(p.isolate ? { isolate: true } : {}) })}>
-              Preview files
-            </button>
-            {writes[0]?.undoable && (
-              <button type="button" class="btn" onClick={() => send({ type: 'agent_files_preview', project: folder, undo: writes[0].id })}>
-                Undo last change…
-              </button>
-            )}
-            <button type="button" class="btn" title="The files stay until you Undo or remove them" onClick={() => p.onSpec({ ...spec, agent_files: false })}>
-              Stop using them
-            </button>
-          </p>
-        </>
-      )}
+      {refusal}
+      {mine.length > 0 && <p class="st-note">{`Kaava's files here now: ${mine.join(', ')}`}</p>}
+      {state && typeof state.setting === 'string' && <p class="st-note">{state.setting}</p>}
+      <p class="st-row">
+        <button type="button" class="btn btn-quiet" onClick={() => send({ type: 'agent_files_preview', project: folder, team: spec, ...(p.isolate ? { isolate: true } : {}) })}>
+          Preview files
+        </button>
+        {writes[0]?.undoable && (
+          <button type="button" class="btn" title="The files and the lead's effortLevel, as they were before it" onClick={() => send({ type: 'agent_files_preview', project: folder, undo: writes[0].id })}>
+            Undo last change…
+          </button>
+        )}
+        <button type="button" class="btn" title="The files stay until you Undo or remove them; Kaava offers to put the effortLevel back" onClick={() => p.onSpec({ ...spec, agent_files: false })}>
+          Stop using them
+        </button>
+      </p>
     </section>
   );
 }

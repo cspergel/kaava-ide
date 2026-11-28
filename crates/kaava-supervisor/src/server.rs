@@ -973,7 +973,7 @@ impl Conn {
             // A team's subagent files (FEATURE_AGENT_FILES): written only with a preview's token and
             // exactly the texts that preview showed.
             ClientMsg::AgentFiles { project } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::reply(store, &project, None)?]))?,
-            ClientMsg::AgentFilesPreview { project, team, isolate, undo } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo)?]))?,
+            ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo, effort_only)?]))?,
             ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(move |store, _| crate::agent_files::write(store, &token, &files))?,
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };

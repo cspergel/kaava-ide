@@ -898,8 +898,11 @@ pub enum ClientMsg {
     /// (each file's full text and its diff), and the lead's effort as the project's `effortLevel`.
     /// `isolate`: each definition gets `isolation: worktree` (the protection check found a shared
     /// working tree). With `undo` (the id of the project's last write) instead of `team`, the
-    /// change is that write's undoing: every file back to exactly its bytes from before. Nothing is
-    /// written. Answered by [`ServerMsg::AgentFilesPreview`], or `agent_files_refused`.
+    /// change is that write's undoing: every file back to exactly its bytes from before, and the
+    /// lead's `effortLevel` back to its value before that same Approve (the preview's `setting`),
+    /// all or nothing. `effort_only` with `undo` (Stop using them): only that `effortLevel` back,
+    /// the files left as they are. Nothing is written. Answered by [`ServerMsg::AgentFilesPreview`],
+    /// or `agent_files_refused`.
     AgentFilesPreview {
         project: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -908,6 +911,8 @@ pub enum ClientMsg {
         isolate: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<i64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        effort_only: bool,
     },
     /// Optional: the user approved the preview `token` names, and `files` are the texts they were
     /// shown, every changed file's: written only if they are exactly the preview's and every file is
@@ -1519,13 +1524,16 @@ pub enum ServerMsg {
     // ---- Per-agent models through approved subagent files (FEATURE_AGENT_FILES) ----
     /// The project's agent files: those Kaava wrote that are there now as it wrote them (`files`),
     /// its recorded writes (newest first), and, after a write, what became of the lead's
-    /// `effortLevel` (`setting`, in words).
+    /// `effortLevel` (`setting`, in words). `effort_back`: the write whose `effortLevel` change can
+    /// be put back on its own (the key still holds what it wrote): Stop using them offers it.
     AgentFiles {
         project: String,
         files: Vec<String>,
         writes: Vec<crate::agent_files::AgentFilesWrite>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setting: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort_back: Option<i64>,
     },
     /// The reply to [`ClientMsg::AgentFilesPreview`]: the change, for the user to approve.
     AgentFilesPreview { preview: Box<crate::agent_files::AgentFilesPreview> },

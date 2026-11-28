@@ -1,7 +1,8 @@
 //! The record of each approved write of a team's subagent files, in `state.db` (migration 0018;
 //! "Decided 2026-11-28 (the user): per-individual-subagent models and effort"): which files each
 //! write changed, the hash of each one's bytes after it (how Kaava knows a file there is its own),
-//! and each one's bytes before it (what Undo puts back). Plain rows.
+//! and each one's bytes before it (what Undo puts back); and (migration 0019) the settings write
+//! its Approve made for the lead's `effortLevel`, which the same Undo puts back. Plain rows.
 
 use std::collections::HashMap;
 
@@ -13,11 +14,12 @@ use super::Db;
 use crate::agents::claude::agent_files::Entry;
 
 /// Records an approved write of project `project`'s files: each one's name, bytes before and hash
-/// after. `undoes`: the write it undid. Its record.
-pub fn record(db: &mut Db, project: &str, entries: &[Entry], undoes: Option<i64>) -> Result<AgentFilesWrite> {
+/// after. `undoes`: the write it undid. `setting`: the `claude_setting_writes` row the same Approve
+/// wrote (the lead's `effortLevel`, migration 0019). Its record.
+pub fn record(db: &mut Db, project: &str, entries: &[Entry], undoes: Option<i64>, setting: Option<i64>) -> Result<AgentFilesWrite> {
     let at = db.now_ms();
     let tx = db.conn().unchecked_transaction()?;
-    tx.execute("INSERT INTO agent_file_writes (project, at, undoes) VALUES (?1, ?2, ?3)", params![project, at, undoes]).context("record an agent files write")?;
+    tx.execute("INSERT INTO agent_file_writes (project, at, undoes, setting_write) VALUES (?1, ?2, ?3, ?4)", params![project, at, undoes, setting]).context("record an agent files write")?;
     let id = tx.last_insert_rowid();
     for e in entries {
         tx.execute("INSERT INTO agent_file_entries (write_id, file, before, after_sha) VALUES (?1, ?2, ?3, ?4)", params![id, e.file.to_lowercase(), e.before, e.after_sha]).context("record an agent file")?;
@@ -52,6 +54,21 @@ pub fn writes(db: &mut Db, project: &str, max: u32) -> Result<Vec<AgentFilesWrit
         out.push(AgentFilesWrite { id, project: project.into(), files: names, at: at.max(0) as u64, undoable: Some(id) == last && undoes.is_none(), undoes });
     }
     Ok(out)
+}
+
+/// The settings write recorded with write `id` of project `project` (`None`: none, or no such write).
+pub fn setting_of(db: &mut Db, project: &str, id: i64) -> Result<Option<i64>> {
+    let r: Option<Option<i64>> = db.conn().query_row("SELECT setting_write FROM agent_file_writes WHERE id = ?1 AND project = ?2", params![id, project], |r| r.get(0)).optional()?;
+    Ok(r.flatten())
+}
+
+/// Project `project`'s newest write, not an undo, that also wrote the lead's `effortLevel`: its id
+/// and that settings write's.
+pub fn last_setting(db: &mut Db, project: &str) -> Result<Option<(i64, i64)>> {
+    Ok(db
+        .conn()
+        .query_row("SELECT id, setting_write FROM agent_file_writes WHERE project = ?1 AND undoes IS NULL AND setting_write IS NOT NULL ORDER BY id DESC LIMIT 1", [project], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
 }
 
 /// What undoing write `id` of project `project` needs.
@@ -100,19 +117,24 @@ mod tests {
     #[test]
     fn the_last_write_per_file_is_known_and_only_the_projects_last_write_undoes() {
         let (_d, mut db) = open();
-        let a = record(&mut db, r"C:\A", &[e("kaava-api.md", None, Some("h1")), e(".gitignore", None, Some("g"))], None).unwrap();
-        record(&mut db, r"C:\B", &[e("kaava-api.md", None, Some("other"))], None).unwrap();
+        let a = record(&mut db, r"C:\A", &[e("kaava-api.md", None, Some("h1")), e(".gitignore", None, Some("g"))], None, Some(3)).unwrap();
+        record(&mut db, r"C:\B", &[e("kaava-api.md", None, Some("other"))], None, None).unwrap();
         assert_eq!(known(&mut db, r"C:\A").unwrap(), [("kaava-api.md".to_owned(), "h1".to_owned()), (".gitignore".to_owned(), "g".to_owned())].into());
-        let b = record(&mut db, r"C:\A", &[e("Kaava-API.md", Some(b"old"), Some("h2")), e("kaava-db.md", Some(b"db"), None)], None).unwrap();
+        let b = record(&mut db, r"C:\A", &[e("Kaava-API.md", Some(b"old"), Some("h2")), e("kaava-db.md", Some(b"db"), None)], None, Some(7)).unwrap();
         assert_eq!(known(&mut db, r"C:\A").unwrap(), [("kaava-api.md".to_owned(), "h2".to_owned()), (".gitignore".to_owned(), "g".to_owned())].into(), "lower case, the newest; a removal forgets");
         assert_eq!(undo_of(&mut db, r"C:\A", a.id).unwrap(), UndoOf::NotLast);
         assert_eq!(undo_of(&mut db, r"C:\B", b.id).unwrap(), UndoOf::Missing, "another project's");
         assert_eq!(undo_of(&mut db, r"C:\A", b.id).unwrap(), UndoOf::Ready(vec![e("kaava-api.md", Some(b"old"), Some("h2")), e("kaava-db.md", Some(b"db"), None)]));
-        let u = record(&mut db, r"C:\A", &[e("kaava-api.md", None, Some("h1"))], Some(b.id)).unwrap();
+        let u = record(&mut db, r"C:\A", &[e("kaava-api.md", None, Some("h1"))], Some(b.id), None).unwrap();
         assert!(!u.undoable);
         assert_eq!(undo_of(&mut db, r"C:\A", u.id).unwrap(), UndoOf::NotLast, "an undo is not undone");
         let listed = writes(&mut db, r"C:\A", 10).unwrap();
         assert_eq!(listed.iter().map(|w| (w.id, w.undoable)).collect::<Vec<_>>(), [(u.id, false), (b.id, false), (a.id, false)]);
         assert_eq!(listed[1].files, ["kaava-api.md", "kaava-db.md"]);
+        // The settings write on each Approve, per project; the newest forward one that made one.
+        assert_eq!((setting_of(&mut db, r"C:\A", a.id).unwrap(), setting_of(&mut db, r"C:\A", b.id).unwrap(), setting_of(&mut db, r"C:\A", u.id).unwrap()), (Some(3), Some(7), None));
+        assert_eq!(setting_of(&mut db, r"C:\B", b.id).unwrap(), None, "another project's");
+        assert_eq!(last_setting(&mut db, r"C:\A").unwrap(), Some((b.id, 7)), "an undo's own is not one to put back");
+        assert_eq!(last_setting(&mut db, r"C:\B").unwrap(), None);
     }
 }

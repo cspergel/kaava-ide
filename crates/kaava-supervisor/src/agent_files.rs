@@ -10,10 +10,24 @@
 //! - [`write`] takes the token's plan (once, before it expires), checks the texts the client sent
 //!   back are exactly the plan's, and only then has `agent_files::write_files_approved` write them
 //!   (it checks every file is still byte for byte as shown). Each write is recorded (which files,
-//!   their bytes before, their hashes after: `state::agent_files`); then the preview's settings
-//!   change is written through `project_model::write`, with its own token.
+//!   their bytes before, their hashes after, and the settings write made with them:
+//!   `state::agent_files`). The preview's settings change is written through
+//!   `project_model::write`, with its own token, once the files are as shown; if it refuses, the
+//!   files go back as they were (all or nothing).
 //! - Undo is a preview too ([`preview`] with `undo`): every file back to exactly its bytes from
-//!   before the project's last write, refused if one changed since. It writes on Approve as any.
+//!   before the project's last write, refused if one changed since, **and** the lead's
+//!   `effortLevel` back to its value before that same Approve (absent stays absent;
+//!   `project_model::restore_preview`), in one preview and one Approve, all or nothing. If the key
+//!   holds another value now than that Approve left, the whole undo is refused; if it is already
+//!   back (undone from Model and effort, or by hand), only the files go back, with a note.
+//! - Stop using them ([`preview`] with `undo` and `effort_only`): only that `effortLevel` back; the
+//!   files and their record (and so their Undo) stay as they are.
+//!
+//! **The two undo records.** The settings write that puts `effortLevel` back is recorded as the
+//! undo of the Approve's settings write, and an undo is never undone, so afterwards the project's
+//! Model and effort dialog offers no Undo for the file (it can't flip `effortLevel` back to the
+//! team's value behind the agent files' back) until the user changes it there again. The other
+//! way round, undoing the effort from the dialog first leaves the agent files' Undo to the files.
 //!
 //! This module writes nothing itself (S5s holds it: `scripts/repo-safety/rs_static.py`'s
 //! `S5_EXTRA`).
@@ -37,6 +51,7 @@ use crate::{
         agent_files::{self as files, Entry, Plan},
         local_settings,
     },
+    project_model::Restore,
     state::{Store, agent_files as rows},
 };
 
@@ -65,7 +80,12 @@ fn homes() -> Vec<PathBuf> {
 pub fn reply(store: &Arc<Store>, project: &str, setting: Option<String>) -> Result<ServerMsg> {
     let project = project.trim().to_owned();
     let p = project.clone();
-    let (known, writes) = store.exec(move |db| Ok((rows::known(db, &p)?, rows::writes(db, &p, MAX_LISTED_WRITES)?)))?;
+    let (known, writes, last) = store.exec(move |db| Ok((rows::known(db, &p)?, rows::writes(db, &p, MAX_LISTED_WRITES)?, rows::last_setting(db, &p)?)))?;
+    // The newest Approve that set the lead's effortLevel, while the key still holds that value.
+    let effort_back = match last {
+        Some((id, setting)) if crate::project_model::restorable(store, &project, setting)? => Some(id),
+        _ => None,
+    };
     let dir = Path::new(&project).join(".claude").join("agents").join(kaava_ipc::agent_files::AGENT_FILES_DIR);
     let mut present: Vec<String> = known
         .iter()
@@ -73,7 +93,7 @@ pub fn reply(store: &Arc<Store>, project: &str, setting: Option<String>) -> Resu
         .map(|(f, _)| f.clone())
         .collect();
     present.sort();
-    Ok(ServerMsg::AgentFiles { project, files: present, writes, setting })
+    Ok(ServerMsg::AgentFiles { project, files: present, writes, setting, effort_back })
 }
 
 /// A preview the user has been shown and not yet answered.
@@ -85,6 +105,8 @@ struct Pending {
     /// The settings preview's own token, written on the same Approve.
     setting: Option<String>,
     undo: Option<i64>,
+    /// Only the lead's effortLevel back (Stop using them): the files' record is left as it is.
+    effort_only: bool,
 }
 
 /// The previews shown, by token: a write needs one, once.
@@ -139,7 +161,7 @@ fn setting_for(project: &str, effort: Option<Effort>) -> (Option<kaava_ipc::proj
 
 /// `agent_files_preview`: team `team`'s files (or, with `undo`, that write's undoing), the exact
 /// change held under a new token for the user's answer. Nothing is written.
-pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isolate: bool, undo: Option<i64>) -> Result<ServerMsg> {
+pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isolate: bool, undo: Option<i64>, effort_only: bool) -> Result<ServerMsg> {
     let project = project.trim().to_owned();
     let at = Path::new(&project);
     let (plan, setting, note) = match (team, undo) {
@@ -158,15 +180,29 @@ pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isol
         }
         (None, Some(id)) => {
             let p = project.clone();
-            let entries = match store.exec(move |db| rows::undo_of(db, &p, id))? {
+            let (undo_of, setting) = store.exec(move |db| Ok((rows::undo_of(db, &p, id)?, rows::setting_of(db, &p, id)?)))?;
+            // Stop using them: only the lead's effortLevel back, the files left as they are.
+            let entries = match undo_of {
+                _ if effort_only => Vec::new(),
                 rows::UndoOf::Ready(e) => e,
                 rows::UndoOf::NotLast => return Ok(refused(AgentFilesRefusal::Stale, "only the project's last change to its agent files can be undone")),
                 rows::UndoOf::Missing => return Ok(refused(AgentFilesRefusal::Stale, "Kaava has no such change to this project's agent files")),
             };
-            match files::plan_undo(at, &entries, &homes()) {
-                Ok(p) => (p, None, Some("the lead's effortLevel stays: undo it from the project's Model and effort".to_owned())),
+            let plan = match files::plan_undo(at, &entries, &homes()) {
+                Ok(p) => p,
                 Err((reason, message)) => return Ok(refused(reason, message)),
-            }
+            };
+            // The lead's effortLevel that same Approve wrote, back as it was before it, in the same
+            // preview: all or nothing, so a conflicting change refuses the whole undo.
+            let (setting, note) = match setting.map(|s| crate::project_model::restore_preview(store, &project, s)).transpose()? {
+                None if effort_only => return Ok(refused(AgentFilesRefusal::Stale, "that change didn't set the project's effortLevel")),
+                None => (None, None),
+                Some(Restore::Shown(s)) => (Some(s), None),
+                Some(Restore::AlreadyBack) if effort_only => return Ok(refused(AgentFilesRefusal::Stale, "the project's effortLevel is already as it was before that change")),
+                Some(Restore::AlreadyBack) => (None, Some("the project's effortLevel is already as it was before that change".to_owned())),
+                Some(Restore::Refused(message)) => return Ok(refused(AgentFilesRefusal::Stale, message)),
+            };
+            (plan, setting, note)
         }
         _ => return Ok(refused(AgentFilesRefusal::BadTeam, "a preview is of a team, or the undo of a write: one of them")),
     };
@@ -183,7 +219,7 @@ pub fn preview(store: &Arc<Store>, project: String, team: Option<TeamSpec>, isol
     while pending.len() >= MAX_PENDING {
         pending.remove(0);
     }
-    pending.push(Pending { token, expires_at, project, setting: preview.setting.as_ref().map(|s| s.token.clone()), plan, undo });
+    pending.push(Pending { token, expires_at, project, setting: preview.setting.as_ref().map(|s| s.token.clone()), plan, undo, effort_only: effort_only && undo.is_some() });
     Ok(ServerMsg::AgentFilesPreview { preview: Box::new(preview) })
 }
 
@@ -213,24 +249,38 @@ pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<V
     if !matches(&p.plan, sent) {
         return Ok(vec![refused(AgentFilesRefusal::Mismatch, "the files sent are not exactly the ones shown: nothing was written; preview again")]);
     }
-    match files::write_files_approved(&p.plan, &homes()) {
-        Ok(false) => {}
-        Ok(true) => {
-            let entries: Vec<Entry> = p.plan.changes.iter().map(|c| Entry { file: c.file.clone(), before: c.before.clone(), after_sha: c.after.as_deref().map(files::sha) }).collect();
-            let (project, undo) = (p.project.clone(), p.undo);
-            store.exec(move |db| rows::record(db, &project, &entries, undo))?;
+    // The files, then (once they are as shown) the lead's effortLevel as previewed with them, by
+    // the approved settings write with its own token: if that refuses, the files go back as they
+    // were, so the Approve is all or nothing.
+    let mut written: Option<(Option<i64>, String)> = None;
+    let wrote = files::write_files_approved(&p.plan, &homes(), || {
+        let Some(t) = &p.setting else { return Ok(()) };
+        let failed = |message: String| (AgentFilesRefusal::Stale, format!("the project's effortLevel wasn't changed, so nothing was: {message}; preview again"));
+        match crate::project_model::write(store, t).map_err(|e| failed(e.to_string()))?.into_iter().next() {
+            Some(ServerMsg::ClaudeSettingWritten { write }) => {
+                let now = write.after.as_deref().map_or("unset", |v| v.trim_matches('"')).to_owned();
+                written = Some((Some(write.id), format!("effortLevel is now {now} in {}", write.file)));
+                Ok(())
+            }
+            Some(ServerMsg::ProjectModelRefused { message, .. }) => Err(failed(message)),
+            _ => {
+                written = Some((None, "effortLevel was already as shown".to_owned()));
+                Ok(())
+            }
         }
+    });
+    let wrote = match wrote {
+        Ok(w) => w,
         Err((reason, message)) => return Ok(vec![refused(reason, message)]),
-    }
-    // The lead's effort, as previewed with the files: the approved settings write, its own token.
-    let setting = match &p.setting {
-        None => None,
-        Some(t) => Some(match crate::project_model::write(store, t)?.into_iter().next() {
-            Some(ServerMsg::ClaudeSettingWritten { write }) => format!("effortLevel is now {} in {}", write.after.as_deref().unwrap_or("unset").trim_matches('"'), write.file),
-            Some(ServerMsg::ProjectModelRefused { message, .. }) => format!("effortLevel wasn't changed: {message}"),
-            _ => "effortLevel was already as shown".to_owned(),
-        }),
     };
+    let (setting_id, setting) = written.map_or((None, None), |(id, words)| (id, Some(words)));
+    // Recorded when a file changed, or when only the effortLevel did (its Undo is this record's);
+    // never for Stop using them, which leaves the files' record, and its Undo, as they are.
+    if wrote || (setting_id.is_some() && !p.effort_only) {
+        let entries: Vec<Entry> = p.plan.changes.iter().map(|c| Entry { file: c.file.clone(), before: c.before.clone(), after_sha: c.after.as_deref().map(files::sha) }).collect();
+        let (project, undo) = (p.project.clone(), p.undo);
+        store.exec(move |db| rows::record(db, &project, &entries, undo, setting_id))?;
+    }
     Ok(vec![reply(store, &p.project, setting)?])
 }
 
@@ -284,7 +334,7 @@ mod tests {
         let at = project.path().display().to_string();
         let folder = project.path().join(".claude").join("agents").join("kaava");
         assert_eq!(refusal(&write(&store, "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", &[]).unwrap()), AgentFilesRefusal::Stale);
-        let p = shown(preview(&store, at.clone(), Some(team()), false, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         assert!(!project.path().join(".claude").exists(), "a preview writes nothing");
         assert_eq!(p.files.iter().map(|f| (f.file.as_str(), f.action)).collect::<Vec<_>>(), [("kaava-researcher.md", FileAction::Create), ("kaava-backend-lead.md", FileAction::Create), ("kaava-api.md", FileAction::Create), (".gitignore", FileAction::Create)]);
         let setting = p.setting.as_ref().expect("the lead's high as effortLevel");
@@ -296,15 +346,15 @@ mod tests {
         assert!(!folder.exists());
         assert_eq!(refusal(&write(&store, &p.token, &approved(&p)).unwrap()), AgentFilesRefusal::Stale, "a token is good once");
         // A file left out, or one sent twice: a mismatch too.
-        let p = shown(preview(&store, at.clone(), Some(team()), false, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         assert_eq!(refusal(&write(&store, &p.token, &approved(&p)[1..]).unwrap()), AgentFilesRefusal::Mismatch);
-        let p = shown(preview(&store, at.clone(), Some(team()), false, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         let mut twice = approved(&p);
         twice[0] = twice[1].clone();
         assert_eq!(refusal(&write(&store, &p.token, &twice).unwrap()), AgentFilesRefusal::Mismatch);
         assert!(!folder.exists());
         // Exactly as shown: written, recorded, and the lead's effort in the settings file.
-        let p = shown(preview(&store, at.clone(), Some(team()), false, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         let r = write(&store, &p.token, &approved(&p)).unwrap();
         let [ServerMsg::AgentFiles { files, writes, setting, .. }] = &r[..] else { panic!("{r:?}") };
         assert_eq!(files, &[".gitignore", "kaava-api.md", "kaava-backend-lead.md", "kaava-researcher.md"]);
@@ -317,7 +367,7 @@ mod tests {
         // Expired: nothing.
         let mut t = team();
         t.lead.subagents.push("Writer".into());
-        let later = shown(preview(&store, at.clone(), Some(t), false, None).unwrap());
+        let later = shown(preview(&store, at.clone(), Some(t), false, None, false).unwrap());
         PENDING.lock().unwrap().iter_mut().filter(|x| x.token == later.token).for_each(|x| x.expires_at = 0);
         assert_eq!(refusal(&write(&store, &later.token, &approved(&later)).unwrap()), AgentFilesRefusal::Stale);
         assert!(!folder.join("kaava-writer.md").exists());
@@ -334,24 +384,185 @@ mod tests {
         let folder = project.path().join(".claude").join("agents").join("kaava");
         let mut t = team();
         t.lead.effort = Some(Effort::Max);
-        let p = shown(preview(&store, at.clone(), Some(t.clone()), false, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(t.clone()), false, None, false).unwrap());
         assert!(p.setting.is_none() && p.setting_note.as_deref().is_some_and(|n| n.contains("/effort max")), "{p:?}");
         write(&store, &p.token, &approved(&p)).unwrap();
         let first: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.text.clone())).collect();
         t.teams[0].picks.clear();
         t.lead.subagents = vec!["Writer".into()];
-        let p = shown(preview(&store, at.clone(), Some(t), true, None).unwrap());
+        let p = shown(preview(&store, at.clone(), Some(t), true, None, false).unwrap());
         let r = write(&store, &p.token, &approved(&p)).unwrap();
         let [ServerMsg::AgentFiles { writes, .. }] = &r[..] else { panic!("{r:?}") };
         assert!(std::fs::read_to_string(folder.join("kaava-api.md")).unwrap().contains("isolation: worktree"));
-        let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id)).unwrap());
+        let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id), false).unwrap());
         assert_eq!(undo.undo, Some(writes[0].id));
         assert!(folder.join("kaava-writer.md").exists(), "a preview writes nothing");
-        assert!(matches!(&preview(&store, at.clone(), None, false, Some(writes[1].id)).unwrap(), ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Stale, .. }), "only the last write");
+        assert!(matches!(&preview(&store, at.clone(), None, false, Some(writes[1].id), false).unwrap(), ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Stale, .. }), "only the last write");
         write(&store, &undo.token, &approved(&undo)).unwrap();
         for (f, text) in &first {
             assert_eq!(&std::fs::read_to_string(folder.join(f)).unwrap(), text, "{f} back as it was");
         }
         assert!(!folder.join("kaava-writer.md").exists());
+    }
+
+    /// The project's Model and effort dialog's view of the settings writes.
+    fn dialog(store: &Arc<Store>, at: &str) -> Vec<kaava_ipc::project_model::SettingWrite> {
+        match crate::project_model::reply(store, Some(at)).unwrap() {
+            ServerMsg::ProjectModels { writes, .. } => writes,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn effort(project: &Path) -> Option<String> {
+        local_settings::read_value(project, "effortLevel").and_then(|v| v.as_str().map(str::to_owned))
+    }
+
+    fn state(r: &[ServerMsg]) -> (Vec<String>, Vec<kaava_ipc::agent_files::AgentFilesWrite>, Option<String>, Option<i64>) {
+        match r {
+            [ServerMsg::AgentFiles { files, writes, setting, effort_back, .. }] => (files.clone(), writes.clone(), setting.clone(), *effort_back),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A project, its settings file (`None`: none), and the team's files approved: the store, the
+    /// project, the settings file's path and the write's id.
+    fn approved_team(settings: Option<&str>) -> (tempfile::TempDir, Arc<Store>, tempfile::TempDir, PathBuf, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join(".claude").join(local_settings::FILE);
+        if let Some(text) = settings {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        }
+        let at = project.path().display().to_string();
+        let p = shown(preview(&store, at, Some(team()), false, None, false).unwrap());
+        assert!(p.setting.is_some());
+        let (_, writes, _, back) = state(&write(&store, &p.token, &approved(&p)).unwrap());
+        assert_eq!(back, Some(writes[0].id), "its effortLevel can be put back on its own");
+        assert_eq!(effort(project.path()).as_deref(), Some("high"));
+        (dir, store, project, file, writes[0].id)
+    }
+
+    const LOW: &str = "{\n  \"model\": \"opus\",\n  \"effortLevel\": \"low\"\n}\n";
+
+    /// One Undo, one Approve: every file back and the lead's effortLevel back to its value before
+    /// that Approve. Afterwards the Model and effort dialog offers no Undo that would flip it back.
+    #[test]
+    fn undo_puts_back_the_files_and_the_leads_effort_in_one_approve() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let (_d, store, project, file, id) = approved_team(Some(LOW));
+        let at = project.path().display().to_string();
+        let folder = project.path().join(".claude").join("agents").join("kaava");
+        let before = dialog(&store, &at);
+        assert!(before[0].undoable, "the dialog could undo the effort on its own");
+        let s = before[0].id;
+        let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
+        assert_eq!(undo.files.len(), 4, "{undo:?}");
+        let setting = undo.setting.as_ref().expect("the settings line in the same preview");
+        assert_eq!((setting.undo, setting.value.as_deref(), setting.removes), (Some(s), Some("low"), false));
+        assert!(setting.diff.iter().any(|l| l.op == "-" && l.text.contains("\"high\"")) && setting.diff.iter().any(|l| l.op == "+" && l.text.contains("\"low\"")), "{:?}", setting.diff);
+        assert!(undo.setting_note.is_none());
+        assert_eq!(effort(project.path()).as_deref(), Some("high"), "a preview writes nothing");
+        let (files, writes, words, back) = state(&write(&store, &undo.token, &approved(&undo)).unwrap());
+        assert!(files.is_empty() && !folder.exists(), "every file gone again");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW, "the settings file byte for byte as before");
+        assert!(words.as_deref().is_some_and(|w| w.starts_with("effortLevel is now low")), "{words:?}");
+        assert_eq!((writes[0].undoes, writes[0].undoable, back), (Some(id), false, None));
+        // The dialog: the restore is recorded as the undo of the Approve's write, so nothing there
+        // can be undone, and an undo of that write is refused, not applied twice.
+        let after = dialog(&store, &at);
+        assert_eq!(after[0].undoes, Some(s));
+        assert!(after.iter().all(|w| !w.undoable), "{after:?}");
+        let again = crate::project_model::undo_preview(&store, at.clone(), ClaudeSettingKey::EffortLevel, None, s).unwrap();
+        assert!(matches!(again, ServerMsg::ProjectModelRefused { reason: kaava_ipc::project_model::ProjectModelRefusal::Stale, .. }), "{again:?}");
+        assert_eq!(effort(project.path()).as_deref(), Some("low"));
+    }
+
+    /// No settings file before the Approve: after the Undo there is none again (absent stays absent).
+    #[test]
+    fn an_effort_that_was_absent_is_absent_again_after_the_undo() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let (_d, store, project, file, id) = approved_team(None);
+        let undo = shown(preview(&store, project.path().display().to_string(), None, false, Some(id), false).unwrap());
+        let setting = undo.setting.as_ref().expect("the settings line");
+        assert!(setting.removes && setting.value.is_none(), "{setting:?}");
+        write(&store, &undo.token, &approved(&undo)).unwrap();
+        assert!(!file.exists(), "the file that Approve made is gone");
+        assert_eq!(effort(project.path()), None);
+    }
+
+    /// The settings file changed since: another effortLevel refuses the whole undo at the preview,
+    /// and a change between the preview and Approve refuses it there, every file left as it was.
+    #[test]
+    fn the_whole_undo_is_refused_when_the_settings_file_changed() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let (_d, store, project, file, id) = approved_team(Some(LOW));
+        let at = project.path().display().to_string();
+        let folder = project.path().join(".claude").join("agents").join("kaava");
+        let snapshot = |f: &Path| -> Vec<(String, Vec<u8>)> {
+            let mut v: Vec<_> = std::fs::read_dir(f).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap())).collect();
+            v.sort();
+            v
+        };
+        let files = snapshot(&folder);
+        let left = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, left.replace("\"high\"", "\"medium\"")).unwrap();
+        let r = preview(&store, at.clone(), None, false, Some(id), false).unwrap();
+        let ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Stale, message } = &r else { panic!("{r:?}") };
+        assert!(message.contains("medium now, not high") && message.contains("back to low"), "{message}");
+        assert_eq!(snapshot(&folder), files);
+        // Back as the Approve left it: the undo is shown; then the file gains a key before Approve.
+        std::fs::write(&file, &left).unwrap();
+        let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
+        assert!(undo.setting.is_some());
+        let edited = left.replace("{\n", "{\n  \"verbose\": true,\n");
+        std::fs::write(&file, &edited).unwrap();
+        assert_eq!(refusal(&write(&store, &undo.token, &approved(&undo)).unwrap()), AgentFilesRefusal::Stale);
+        assert_eq!(snapshot(&folder), files, "every file back as it was");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited, "and the setting untouched");
+        let (_, writes, _, _) = state(&reply(&store, &at, None).map(|m| vec![m]).unwrap());
+        assert_eq!((writes.len(), writes[0].id, writes[0].undoable), (1, id, true), "nothing recorded: the undo is still there");
+        // Shown again on the file as it is now (its other keys may change): undone, the key back.
+        let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
+        write(&store, &undo.token, &approved(&undo)).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW.replace("{\n", "{\n  \"verbose\": true,\n"));
+    }
+
+    /// The effort undone from the Model and effort dialog first, or put back by Stop using them:
+    /// the agent files' Undo then puts back the files only, and says why.
+    #[test]
+    fn an_effort_already_put_back_leaves_the_undo_to_the_files() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        // Stop using them: only the effortLevel back, the files and their Undo left as they are.
+        let (_d, store, project, file, id) = approved_team(Some(LOW));
+        let at = project.path().display().to_string();
+        let folder = project.path().join(".claude").join("agents").join("kaava");
+        let back = shown(preview(&store, at.clone(), None, false, Some(id), true).unwrap());
+        assert!(back.files.is_empty() && back.setting.as_ref().is_some_and(|s| s.value.as_deref() == Some("low")), "{back:?}");
+        let (files, writes, _, again) = state(&write(&store, &back.token, &[]).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW);
+        assert_eq!(files.len(), 4, "the files stay");
+        assert_eq!((writes.len(), writes[0].id, writes[0].undoable, again), (1, id, true, None));
+        assert!(matches!(preview(&store, at.clone(), None, false, Some(id), true).unwrap(), ServerMsg::AgentFilesRefused { .. }), "already back");
+        let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
+        assert!(undo.setting.is_none() && undo.setting_note.as_deref().is_some_and(|n| n.contains("already as it was")), "{undo:?}");
+        write(&store, &undo.token, &approved(&undo)).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW, "the settings file left as it was");
+        // The dialog's own Undo first: the same.
+        let (_d, store, project, file, id) = approved_team(Some(LOW));
+        let at = project.path().display().to_string();
+        let s = dialog(&store, &at)[0].id;
+        let ServerMsg::ClaudeSettingPreview { preview: p } = crate::project_model::undo_preview(&store, at.clone(), ClaudeSettingKey::EffortLevel, None, s).unwrap() else { panic!() };
+        crate::project_model::write(&store, &p.token).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW);
+        let (_, _, _, back) = state(&[reply(&store, &at, None).unwrap()]);
+        assert_eq!(back, None, "nothing to put back");
+        let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
+        assert!(undo.setting.is_none() && undo.setting_note.is_some() && undo.files.len() == 4);
+        write(&store, &undo.token, &approved(&undo)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW);
     }
 }

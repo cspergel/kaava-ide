@@ -47,8 +47,10 @@ fn client(name: &str) -> ClientMsg {
             })),
             isolate: true,
             undo: None,
+            effort_only: false,
         },
-        "agent_files_undo" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4) },
+        "agent_files_undo" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: false },
+        "agent_files_effort_back" => ClientMsg::AgentFilesPreview { project: SHOP.into(), team: None, isolate: false, undo: Some(4), effort_only: true },
         "agent_files_write" => ClientMsg::AgentFilesWrite { token: TOKEN.into(), files: vec![ApprovedFile { file: "kaava-researcher.md".into(), text: TEXT.into() }, ApprovedFile { file: "kaava-old.md".into(), text: String::new() }] },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
@@ -61,6 +63,35 @@ fn server(name: &str) -> ServerMsg {
             files: vec![".gitignore".into(), "kaava-researcher.md".into()],
             writes: vec![AgentFilesWrite { id: 4, project: SHOP.into(), files: vec![".gitignore".into(), "kaava-researcher.md".into()], at: 1_795_700_100_000, undoable: true, undoes: None }],
             setting: Some(r"effortLevel is now high in C:\Work\Shop\.claude\settings.local.json".into()),
+            effort_back: Some(4),
+        },
+        // An undo: the files and the lead's effortLevel back, one preview (its setting the undo of
+        // the Approve's settings write).
+        "agent_files_undo_preview" => ServerMsg::AgentFilesPreview {
+            preview: Box::new(AgentFilesPreview {
+                token: "2b6f2c1e-8d1a-4c3e-9f00-1234567890ab".into(),
+                project: SHOP.into(),
+                folder: r"C:\Work\Shop\.claude\agents\kaava".into(),
+                files: vec![AgentFileChange { file: "kaava-researcher.md".into(), agent: Some("kaava-researcher".into()), action: FileAction::Remove, text: String::new(), diff: vec![line("-", "---")] }],
+                unchanged: vec![],
+                setting: Some(SettingPreview {
+                    token: "3b6f2c1e-8d1a-4c3e-9f00-1234567890ab".into(),
+                    project: SHOP.into(),
+                    file: r"C:\Work\Shop\.claude\settings.local.json".into(),
+                    key: ClaudeSettingKey::EffortLevel,
+                    value: Some("low".into()),
+                    creates: false,
+                    diff: vec![line("-", "  \"effortLevel\": \"high\""), line("+", "  \"effortLevel\": \"low\"")],
+                    undo: Some(9),
+                    removes: false,
+                    git: GitIgnore::Ignored,
+                    expires_at: 1_795_700_400_000,
+                }),
+                setting_note: None,
+                undo: Some(4),
+                git: GitIgnore::Ignored,
+                expires_at: 1_795_700_400_000,
+            }),
         },
         "agent_files_preview" => ServerMsg::AgentFilesPreview {
             preview: Box::new(AgentFilesPreview {
