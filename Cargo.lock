@@ -2505,10 +2505,12 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "socket2",
+ "tauri-winrt-notification",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "zstd",
 ]

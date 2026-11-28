@@ -9,6 +9,21 @@ build = "build.rs"
 name = "kaava-supervisor"
 path = "src/main.rs"
 
+# PROTOTYPE, not product code (docs/plans/2026-11-27-review-cards-timeline.md, Task 9, "Measured
+# 2026-11-28"): a Windows toast shown by the supervisor, two ways, for the crate question. Both
+# features are off by default and used only by examples/toast_probe.rs; nothing in src/ changes, so
+# main's build, tests and size budgets are unchanged.
+[features]
+# Option B: the `windows` crate's own WinRT toast (the 0.62.2 already in Cargo.lock).
+proto-toast-winrt = ["dep:windows"]
+# Option A without Tauri: the plugin's own toast crate (already in Cargo.lock through the plugin).
+proto-toast-crate = ["dep:tauri-winrt-notification"]
+
+[[example]]
+name = "toast_probe"
+path = "examples/toast_probe.rs"
+test = false
+
 # Test-only helpers (each a [[bin]] so integration tests get CARGO_BIN_EXE_*).
 [[bin]]
 name = "kaava-test-console-ctrl"
@@ -134,8 +149,11 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Tests list their child processes to prove none outlives a shutdown.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(windows)'.dependencies]
 # Win32_Security_Cryptography: DPAPI and CNG, for state.db's sealed records (src/state/seal.rs).
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+# PROTOTYPE only (the proto-toast-* features above): optional, off by default.
+windows = { version = "=0.62.2", optional = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+tauri-winrt-notification = { version = "=0.8.1", optional = true }
