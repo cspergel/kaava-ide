@@ -29,3 +29,8 @@
 .rail .review .rv-actions { display: flex; flex-wrap: wrap; gap: var(--k-space-3); }
 /* The receipts row of a note asked from the card (the controller plan, M1.2). */
 .rail .review .rv-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3); color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+/* A Chief of Staff lead's two axes (ui/ReviewAxes.tsx): Standards | Spec side by side, never merged. */
+.rail .review .rv-axes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--k-space-3); }
+.rail .review .rv-axis { display: grid; align-content: start; gap: var(--k-space-1); min-width: 0; }
+.rail .review .rv-axis h5 { margin: 0; color: var(--k-text-primary); font-size: var(--k-fs-xs); }
+.rail .review .rv-axis [data-severity="high"] { color: var(--k-status-error); }

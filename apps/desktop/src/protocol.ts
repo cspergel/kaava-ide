@@ -102,6 +102,8 @@ import { timelineEnvelope, type TimelineClientMsg, type TimelineKeepsMsg, type T
 import { parseUsageMsg, type UsageClientMsg, type UsageServerMsg } from './usage';
 // The Build Map (FEATURE_PLAN): plan.ts.
 import { parsePlanMsg, type PlanClientMsg, type PlanServerMsg } from './plan';
+// The Chief of Staff (FEATURE_COS): state/cos.ts.
+import { parseCosMsg, type CosClientMsg, type CosMsg } from './state/cos';
 // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
 import { parseIsolateMsg, parseRadarActionMsg, type IsolateClientMsg, type IsolateServerMsg, type RadarActionClientMsg, type RadarActionServerMsg } from './state/radarActions';
 
@@ -239,6 +241,8 @@ export type ClientMsg =
   | UsageClientMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
   | PlanClientMsg
+  // The Chief of Staff (FEATURE_COS): state/cos.ts.
+  | CosClientMsg
   // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
   | RadarActionClientMsg
   // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
@@ -291,6 +295,8 @@ export type ServerMsg =
   | UsageServerMsg
   // The Build Map (FEATURE_PLAN): plan.ts.
   | PlanServerMsg
+  // The Chief of Staff (FEATURE_COS): state/cos.ts.
+  | CosMsg
   // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
   | RadarActionServerMsg
   // The radar's Isolate (FEATURE_ISOLATE): state/radarActions.ts.
@@ -647,6 +653,9 @@ export function parseServerMsg(text: string): ServerMsg | null {
     case 'plan_task_files':
     case 'plan_survey':
       return parsePlanMsg(m);
+    // The Chief of Staff (FEATURE_COS): state/cos.ts. The envelope only: the views' chunks check the rest.
+    case 'cos':
+      return parseCosMsg(m);
     // The radar's actions (FEATURE_INTERRUPT): state/radarActions.ts.
     case 'interrupted':
     case 'interrupt_refused':

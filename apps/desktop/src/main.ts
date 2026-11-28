@@ -1999,6 +1999,7 @@ function onServer(m: ServerMsg): void {
       store.composer.connect(send, features);
       usageFeatures();
       store.plans.connect(send, features); // the Build Map (the controller plan, M1.6)
+      store.cos.connect(send, features); // the Chief of Staff's views
       connectRuns((m) => send(m as unknown as ClientMsg), features);
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
@@ -2242,6 +2243,9 @@ function onServer(m: ServerMsg): void {
     case 'plan_survey':
       store.plans.take(m);
       break;
+    case 'cos':
+      store.cos.take(m);
+      break;
     case 'flushed':
       if (flushAsked) {
         flushAsked = false;
@@ -2278,6 +2282,7 @@ async function connect(via: Via): Promise<void> {
   repoWatch.reset(false);
   store.composer.connect(null, []);
   store.plans.connect(null, []);
+  store.cos.connect(null, []);
   connectRuns(null, []);
   watching = false;
   watchingLinks = false;
@@ -2319,6 +2324,7 @@ async function connect(via: Via): Promise<void> {
     if (quitting) return closeNow(); // the supervisor has gone, as asked: no other is looked for
     store.composer.connect(null, []); // nothing can be sent until a welcome says so again
     store.plans.connect(null, []);
+    store.cos.connect(null, []);
     connectRuns(null, []);
     apply(policy.closed());
   });

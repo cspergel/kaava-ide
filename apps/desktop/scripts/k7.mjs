@@ -37,6 +37,14 @@ export const BUDGETS = {
     Studio: 12_000, // the controller plan, M2.5 ("Decided 2026-11-27": Describe, Presets, the tree)
     TeamBuilder: 10_000, // the controller plan, "Decided 2026-11-27 (the user): Team Builder and the Opus team preset"
     AgentFiles: 5_000, // Team Builder's per-agent models flow, its own chunk (the controller plan, "Decided 2026-11-28")
+    // The Chief of Staff plan, CS11 (lane CS-C): the Graph view, the Log, and the Build Map's part
+    // (leeway chip, Acknowledge and offer cards, Effect line: the plan's offers, kept out of lane
+    // CS-B's `Cos` chunk), and the views' shared model (checkCos, the words; Rolldown names it after
+    // its first module).
+    BuildMapGraph: 5_000,
+    CosLog: 3_000,
+    CosBoard: 3_000,
+    cosFill: 4_000,
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */
   chunk: 6_000,

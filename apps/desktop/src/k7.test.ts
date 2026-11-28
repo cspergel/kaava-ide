@@ -56,10 +56,26 @@ describe('K7: the built bundle', () => {
     ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
     ['src/state/playbooks.ts', "the chips' and the presets' words"],
     ['src/ui/Quit.tsx', 'Quit Kaava… and its one-time note (the Phase 1 plan, "Decided 2026-11-27")'],
+    // The Chief of Staff plan (lane CS-C, CS11): its views and their model.
+    ['src/ui/CosBoard.tsx', "the Build Map's Chief of Staff part"],
+    ['src/ui/Offers.tsx', 'the leeway chip, the Acknowledge and offer cards, the Effect line'],
+    ['src/ui/BuildMapGraph.tsx', 'the Graph view'],
+    ['src/state/frontier.ts', "the Graph view's model"],
+    ['src/ui/CosLog.tsx', 'the Log panel'],
+    ['src/state/cosView.ts', "the Chief of Staff's message checked, and its words"],
+    ['src/ui/cosFill.ts', "the Chief of Staff's composer fills"],
+    ['src/ui/ReviewAxes.tsx', "the review card's two axes"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);
     expect(Object.values(m.modules).some((mods) => mods.includes(id)), `${id} is built`).toBe(true);
+  });
+
+  it("keeps the signals, the protocol and the main module out of the Chief of Staff's chunks", () => {
+    for (const name of ['CosBoard', 'BuildMapGraph', 'CosLog', 'cosFill']) {
+      expect(m.modules[name], `${name} is built`).toBeDefined();
+      expect(m.modules[name].filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts|src\/state\/cos\.ts/.test(id)), name).toEqual([]);
+    }
   });
 
   it("keeps Tauri's window class out of the main bundle (src/appwindow.ts makes its six calls)", () => {

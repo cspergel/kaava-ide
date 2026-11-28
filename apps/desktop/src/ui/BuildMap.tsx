@@ -34,6 +34,11 @@ import { clockTime } from './names';
 import { Glyph } from './StateBadge';
 import { PlanTimeline } from './BuildMapTimeline';
 import { rectOf } from './Popover';
+import { runsLink } from '../runs';
+import type { Ui } from './CosBoard';
+
+/** The Chief of Staff's part of the board (FEATURE_COS; its chunk, ui/CosBoard.tsx), once loaded. */
+let cosBoard: typeof import('./CosBoard') | undefined;
 
 export interface Props {
   store: Store;
@@ -94,6 +99,8 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   const [dismissed, setDismissed] = useState<number | null>(null);
   // The timeline's cursor (M2.6): an event's index, or null (Live).
   const [cursor, setCursor] = useState<number | null>(null);
+  const [ui, setUi] = useState<Ui>({ graph: null, log: false });
+  const [, loaded] = useState(0);
   // The last plan checked whole: a newer message that does not check keeps it (C8's "never a
   // half-parsed board").
   const good = useRef<{ raw: unknown; plan: Plan } | null>(null);
@@ -203,12 +210,18 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
       <option value="kaava_plans">Kaava plans (docs/plans/*.md)</option>
     </select>
   );
+  // A plan with a Chief of Staff block, while the supervisor reads its folder: the Chief of Staff's part.
+  const cosOn = feats.includes('cos') && msg?.plan?.cos !== undefined;
+  useEffect(() => void (cosOn && !cosBoard && import('./CosBoard').then((m) => loaded(+!!(cosBoard = m)))), [cosOn]);
+  const K = cosOn && plan ? cosBoard : undefined;
+  const cp = { store, actions, project, folder: info?.folder ?? null, cosPlan: msg?.plan?.cos ?? {}, runs: runsLink, raw: msg?.plan ?? {}, frontier: msg?.frontier, past: !!here, ui, setUi };
   const note = history ? [history.skipped > 0 && `${history.skipped} older version${history.skipped === 1 ? '' : 's'} in git could not be read`, history.more && 'git history: the latest 50 commits'].filter(Boolean).join(' · ') : undefined;
   return (
     <Sheet {...props} label={`Build Map · ${name}`} onKey={move}>
       <header class="bm-head">
         <h2>Build Map · {name}</h2>
         {board?.chip && <span class="bm-chip">{board.chip}</span>}
+        {K && <K.CosHead {...cp} />}
         <button type="button" class="icon-btn" aria-label="Close the Build Map" onClick={() => close(props)}>
           <Icon name="x" />
         </button>
@@ -264,7 +277,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
               )}
             </div>
           )}
-          {board && (
+          {((b) => (K ? <K.CosBody {...cp} plan={plan}>{b}</K.CosBody> : b))(board && (
             <div class="bm-board" ref={grid}>
               {board.columns.map((col) => (
                 <section class="bm-col" data-when={col.when} key={col.id} aria-label={col.label}>
@@ -282,7 +295,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
                 </section>
               ))}
             </div>
-          )}
+          ))}
           {sel && <TaskDetail c={sel} {...props} files={!here && feats.includes(FEATURE_PLAN_FILES)} onClose={() => setSelected(null)} />}
           {timeline && <PlanTimeline events={events} cursor={cursor} onMove={setCursor} note={note || undefined} />}
         </>

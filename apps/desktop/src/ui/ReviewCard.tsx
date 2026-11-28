@@ -19,6 +19,8 @@ import { Chip } from './Chip';
 import { clockTime } from './names';
 import type { SlotProps } from './ReviewSlot';
 import { Glyph } from './StateBadge';
+// The Chief of Staff lead's two axes, Standards | Spec (its plan, §2.6).
+import { ReviewAxes } from './ReviewAxes';
 import css from './review.css?inline';
 // The timeline strip (the review cards plan, Task 8): its own chunk, loaded by an open card.
 import { timelineLink } from '../timeline';
@@ -209,6 +211,7 @@ export class ReviewCard extends Component<SlotProps> {
             </div>
           </>
         )}
+        <ReviewAxes store={store} facts={facts} />
         {timelineLink.on && <TimelineSlot facts={facts} />}
         <div class="rv-actions" data-sec="actions">
           <button type="button" class="btn btn-quiet" disabled={!shown || approving} title="Kaava's own mark: it commits, merges and pushes nothing" onClick={() => this.approve(shown)}>

@@ -1,0 +1,26 @@
+/* The Chief of Staff's views on the Build Map (ui/BuildMapGraph.tsx, ui/CosLog.tsx, ui/Offers.tsx;
+   each a lazy chunk, added once through adopt-css): the Graph view's five columns, the leads'
+   lines, the Log panel, the leeway chip, the Acknowledge and offer cards, the Effect line. Tokens
+   only (K11); nothing moves; no bar, no percentage. The cards reuse the board's (buildmap.css). */
+.cg { display: grid; gap: var(--k-space-3); }
+.cg select { margin-left: var(--k-space-3); }
+.cg-flags, .cg-leads, .cg-col ul, .cos-list { list-style: none; margin: 0; padding: 0; }
+.cg-flags { color: var(--k-status-attention); font-size: var(--k-fs-xs); }
+.cg-board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: var(--k-space-4); align-items: start; overflow-x: auto; }
+.cg-col { display: grid; gap: var(--k-space-2); }
+.cg-col h3 { font-size: var(--k-fs-sm); color: var(--k-text-primary); }
+.cg-col[data-col="ready"] h3 { color: var(--k-accent-strong); }
+.cg-col ul { display: grid; gap: var(--k-space-2); }
+.cg .bm-card[data-failed] { border-color: var(--k-status-error); }
+.cg-warn { color: var(--k-status-attention); }
+.cg-leads { display: grid; gap: var(--k-space-1); font-size: var(--k-fs-xs); }
+.cg-leads li, .cg-nudge, .cos-card, .cos-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2); }
+.cg-leads b { color: var(--k-text-primary); font-weight: var(--k-fw-medium); }
+.cos-chip { padding: 0 var(--k-space-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-pill); color: var(--k-text-secondary); font-size: var(--k-fs-xs); }
+.cos-foot { display: grid; gap: var(--k-space-2); }
+.cos-card { padding: var(--k-space-3) var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); background: var(--k-surface-2); }
+.cos-card[data-ack] { border-color: var(--k-status-attention); }
+.cos-card p { flex: 1 1 240px; }
+.cos-log { display: grid; gap: var(--k-space-2); padding: var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); }
+.cos-log h3 { color: var(--k-text-primary); font-size: var(--k-fs-sm); }
+.cos-list { display: grid; gap: var(--k-space-1); font-size: var(--k-fs-xs); }

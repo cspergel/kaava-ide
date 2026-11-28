@@ -27,6 +27,7 @@ import { createUsageSignals, type UsageSignals } from './usage-signals';
 import type { UsageClientMsg } from '../usage';
 // The Build Map (the controller plan, M1.6): its own block.
 import { createPlans, type Plans } from './plans';
+import { createCos, type Cos } from './cos';
 
 export type Layout = 'agents' | 'focus';
 export const LAYOUTS: readonly Layout[] = ['focus', 'agents'];
@@ -451,6 +452,8 @@ export interface Store {
   usage: UsageSignals;
   /** The Build Map and Mission Control (the controller plan, M1.6, M1.7; state/plans.ts). */
   plans: Plans;
+  /** The Chief of Staff's folder, watched while a view is open (FEATURE_COS; state/cos.ts). */
+  cos: Cos;
 }
 
 export function createStore(
@@ -498,6 +501,7 @@ export function createStore(
     composer,
     usage: createUsageSignals(signal),
     plans,
+    cos: createCos(),
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),

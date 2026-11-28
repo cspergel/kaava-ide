@@ -28,6 +28,8 @@ export interface PlanMsg {
   /** M2 (unchecked here; the Build Map's chunk reads them): `source`, `changed`. */
   source?: string;
   changed?: unknown[];
+  /** The Chief of Staff's v2 frontier (unchecked here; state/frontier.ts reads it). */
+  frontier?: unknown;
 }
 
 export interface PlanVersionMsg {
