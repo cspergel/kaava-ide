@@ -73,6 +73,10 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0014_project_models.sql"),
     // The phone's keys and paired devices (the phone companion plan, Task 6): file 0015, step 14.
     include_str!("migrations/0015_phone_devices.sql"),
+    // "Undo last change" for the approved Claude settings writes: each record keeps the file's
+    // bytes before and after, wrapped (the adapters plan, "Decided 2026-11-27 (the user): model
+    // and effort, easy to change"): file 0016, step 15.
+    include_str!("migrations/0016_setting_undo.sql"),
 ];
 
 /// The schema version this code writes.
@@ -421,9 +425,9 @@ mod tests {
         // 2: the timeline; 3: the review marks; 4: the plan versions (0005); 5: the usage counts (0006);
         // 6: the project binders (0007); 7: the launch profiles (0008); 8: the key store (0009);
         // 9: push channels (0010); 10: the Remote Control link (0011); 11: starts from the phone (0012);
-        // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015).
-        assert_eq!(LATEST, 14);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 14);
+        // 12: playbooks and their runs (0013); 13: project models and the approved settings writes (0014).; 14: the phone's keys and paired devices (0015); 15: the settings writes' undo (0016).
+        assert_eq!(LATEST, 15);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 15);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");

@@ -167,6 +167,8 @@ struct Pending {
     plan: Plan,
     project: String,
     key: ClaudeSettingKey,
+    /// The write this plan undoes (`None`: an ordinary change).
+    undo: Option<i64>,
 }
 
 /// The previews shown, by token: a write needs one, once.
@@ -227,23 +229,54 @@ pub fn preview(project: String, key: ClaudeSettingKey, value: Option<String>) ->
     {
         return refused(ProjectModelRefusal::BadValue, format!("effortLevel is one of {} in a settings file (not max)", LOCAL_EFFORTS.join(", ")));
     }
-    let plan = match local_settings::plan(Path::new(&project), key.json_key(), value.as_deref(), &homes()) {
-        Ok(p) => p,
-        Err((reason, message)) => return refused(reason, message),
+    match local_settings::plan(Path::new(&project), key.json_key(), value.as_deref(), &homes()) {
+        Ok(plan) => hold(project, key, value, plan, None),
+        Err((reason, message)) => refused(reason, message),
+    }
+}
+
+/// `claude_setting_preview` with `undo`: the exact change undoing write `id` would make
+/// (`local_settings::plan_undo`), held under a new token as any preview, so only Approve, with
+/// it, writes it. Only the last write to the project's file, whose record keeps the file's bytes.
+/// Nothing is written.
+pub fn undo_preview(store: &Arc<Store>, project: String, key: ClaudeSettingKey, value: Option<String>, id: i64) -> Result<ServerMsg> {
+    let project = project.trim().to_owned();
+    if value.is_some() {
+        return Ok(refused(ProjectModelRefusal::BadValue, "an undo sets no value of its own"));
+    }
+    let (file, rec) = match store.exec(move |db| rows::undo_of(db, id))? {
+        rows::UndoOf::Ready { project: p, file, rec } if p == project => (file, rec),
+        rows::UndoOf::NotLast => return Ok(refused(ProjectModelRefusal::Stale, "only the last change Kaava made to this file can be undone")),
+        rows::UndoOf::NotKept => return Ok(refused(ProjectModelRefusal::Stale, "that change's record doesn't keep the file as it was, so it can't be undone")),
+        _ => return Ok(refused(ProjectModelRefusal::Stale, "Kaava has no such change to this project's settings")),
     };
+    let plan = match local_settings::plan_undo(Path::new(&project), key.json_key(), &rec, &homes()) {
+        Ok(p) => p,
+        Err((reason, message)) => return Ok(refused(reason, message)),
+    };
+    if plan.file.display().to_string() != file {
+        return Ok(refused(ProjectModelRefusal::Stale, "that change was to another file"));
+    }
+    Ok(hold(project, key, None, plan, Some(id)))
+}
+
+/// Git's word on `plan`'s file (a committed one refused), then the plan held under a new token for
+/// the user's answer, and shown.
+fn hold(project: String, key: ClaudeSettingKey, value: Option<String>, plan: Plan, undo: Option<i64>) -> ServerMsg {
     let git = match git_state(Path::new(&project), &plan.file) {
         Ok(g) => g,
         Err((reason, message)) => return refused(reason, message),
     };
     let (token, expires_at) = (crate::session::new_key(), now_ms() + PREVIEW_TTL.as_millis() as u64);
-    let preview = SettingPreview { token: token.clone(), project: project.clone(), file: plan.file.display().to_string(), key, value, creates: plan.before.is_none() && !plan.unchanged(), diff: plan.diff.clone(), git, expires_at };
+    let creates = plan.before.is_none() && !plan.unchanged();
+    let preview = SettingPreview { token: token.clone(), project: project.clone(), file: plan.file.display().to_string(), key, value, creates, diff: plan.diff.clone(), undo, removes: plan.remove, git, expires_at };
     let mut pending = PENDING.lock().unwrap();
     let now = now_ms();
     pending.retain(|p| p.expires_at > now);
     while pending.len() >= MAX_PENDING {
         pending.remove(0);
     }
-    pending.push(Pending { token, expires_at, plan, project, key });
+    pending.push(Pending { token, expires_at, plan, project, key, undo });
     ServerMsg::ClaudeSettingPreview { preview }
 }
 
@@ -264,8 +297,12 @@ pub fn write(store: &Arc<Store>, token: &str) -> Result<Vec<ServerMsg>> {
         Ok(false) => Ok(vec![reply(store, Some(&p.project))?]),
         Ok(true) => {
             let (project, file, old, new) = (p.project.clone(), p.plan.file.display().to_string(), p.plan.old_value.clone(), p.plan.new_value.clone());
-            let key = p.key;
-            let write = store.exec(move |db| rows::record_write(db, &project, &file, key, old.as_deref(), new.as_deref()))?;
+            let (key, undo, plan) = (p.key, p.undo, p.plan.clone());
+            let write = store.exec(move |db| {
+                // The file around the write, kept for its undo: an undo's own record is never undone.
+                let change = rows::Change { before: plan.before.as_deref(), after: (!plan.remove).then_some(plan.after.as_slice()), created: plan.before.is_none(), undoes: undo };
+                rows::record_write(db, &project, &file, key, old.as_deref(), new.as_deref(), change)
+            })?;
             Ok(vec![ServerMsg::ClaudeSettingWritten { write }, reply(store, Some(&p.project))?])
         }
         Err((reason, message)) => Ok(vec![refused(reason, message)]),

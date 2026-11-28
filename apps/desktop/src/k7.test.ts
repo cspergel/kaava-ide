@@ -50,6 +50,7 @@ describe('K7: the built bundle', () => {
     ['src/ui/StartPresets.tsx', "Start's presets (M2.4)"],
     ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
     ['src/state/playbooks.ts', "the chips' and the presets' words"],
+    ['src/ui/Quit.tsx', 'Quit Kaava… and its one-time note (the Phase 1 plan, "Decided 2026-11-27")'],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);

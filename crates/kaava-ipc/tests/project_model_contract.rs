@@ -27,8 +27,9 @@ fn client(name: &str) -> ClientMsg {
         "project_models_for" => ClientMsg::ProjectModels { project: Some(SHOP.into()) },
         "project_model_set" => ClientMsg::ProjectModelSet { project: SHOP.into(), model: Some("opus".into()), effort: Some("high".into()) },
         "project_model_clear" => ClientMsg::ProjectModelSet { project: SHOP.into(), model: None, effort: None },
-        "claude_setting_preview" => ClientMsg::ClaudeSettingPreview { project: SHOP.into(), key: ClaudeSettingKey::EffortLevel, value: Some("high".into()) },
-        "claude_setting_remove" => ClientMsg::ClaudeSettingPreview { project: SHOP.into(), key: ClaudeSettingKey::EffortLevel, value: None },
+        "claude_setting_preview" => ClientMsg::ClaudeSettingPreview { project: SHOP.into(), key: ClaudeSettingKey::EffortLevel, value: Some("high".into()), undo: None },
+        "claude_setting_remove" => ClientMsg::ClaudeSettingPreview { project: SHOP.into(), key: ClaudeSettingKey::EffortLevel, value: None, undo: None },
+        "claude_setting_undo" => ClientMsg::ClaudeSettingPreview { project: SHOP.into(), key: ClaudeSettingKey::EffortLevel, value: None, undo: Some(1) },
         "claude_setting_write" => ClientMsg::ClaudeSettingWrite { token: TOKEN.into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
@@ -43,7 +44,7 @@ fn server(name: &str) -> ServerMsg {
             ],
             models: vec![ModelChoice { id: "opus".into(), label: "Opus: the latest Opus, for complex reasoning".into() }, ModelChoice { id: "claude-opus-5-5".into(), label: "Opus 5.5, pinned".into() }],
             efforts: ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec(),
-            writes: vec![SettingWrite { id: 1, project: SHOP.into(), file: FILE.into(), key: ClaudeSettingKey::EffortLevel, before: None, after: Some("\"high\"".into()), at: 1_795_700_000_000 }],
+            writes: vec![SettingWrite { id: 1, project: SHOP.into(), file: FILE.into(), key: ClaudeSettingKey::EffortLevel, before: None, after: Some("\"high\"".into()), at: 1_795_700_000_000, undoable: true, undoes: None }],
         },
         "project_model_refused" => ServerMsg::ProjectModelRefused { reason: ProjectModelRefusal::Malformed, message: format!("{FILE} isn't valid JSON (line 3, column 1): Kaava leaves it as it is") },
         "claude_setting_preview" => ServerMsg::ClaudeSettingPreview {
@@ -55,6 +56,8 @@ fn server(name: &str) -> ServerMsg {
                 value: Some("high".into()),
                 creates: false,
                 diff: vec![line(" ", "  \"permissions\": { \"allow\": [] },"), line("-", "  \"effortLevel\": \"low\""), line("+", "  \"effortLevel\": \"high\"")],
+                undo: None,
+                removes: false,
                 git: GitIgnore::NotIgnored,
                 expires_at: 1_795_700_300_000,
             },
@@ -68,11 +71,28 @@ fn server(name: &str) -> ServerMsg {
                 value: Some("medium".into()),
                 creates: true,
                 diff: vec![line("+", "{"), line("+", "  \"effortLevel\": \"medium\""), line("+", "}")],
+                undo: None,
+                removes: false,
                 git: GitIgnore::Ignored,
                 expires_at: 1_795_700_300_000,
             },
         },
-        "claude_setting_written" => ServerMsg::ClaudeSettingWritten { write: SettingWrite { id: 2, project: SHOP.into(), file: FILE.into(), key: ClaudeSettingKey::EffortLevel, before: Some("\"low\"".into()), after: Some("\"high\"".into()), at: 1_795_700_100_000 } },
+        "claude_setting_preview_undo" => ServerMsg::ClaudeSettingPreview {
+            preview: SettingPreview {
+                token: "5c4b3a29-1807-4f6e-9d5c-4b3a29180716".into(),
+                project: SHOP.into(),
+                file: FILE.into(),
+                key: ClaudeSettingKey::EffortLevel,
+                value: None,
+                creates: false,
+                diff: vec![line("-", "{"), line("-", "  \"effortLevel\": \"high\""), line("-", "}")],
+                undo: Some(1),
+                removes: true,
+                git: GitIgnore::Ignored,
+                expires_at: 1_795_700_300_000,
+            },
+        },
+        "claude_setting_written" => ServerMsg::ClaudeSettingWritten { write: SettingWrite { id: 2, project: SHOP.into(), file: FILE.into(), key: ClaudeSettingKey::EffortLevel, before: Some("\"low\"".into()), after: Some("\"high\"".into()), at: 1_795_700_100_000, undoable: false, undoes: None } },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -80,7 +100,7 @@ fn server(name: &str) -> ServerMsg {
 #[test]
 fn every_client_entry_parses_to_its_value_and_back() {
     let e = entries("client");
-    assert_eq!(e.len(), 7);
+    assert_eq!(e.len(), 8);
     for (name, j) in e {
         assert_eq!(serde_json::from_value::<ClientMsg>(j.clone()).unwrap(), client(&name), "{name}: parse");
         assert_eq!(serde_json::to_value(client(&name)).unwrap(), j, "{name}: serialize");
@@ -90,7 +110,7 @@ fn every_client_entry_parses_to_its_value_and_back() {
 #[test]
 fn every_server_entry_parses_to_its_value_and_back() {
     let e = entries("server");
-    assert_eq!(e.len(), 5);
+    assert_eq!(e.len(), 6);
     for (name, j) in e {
         assert_eq!(serde_json::from_value::<ServerMsg>(j.clone()).unwrap(), server(&name), "{name}: parse");
         assert_eq!(serde_json::to_value(server(&name)).unwrap(), j, "{name}: serialize");

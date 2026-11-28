@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { projectName } from './names';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Part } from '../binders/lazy';
+import { ModelChip } from './ModelChip';
 
 interface Props {
   store: Store;
@@ -49,6 +50,8 @@ export function TerminalStrip({ store, actions }: Props): JSX.Element {
         <span class="tt">{text}</span>
       </span>
       {facts && <span class="role">{programLabel(facts.program)}</span>}
+      {/* A Claude tab: its project's model and effort for new tabs (the picker says running tabs keep theirs). */}
+      {facts?.program === 'claude' && <ModelChip store={store} folder={facts.folder ?? (store.current.value !== null ? store.model.get(store.current.value)?.folder : null)} at="strip" />}
       {/* An ended agent tab: Resume by its id (any adapter that links; Codex too), its brief only where its transcript is read.
           Not linked, a Claude tab: Choose conversation… opens Kaava's own picker of its folder's conversations. */}
       {facts && capsOf(facts.program)?.link && !facts.alive && (

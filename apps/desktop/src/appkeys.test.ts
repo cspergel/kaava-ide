@@ -4,7 +4,7 @@
 // selection or not, split or not. `decideKey` with the app keys must give exactly today's decision
 // (the same call without them) for every one, except the listed keys, which give `app`.
 import { describe, expect, it } from 'vitest';
-import { appKey, stepTab, type AppAction } from './appkeys';
+import { appKey, chromeKey, stepTab, type AppAction } from './appkeys';
 import { decideKey, type KittyInput } from './keyhandler';
 import type { KeyLike } from './keys';
 
@@ -108,6 +108,34 @@ describe('the app keys, against every other key', () => {
 
   it('never take a key that is not a press or a release', () => {
     expect(appKey({ type: 'keypress', key: 'Tab', code: 'Tab', keyCode: 9, ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }, { split: false })).toBeNull();
+  });
+});
+
+describe('the chrome keys (DESIGN §9 "chrome only")', () => {
+  it('take Ctrl+Q alone, on its key-down, of every key and every modifier', () => {
+    const taken: string[] = [];
+    for (const [k, code, keyCode] of KEYS) {
+      for (const m of MODS) {
+        for (const type of ['keydown', 'keyup', 'keypress']) {
+          if (chromeKey({ type, key: k, code, keyCode, ...m })) taken.push(`${type} ${code} ${JSON.stringify(m)}`);
+        }
+      }
+    }
+    expect(taken).toEqual([`keydown KeyQ ${JSON.stringify({ ctrlKey: true, shiftKey: false, altKey: false, metaKey: false })}`]);
+  });
+
+  it('leave Ctrl+Q to the PTY in the terminal (XON), as today, split or not, kitty or not', () => {
+    const q: KeyLike = { type: 'keydown', key: 'q', code: 'KeyQ', keyCode: 0x51, ctrlKey: true, shiftKey: false, altKey: false, metaKey: false };
+    for (const split of [false, true]) {
+      for (const win32 of [false, true]) {
+        for (const kitty of KITTY) {
+          const now = decideKey(q, false, win32, kitty, { split });
+          expect(now).toEqual(decideKey(q, false, win32, kitty));
+          expect(now.do).not.toBe('app');
+        }
+      }
+    }
+    expect(decideKey(q, false, true, null, { split: false }).do, 'a win32-input-mode key record').toBe('send');
   });
 });
 

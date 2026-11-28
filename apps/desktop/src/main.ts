@@ -24,7 +24,7 @@ import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/the
 import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
-import { stepTab, type AppAction } from './appkeys';
+import { chromeKey, stepTab, type AppAction } from './appkeys';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
 import { ConnectionPolicy, type Step, type Via } from './reconnect';
@@ -243,6 +243,37 @@ const flushScreens = (): void => {
   send(msg.flush());
 };
 appWindow?.listen('kaava://flush', flushScreens).catch(warnWindow);
+
+/**
+ * Quit Kaava… (ui/Quit.tsx; the Phase 1 plan, "Decided 2026-11-27 (the user): Quit Kaava"). End all
+ * sessions and quit sends `shutdown`: the supervisor ends its own sessions (nothing else), saving
+ * their screens as at any stop, and exits; the window closes once its socket closes, or after this
+ * long whatever happens (the supervisor's stop goes on without the window).
+ */
+export const QUIT_WAIT_MS = 10_000;
+/** Quitting: a closed socket closes the window, and no supervisor is looked for or launched. */
+let quitting = false;
+let windowClosed = false;
+const closeNow = (): void => {
+  if (windowClosed) return;
+  windowClosed = true;
+  void appWindow?.close().catch(warnWindow);
+};
+/** The supervisor's `quit_note` (its state): null until the window is first closed with sessions running. */
+let quitNote: string | null = null;
+const rememberQuitNote = (v: 'due' | 'seen'): void => {
+  if (quitNote === v || quitNote === 'seen' || link !== 'open' || !features.includes(FEATURE_PERSIST)) return;
+  quitNote = v;
+  send(msg.setSetting('quit_note', v));
+};
+const liveSessions = (): number => store.sessions.peek().filter((s) => s.alive && !s.orphan).length;
+// Ctrl+Q, outside the terminal only (appkeys.ts `chromeKey`): in it, Ctrl+Q is the PTY's.
+document.addEventListener('keydown', (ev) => {
+  if (chromeKey(ev) !== 'quit' || (ev.target as Element | null)?.closest?.('.xterm')) return;
+  ev.preventDefault();
+  const at = document.querySelector('[data-opens="customize"]');
+  store.overlay.value = { kind: 'quit', anchor: at ? rectOf(at) : null };
+});
 /**
  * The Windows notification (the review cards plan, Task 9; osNotify.ts): off unless Customize turns
  * it on (`kaava.osNotify`); its chunk loads, and runs, only while on. Shown by the notification
@@ -1624,6 +1655,12 @@ function onState(m: StateMsg): void {
     },
   };
   if (firstLaunch(m)) tour.soon();
+  // Quit Kaava's note, once: the launch after the window was first closed with sessions running.
+  quitNote = m.settings.quit_note ?? null;
+  if (quitNote === 'due') {
+    store.quitNote.value = true;
+    rememberQuitNote('seen');
+  }
   const move = migrate(local, m);
   for (const [k, v] of move.settings) send(msg.setSetting(k, v));
   for (const k of move.remove) {
@@ -1931,6 +1968,8 @@ function onServer(m: ServerMsg): void {
       features = m.features ?? [];
       profilesLink.on = features.includes(FEATURE_PROFILES);
       modelLink.on = features.includes(FEATURE_PROJECT_MODEL);
+      // The chips' words (each project's model and effort): every project with a setting.
+      if (modelLink.on) send({ type: 'project_models' } as unknown as ClientMsg);
       offered.value = [];
       if (features.includes('agents')) send({ type: 'agents' });
       pushLink.on = features.includes('push');
@@ -2251,6 +2290,7 @@ async function connect(via: Via): Promise<void> {
   });
   ws.addEventListener('close', () => {
     if (socket !== ws) return; // superseded, or already acted on
+    if (quitting) return closeNow(); // the supervisor has gone, as asked: no other is looked for
     store.composer.connect(null, []); // nothing can be sent until a welcome says so again
     store.plans.connect(null, []);
     connectRuns(null, []);
@@ -2405,9 +2445,26 @@ const actions: Actions = {
   minimize: () => void appWindow?.minimize().catch(warnWindow),
   toggleMaximize: () => void appWindow?.toggleMaximize().catch(warnWindow),
   closeWindow: () => {
+    // The first close while sessions run: the note is remembered, for the next launch to show
+    // (the window is never held up for it: the setting goes with the flush, and it closes now).
+    if (quitNote === null && liveSessions() > 0) rememberQuitNote('due');
     // The window goes (the sessions run on): their screens are saved first.
     flushScreens();
     void appWindow?.close().catch(warnWindow);
+  },
+  quit: (how) => {
+    if (how === 'keep' || link !== 'open') {
+      if (how === 'keep') {
+        rememberQuitNote('seen'); // the sessions were left running knowingly: no note
+        flushScreens();
+      }
+      closeNow();
+      return;
+    }
+    quitting = true;
+    store.quitting.value = true;
+    send(msg.shutdown());
+    setTimeout(closeNow, QUIT_WAIT_MS);
   },
   setAmbient: (on) => {
     store.ambient.value = on;

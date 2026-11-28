@@ -726,13 +726,15 @@ describe('the theme and Customize (plan Task 10)', () => {
       "menuitemradio Windows Terminal's scheme false",
       'menuitemradio Focus false',
       'menuitemradio Agents true',
+      // Last, whatever the supervisor offers (the Phase 1 plan, "Decided 2026-11-27 (the user): Quit Kaava").
+      'menuitem Quit Kaava… null',
     ]);
     expect(document.activeElement, 'focus on the theme in use').toBe(item(menu, 'Dark'));
     const key = (k: string): void => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
     key('ArrowDown');
     expect(document.activeElement).toBe(item(menu, 'Light'));
     key('End');
-    expect(document.activeElement).toBe(item(menu, 'Agents'));
+    expect(document.activeElement).toBe(item(menu, 'Quit Kaava…'));
     key('ArrowDown');
     expect(document.activeElement, 'around').toBe(item(menu, 'Dark'));
     key('Escape');

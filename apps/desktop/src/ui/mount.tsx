@@ -293,6 +293,18 @@ function LazyPhone(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+type QuitChunk = typeof import('./Quit');
+let quitChunk: QuitChunk | null = null;
+/** Quit Kaava… and its one-time note, from their chunk the first time one shows (the Phase 1 plan, "Decided 2026-11-27"). */
+function LazyQuit(props: Omit<ProfilesProps, 'anchor'> & { anchor: Rect | null; note?: boolean }): JSX.Element | null {
+  const [m, setM] = useState<QuitChunk | null>(() => quitChunk);
+  useEffect(() => {
+    if (!m) void import('./Quit').then((c) => setM(() => (quitChunk = c)));
+  }, []);
+  if (!m) return null;
+  return props.note ? <m.QuitNote store={props.store} /> : <m.QuitDialog {...props} />;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -316,6 +328,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
+      {o?.kind === 'quit' && <LazyQuit store={store} actions={actions} anchor={o.anchor} onClose={close} key="quit" />}
+      {store.quitNote.value && <LazyQuit store={store} actions={actions} anchor={null} onClose={close} note key="quit-note" />}
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
       {o?.kind === 'projectModel' && <LazyProjectModel store={store} actions={actions} anchor={o.anchor} folder={o.folder} onClose={close} key={`model-${o.folder ?? ''}`} />}
       {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}

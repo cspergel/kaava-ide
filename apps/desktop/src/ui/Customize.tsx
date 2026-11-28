@@ -217,6 +217,12 @@ export function CustomizeMenu({ store, actions, anchor, onClose }: Props & { anc
           )}
         </>
       )}
+      {/* Quit Kaava… (its own chunk): keep the sessions running, or end them all and quit. */}
+      <div class="menu-sep" />
+      <button type="button" role="menuitem" class="menu-row" data-opens="quit" onClick={() => (store.overlay.value = { kind: 'quit', anchor })}>
+        <span class="lbl">Quit Kaava…</span>
+        <span class="hint">Ctrl+Q</span>
+      </button>
     </Popover>
   );
 }

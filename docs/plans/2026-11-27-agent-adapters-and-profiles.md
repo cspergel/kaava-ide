@@ -871,3 +871,72 @@ P1–P12, 4 rounds alternated; DESIGN §2 and §13 updated (other CLIs in scope 
       - the expiry's `>` as `>=`, a one-millisecond edge;
       - the self-check's guard in `plan` (`!(none && none)` as `||`), reachable only if the text edit were wrong;
       - `read_now`'s `NotFound` guard as `true`, reachable only by a metadata error other than not found, which `locate` now prevents for a `.claude` file.
+
+**Decided 2026-11-27 (the user): model and effort, easy to change.** The user's words: "it's when user approves but it should be easy to change." The approval stays exactly as it is; what changes is how near it is.
+
+- **The chip.** Each project's model and effort as a small chip, "Opus · high", "Opus 5.5 · low", "Default · max" or "Default" (`profiles.ts` `chipLabel`): on the project's sidebar row (beside its button, never inside it) and on a Claude tab's strip (not a shell's). Existing button classes (`btn btn-ghost`) and three positioning lines in `shell.css`. A click opens the picker.
+  - The effort shown is the fixed one, else the project's Claude default (`local_effort`).
+  - **The words come before the picker's chunk:** main asks for `project_models` at each welcome with the feature, and a small reader in `profiles.ts` (`takeLabels`) takes that one message for the chips only. The chunk's own reader replaces it when it loads and keeps the chips up to date.
+  - **In the main bundle:** the chip, its words and that reader, +0.45 KB gzip (183.10 to 183.55 KB of 190).
+- **The picker** (`ui/ProjectModel.tsx`, still its own chunk, 3.31 KB gzip with its `?inline` CSS) is now compact. It is the same component from the chip, the project's menu and Customize.
+  - Model and effort are applied as they are picked: there is no Save.
+  - "Applies to new tabs in this project. Running tabs keep their model and effort."
+  - Beside the effort, a three-way toggle:
+    - **Fixed:** `CLAUDE_CODE_EFFORT_LEVEL`, environment only, no file and no approval. It says "Fixed for new tabs; /effort won't override it."
+    - **Adjustable:** `effortLevel` in `.claude/settings.local.json`, through the approval. Nothing is sent until an effort is picked. Once the write is approved and done, the environment's fixed effort, which would win over it, is taken out.
+    - **Unset:** neither. The environment's effort is removed, and the file is left as it is. If the file still sets `effortLevel`, the picker says so.
+- **The approval, inside the picker.** The supervisor's exact `-`/`+` lines show right under the picker, with one **Approve** button (and Cancel). It is the existing path, unchanged: `claude_setting_preview`, then `claude_setting_write` with the single-use token, the 5-minute expiry, the byte-for-byte check and every refusal. Approve is the only thing that writes.
+- **Undo last change** (a button under the picker while the project's last change can be undone).
+  - **The wire:** `claude_setting_preview` takes an optional `undo` (a write's id). The preview says `undo` and `removes` (the file would be deleted), and a write's record says `undoable` and `undoes`. It is a new field on an existing message, not a new message: the bridge already refuses it, and the 112 variants stay as they are.
+  - **What it does** (`local_settings::plan_undo`; `write_approved` writes it as any plan):
+    - The file existed before the write: it goes back to exactly its bytes from before. This happens only if the file is still byte for byte what that write left; changed since, even by whitespace, it is refused and left as it is.
+    - The write created the file: only that key is removed, and only while it still holds the value that write gave it. If the file then holds only `{}`, it is deleted (its `.claude` folder stays). The record decides whether Kaava created it, never the file's contents: a file that held `{}` before Kaava's write gets `{}` back and is kept.
+    - It needs a preview and Approve, with its own token. Only the last write to a file can be undone, and an undo is not itself undone.
+  - **The record** (migration `0016_setting_undo.sql`, step 15): `claude_setting_writes` gains `before_wrapped`, `after_wrapped`, `created` and `undoes`. The file's bytes before and after each write are kept, because rebuilding them from the key's value isn't exact (`{ }` would come back as `{}`).
+    - The file is the user's own and its `env` block may hold a key, so each copy is wrapped by DPAPI on its own, as the key store's values are. The entropy names the row and the side (`kaava-setting-file-v1:<id>:before`). They are not under the day keys, which expire, and not through the sealer, whose redaction would change the bytes.
+    - A newer write to the same file clears the older rows' copies.
+    - A record from before step 15 keeps no copies, so it can't be undone, and the picker shows no Undo for it.
+- **Tests** (each fails without its change: the mutants below; the UI's also failed against the old picker):
+  - `local_settings.rs`:
+    - the exact bytes come back (`{ }`, a byte order mark with CRLF, a tight separator);
+    - a change since, even whitespace or a trailing newline, is refused, and so is a deletion or a change between the preview and the approval;
+    - a created file: the key alone goes, and the file is deleted only when `{}` is left. Keys added since are kept, and a changed key is refused;
+    - a file that held `{}` before is kept;
+    - a record that claims an existing file but kept no bytes is refused.
+  - `state/project_models.rs`: the copies are wrapped (a fake key in the file never appears), only the last write is undoable, a copy moved to another row does not open, an undo is not undone, a newer write clears the older copies, a pre-0016 record is not kept.
+  - `project_model_e2e.rs` (live, the real supervisor, scratch folders): only the last change can be undone; the undo's preview writes nothing; a made-up token writes nothing; the bytes come back exactly; the token is spent; a file changed since is refused and unchanged; a created file is deleted only after Approve; another project's change is refused.
+  - `ProjectModel.test.tsx` (against the old picker, 7 of its 11 tests failed):
+    - the chip on the row and a Claude tab's strip, from main's reader, but not on a shell tab;
+    - Fixed and the model are sent at once, with no file;
+    - Unset is neither;
+    - Adjustable sends the preview and nothing else until Approve, which sends its token, and then the environment's effort goes;
+    - Cancel sends nothing, and an empty diff can't be approved;
+    - Undo sends `undo` and only Approve writes;
+    - the fixture's new messages are taken, and malformed ones are refused.
+- **Mutants, by hand** (no `cargo mutants`).
+  - **Rust, 11 of 12 caught:**
+    - `write_approved` never deletes;
+    - the exact-bytes undo skips its changed-since check;
+    - every undo removes the key instead of restoring the bytes;
+    - a created file is always deleted;
+    - a created file's key goes unchecked;
+    - older rows' copies are kept;
+    - the copies are kept unwrapped;
+    - a write is listed as undoable though it isn't the file's last;
+    - `undo_of` ignores the last-change rule;
+    - every write is recorded as creating its file;
+    - an undo is recorded as an ordinary write.
+
+    The "listed undoable though not the last" mutant was missed at first: clearing the older copies hid it. It was caught once the test added a newer row that clears nothing.
+
+    The one left is equivalent: `undo_preview` without its project check. The file check after it refuses another project's change all the same.
+  - **UI, 9 of 9 caught:**
+  - Adjustable sends the environment instead of a preview;
+  - Undo sends no id;
+  - the chip prefers the file's effort to the fixed one;
+  - main's chip reader takes nothing;
+  - a chip on a shell tab;
+  - Unset sends nothing;
+  - a preview is written as it arrives;
+  - the fixed note is shown for Adjustable;
+  - the environment's fixed effort is kept after an approved Adjustable write.

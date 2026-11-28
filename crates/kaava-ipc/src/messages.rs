@@ -358,7 +358,7 @@ pub enum ClientMsg {
     SaveLayout { client: String, tabs: Vec<TabRecord>, layout: serde_json::Value },
     /// Optional ([`FEATURE_PERSIST`]): one setting, from an allow-list (`restore_mode`,
     /// `retention_days`, `theme`, `ambient`, `terminal_colours`, `recent_folders`, `tour_seen`: the
-    /// first-run tour was dismissed). No reply; an
+    /// first-run tour was dismissed; `quit_note`: `due` or `seen`, Quit Kaava's one-time note). No reply; an
     /// unknown key or a bad value is an `error`, and changes nothing.
     SetSetting { key: String, value: String },
     /// Optional ([`FEATURE_PERSIST`]): save every session's screen that changed since its last
@@ -709,11 +709,18 @@ pub enum ClientMsg {
     /// Optional: the exact change setting `key` to `value` (absent: removing it) would make to the
     /// project's `.claude/settings.local.json`. Nothing is written. Answered by
     /// [`ServerMsg::ClaudeSettingPreview`], or `project_model_refused`.
+    ///
+    /// With `undo`, the id of the last write Kaava made to that file (one its record says can be
+    /// undone), the change is that write's undoing instead, and `value` must be absent: the file's
+    /// bytes from before it, exactly; or, for a file that write created, the key removed, and the
+    /// file deleted if then it holds only `{}`. Approved and written as any other preview.
     ClaudeSettingPreview {
         project: String,
         key: crate::project_model::ClaudeSettingKey,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undo: Option<i64>,
     },
     /// Optional: the user approved the preview `token` names: written exactly as shown, if the
     /// file is still as it was read. Answered by [`ServerMsg::ClaudeSettingWritten`] then

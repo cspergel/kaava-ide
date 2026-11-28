@@ -62,6 +62,58 @@ The two research docs this plan builds on, both read in full:
 - The parity rules are unchanged: exactly `claude --resume <id>` (or `--fork-session` when the user picks Fork), never `--continue`, the same checks, and nothing starts without the click.
 - Resumed into another folder (a moved conversation), it is that folder's project's tab: the old tab leaves its pane and the new one is shown as a fresh tab is.
 
+**Decided 2026-11-27 (the user): Quit Kaava.** The user's words: "we need an easy way to exit kaava too." Closing the window still leaves the supervisor and its sessions running, on purpose. What was missing was a way to quit completely.
+
+- **Quit Kaava…** is the last row of Customize. **Ctrl+Q** opens it too, but only outside the terminal (DESIGN §9 "chrome only", as Ctrl+1…9).
+  - Plain Ctrl+letter always reaches the PTY, so Ctrl+Q is not an `appKey`. It is `appkeys.ts` `chromeKey`, and main.ts looks at it only for a key-down whose target is not in an `.xterm`.
+  - In the terminal Ctrl+Q stays the shell's (XON), as in Windows Terminal: `decideKey` gives exactly today's decision for it, split or not, kitty or not.
+- **The dialog** (`ui/Quit.tsx`, its own chunk, 1.15 KB gzip with `quit.css?inline`) names the live tabs ("Alpha: S01 · Claude") and offers three choices:
+  - **Keep sessions running:** the window closes, as its X does (screens flushed first). The supervisor and its sessions run on.
+  - **End all sessions and quit:** sends the protocol's existing `shutdown`. The supervisor does what it does at any stop: it stops accepting, waits for spawns under way, then `kill_all` ends its own sessions. Each session's exit saves its screen (`record_exit`, only if it changed). The state file is closed cleanly, the endpoint file is removed, and the process exits.
+    - The window closes when its socket closes, or after `QUIT_WAIT_MS` (10 s) whatever happens; the supervisor's stop goes on without the window.
+    - While quitting, a closed socket looks for no supervisor and launches none.
+    - The next launch offers the tabs back, ended, with their last screens and Resume, as after any stop.
+  - **Cancel** sends nothing.
+  - With no live session, only **Quit** (and Cancel): it sends `shutdown` too, so nothing of Kaava is left running.
+- **The first-close note.** It is shown **at the next launch**, not on close: in a closing window it could only be shown by holding the close up, and closing is never delayed.
+  - The first time the window is closed with the X while sessions run, `set_setting quit_note due` goes out with the flush, and the window closes in the same turn.
+  - The next launch's `state` carries `quit_note: due`. The note shows once, bottom right, never taking the keyboard: "Sessions are still running. Quit Kaava… ends them." `quit_note: seen` is written at once.
+  - **Keep sessions running** also writes `seen`, since the user has just seen the choice.
+  - `quit_note` is on the supervisor's settings allow-list (`due` or `seen`, nothing else) and comes back with the state, as `tour_seen` does. The bridge refuses `set_setting`, as before. No protocol variant was added.
+- **No tray icon** for now.
+- **Parity:**
+  - The only thing ended is the supervisor's own sessions, through the stop path it already had: no other process is looked for or ended, and nothing runs git.
+  - `state_sessions.rs` checks it live: after a client's `shutdown`, every process of the session's tree has exited, the supervisor is gone, and the next run lists the tab ended (not lost) with its last screen.
+- **Tests:**
+  - `quit.main.test.ts`, on the real main.ts (against the main.ts before it, 7 of its 9 tests failed):
+    - the row and its key;
+    - only live tabs named;
+    - `shutdown` exactly, and no close until the socket closes;
+    - no reconnect;
+    - the wait's boundary (not a millisecond early);
+    - Keep flushes and closes;
+    - Cancel sends nothing;
+    - no live session, only Quit;
+    - Ctrl+Q in and out of the terminal;
+    - the note written as `due`, with the window closed in the same turn; nothing when seen or with nothing running; shown once the next launch and `seen` written.
+  - `appkeys.test.ts`: every key and modifier, of which only Ctrl+Q's key-down is a chrome key, and the PTY keeps it.
+  - `records.rs`: `quit_note` takes `due` or `seen` and nothing else, is kept as one row, and comes back with the state.
+- **Mutants, by hand, 13 of 13 caught:**
+  - a closed socket while quitting reconnects;
+  - End sends no `shutdown`;
+  - End closes the window at once;
+  - no fallback wait;
+  - Ctrl+Q taken in the terminal;
+  - the note is written with no live session;
+  - the note is shown but `seen` is not written;
+  - Ctrl+Shift+Q is taken too;
+  - Keep ends the sessions;
+  - the X waits before closing;
+  - the dialog names ended tabs;
+  - `quit_note` takes any word;
+  - `quit_note` is not given back.
+- **In the main bundle:** the row, the key, the quit and the note's trigger: +0.48 KB gzip (183.55 to 184.03 KB of 190).
+
 **Architecture:**
 
 ```

@@ -128,6 +128,12 @@ pub struct SettingPreview {
     pub creates: bool,
     /// The change, line by line (empty: nothing would change).
     pub diff: Vec<DiffLine>,
+    /// It undoes the write with this id (from its record), instead of setting `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<i64>,
+    /// The file would be deleted: the undo of the write that created it, which leaves only `{}`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removes: bool,
     pub git: GitIgnore,
     /// When the token stops being good (Unix ms).
     pub expires_at: u64,
@@ -149,6 +155,14 @@ pub struct SettingWrite {
     pub after: Option<String>,
     /// Unix ms.
     pub at: u64,
+    /// In [`crate::ServerMsg::ProjectModels`]: the last write to its file, whose record keeps what
+    /// an undo needs (the file's bytes before and after, sealed, and whether Kaava created it):
+    /// "Undo last change" may be asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undoable: bool,
+    /// This write undid the write with this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<i64>,
 }
 
 /// Why a project's model or effort, or a settings change, was not made.
