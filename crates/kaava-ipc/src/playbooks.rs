@@ -174,6 +174,12 @@ pub struct TeamNode {
     /// That tab in a worktree of its own (`claude --worktree <name>`, the radar's Isolate path).
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree: bool,
+    /// The Chief of Staff's role (§4): which body its agent file gets. Absent: today's generic body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::cos::CosRole>,
+    /// Accepted brief tweaks (§2.7): an addendum to its role body, through the agent-files approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 /// One subagent's own model and effort (Team Builder's per-agent pickers, "Decided 2026-11-28").
@@ -205,6 +211,12 @@ pub struct TeamSpec {
     /// `CLAUDE_CODE_EFFORT_LEVEL`. Off: today's environment-only team.
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent_files: bool,
+    /// The Chief of Staff's architect (§2.3a): Opus at high or above, or Fable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architect: Option<crate::cos::ArchitectPick>,
+    /// The leeway dial (§2.10), written into the briefs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leeway: Option<crate::cos::Leeway>,
 }
 
 /// One variable a new tab's model and effort set (`value`) or take out (`value` absent: Claude

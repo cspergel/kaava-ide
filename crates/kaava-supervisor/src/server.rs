@@ -975,6 +975,8 @@ impl Conn {
             ClientMsg::AgentFiles { project } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::reply(store, &project, None)?]))?,
             ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo, effort_only)?]))?,
             ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(move |store, _| crate::agent_files::write(store, &token, &files))?,
+            // The Chief of Staff (its plan, §5): not listed in `welcome` yet (the contract first).
+            ClientMsg::CosFolder { .. } | ClientMsg::SetCosFolder { .. } | ClientMsg::WatchCos { .. } | ClientMsg::UnwatchCos { .. } | ClientMsg::QuestionsReply { .. } | ClientMsg::OfferDismiss { .. } => bail!("cos: not offered by this supervisor"),
             ClientMsg::List => {
                 let sessions = if self.state_client { manager.list_with_restored() } else { manager.list() };
                 self.backlog.send(ServerMsg::Sessions { sessions });

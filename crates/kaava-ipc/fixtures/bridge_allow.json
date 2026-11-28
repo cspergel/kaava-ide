@@ -119,6 +119,12 @@
     { "rule": "refused",  "json": {"type": "agent_files_preview", "project": "C:\\Work\\App", "undo": 4} },
     { "rule": "refused",  "json": {"type": "agent_files_write", "token": "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", "files": [{"file": "kaava-api.md", "text": "---\nname: kaava-api\n---\n"}]} },
     { "rule": "own",      "json": {"type": "phone_push", "op": "subscribe", "subscription": {"endpoint": "https://web.push.apple.com/QGx0b2tlbg", "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg"}} },
-    { "rule": "refused",  "json": {"type": "phone_push_test", "device_id": "ph-0123456789abcdef"} }
+    { "rule": "refused",  "json": {"type": "phone_push_test", "device_id": "ph-0123456789abcdef"} },
+    { "rule": "refused",  "json": {"type": "cos_folder", "project": "C:\\Work\\App"} },
+    { "rule": "refused",  "json": {"type": "set_cos_folder", "project": "C:\\Work\\App", "folder": "docs/cos", "leeway": "plan"} },
+    { "rule": "refused",  "json": {"type": "watch_cos", "project": "C:\\Work\\App"} },
+    { "rule": "refused",  "json": {"type": "unwatch_cos", "project": "C:\\Work\\App"} },
+    { "rule": "refused",  "json": {"type": "questions_reply", "session_id": 3, "after": 1795700000000} },
+    { "rule": "refused",  "json": {"type": "offer_dismiss", "project": "C:\\Work\\App", "id": "R3", "never": true} }
   ]
 }

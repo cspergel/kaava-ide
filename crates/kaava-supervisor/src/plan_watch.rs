@@ -188,6 +188,7 @@ impl Watched {
             commits: self.commits.clone(),
             source: Some(self.source),
             changed,
+            frontier: None,
         }
     }
 

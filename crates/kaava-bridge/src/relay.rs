@@ -150,6 +150,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::PlanHistory { .. }
         | M::PlanTaskFiles { .. }
         | M::PlanSurvey { .. }
+        // The Chief of Staff (its plan, §5): the PC's alone; the relay forwards none of it.
+        | M::Cos { .. }
+        | M::QuestionsReply { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -246,16 +249,18 @@ fn plan_summary(m: ServerMsg) -> ServerMsg {
     let ServerMsg::Plan { path, plan, error, seen_at, .. } = m else { return m };
     let plan = plan.map(|p| {
         let BuildPlan { title, phases, tasks, dropped, .. } = *p;
+        // By name, never `..t`: a field a newer plan adds (v2's tickets, branches, areas) stays off
+        // the phone until it is listed here.
         Box::new(BuildPlan {
             title,
-            phases: phases.into_iter().map(|ph| PlanPhase { goal: None, ..ph }).collect(),
-            tasks: tasks.into_iter().map(|t| PlanTask { does: None, fits: None, after: Vec::new(), ..t }).collect(),
-            revisions: Vec::new(),
+            phases: phases.into_iter().map(|ph| PlanPhase { id: ph.id, name: ph.name, ..PlanPhase::default() }).collect(),
+            tasks: tasks.into_iter().map(|t| PlanTask { owner: t.owner, ..PlanTask::new(t.id, t.phase, t.name, t.state) }).collect(),
             dropped,
+            ..BuildPlan::default()
         })
     });
     let error = error.map(|e| PlanError { line: e.line, message: PLAN_UNREADABLE.into() });
-    ServerMsg::Plan { path, file: None, plan, error, seen_at, versions: Vec::new(), commits: Vec::new(), source: None, changed: Vec::new() }
+    ServerMsg::Plan { path, file: None, plan, error, seen_at, versions: Vec::new(), commits: Vec::new(), source: None, changed: Vec::new(), frontier: None }
 }
 
 fn json<T: serde::Serialize>(m: &T) -> String {
@@ -652,13 +657,27 @@ mod tests {
     fn a_plan_reaches_the_phone_as_its_summary_only() {
         use kaava_ipc::plan::{BuildPlan, PlanCommit, PlanError, PlanPhase, PlanRevision, PlanTask, TaskCommits, TaskState};
         let mut r = relay();
-        let task = PlanTask { id: "1.1".into(), phase: "p1".into(), name: "The engine".into(), does: Some("SECRET-DOES".into()), fits: Some("SECRET-FITS".into()), state: TaskState::Working, owner: Some("S02".into()), after: vec!["0.9".into()] };
+        let task = PlanTask {
+            does: Some("SECRET-DOES".into()),
+            fits: Some("SECRET-FITS".into()),
+            owner: Some("S02".into()),
+            after: vec!["0.9".into()],
+            area: Some("SECRET-AREA".into()),
+            ticket: Some("SECRET-TICKET".into()),
+            branch: Some("SECRET-BRANCH".into()),
+            context: vec!["SECRET-CONTEXT".into()],
+            merged: Some("SECRET-MERGED".into()),
+            ..PlanTask::new("1.1", "p1", "The engine", TaskState::Working)
+        };
         let plan = BuildPlan {
             title: Some("Kaava".into()),
-            phases: vec![PlanPhase { id: "p1".into(), name: "Phase one".into(), goal: Some("SECRET-GOAL".into()) }],
+            phases: vec![PlanPhase { id: "p1".into(), name: "Phase one".into(), goal: Some("SECRET-GOAL".into()), spec: Some("SECRET-SPEC".into()) }],
             tasks: vec![task],
             revisions: vec![PlanRevision { at: None, by: None, summary: Some("SECRET-REV".into()), reason: None }],
             dropped: 1,
+            v2: true,
+            cos: Some(kaava_ipc::plan::PlanCos { folder: Some("SECRET-FOLDER".into()), integration: Some("SECRET-INTEGRATION".into()) }),
+            duplicates: vec!["SECRET-DUP".into()],
         };
         let full = ServerMsg::Plan {
             path: r"C:\work\App".into(),
@@ -670,6 +689,7 @@ mod tests {
             commits: vec![TaskCommits { task: "1.1".into(), commits: vec![PlanCommit { hash: "SECRET-HASH".into(), subject: "SECRET-SUBJECT".into(), at: None }], more: 0 }],
             source: None,
             changed: vec![],
+            frontier: Some(Box::new(kaava_ipc::plan::PlanFrontier { ready: vec!["SECRET-READY".into()], ..Default::default() })),
         };
         let out = r.from_supervisor(full);
         assert_eq!(out.len(), 1, "no session changed");

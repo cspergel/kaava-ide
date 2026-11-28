@@ -616,6 +616,8 @@ impl Bench {
                     | ServerMsg::AgentFiles { .. }
                     | ServerMsg::AgentFilesPreview { .. }
                     | ServerMsg::AgentFilesRefused { .. }
+                    | ServerMsg::Cos { .. }
+                    | ServerMsg::QuestionsReply { .. }
                     | ServerMsg::Agents { .. }
                     // Push channels and the trigger feed (the phone companion plan, Part 1).
                     | ServerMsg::Trigger { .. }

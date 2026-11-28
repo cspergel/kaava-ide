@@ -572,7 +572,7 @@ mod tests {
     use super::*;
 
     fn node(label: &str, subs: &[&str]) -> TeamNode {
-        TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: false, worktree: false }
+        TeamNode { label: label.into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: false, worktree: false, role: None, notes: None }
     }
 
     fn team() -> TeamSpec {
@@ -586,7 +586,7 @@ mod tests {
         backend.subagent_model = Some("sonnet".into());
         backend.subagent_effort = Some(Effort::Low);
         backend.picks = vec![SubagentPick { model: Some("haiku".into()), effort: Some(Effort::Xhigh) }];
-        TeamSpec { name: "Shop".into(), lead, teams: vec![backend], limits: TeamLimits { total: 8, parallel: 3 }, agent_files: true }
+        TeamSpec { name: "Shop".into(), lead, teams: vec![backend], limits: TeamLimits { total: 8, parallel: 3 }, agent_files: true, architect: None, leeway: None }
     }
 
     fn known_of(p: &Plan) -> HashMap<String, String> {

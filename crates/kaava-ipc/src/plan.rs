@@ -9,6 +9,12 @@
 //! (`at`, `by`, `summary`, `reason`). Unknown fields are ignored; a task's state the schema does not
 //! name is [`TaskState::Unknown`]; a JSON error keeps the last good plan ([`PlanError`]). Nothing is
 //! invented: a task with no id, phase or name is dropped and counted ([`BuildPlan::dropped`]).
+//!
+//! **Schema v2** (`"schema": "kaava.build-plan/2"`; the Chief of Staff plan, §3.1): a superset of
+//! v1, so a v1 reader shows a v2 plan as before. A task gains `area`, `size`, `ticket`, `branch`,
+//! `context`, `model`, `effort`, `tries` and `merged`; a phase `spec`; the plan `cos` (its folder
+//! and integration branch). Each is optional and absent when empty. `plan` gains `frontier`
+//! ([`PlanFrontier`]), computed by the supervisor so every client agrees.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +26,12 @@ pub const FEATURE_PLAN: &str = "plan";
 
 /// The schema line a plan file carries.
 pub const PLAN_SCHEMA: &str = "kaava.build-plan/1";
+/// The schema line of a v2 plan (the Chief of Staff plan, §3.1).
+pub const PLAN_SCHEMA_V2: &str = "kaava.build-plan/2";
+/// A v2 plan's caps (§3.1): tasks, `after` entries and `context` entries kept.
+pub const V2_TASKS_MAX: usize = 200;
+pub const V2_AFTER_MAX: usize = 16;
+pub const V2_CONTEXT_MAX: usize = 8;
 /// The most projects one connection watches at once.
 pub const MAX_WATCHED_PLANS: usize = 32;
 
@@ -40,12 +52,84 @@ pub enum TaskState {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanPhase {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// v2: the spec this phase builds (`docs/cos/<slug>/spec.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<String>,
+}
+
+/// A v2 task's size (§3.1): S is under an hour of one agent's work, M one context window, L should
+/// be split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskSize {
+    S,
+    M,
+    L,
+    /// A size the schema does not name (forward-compatible).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A v2 plan's Chief of Staff block (§3.1): the goal's folder and its integration branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanCos {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
+}
+
+/// A task that is `not_started` with an `after` not yet `done`: the tickets it waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedTask {
+    pub task: String,
+    pub waits: Vec<String>,
+}
+
+/// An `after` that names no task of the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DanglingAfter {
+    pub task: String,
+    pub after: String,
+}
+
+/// One area's width (a v2 task's `area`; absent: the tasks with none): its tasks, and the most of
+/// them on one level of the graph (the widest ready frontier it can reach).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaWidth {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    pub tasks: u32,
+    pub widest: u32,
+}
+
+/// The graph's frontier (§2.4), computed by the supervisor: **Ready** is `not_started` with every
+/// `after` `done` (never written by the lead); **Blocked** names what it waits on. A cycle is
+/// reported once (its tasks, in order) and its tasks are never Ready; a dangling `after` is named
+/// (its task is blocked on it); a repeated id is named. Nothing is invented.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanFrontier {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<BlockedTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dangling: Vec<DanglingAfter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<String>,
+    /// Per area, in the order areas first appear.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<AreaWidth>,
+    /// L-sized tasks (the shaper flags them: to be split).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub large: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +147,55 @@ pub struct PlanTask {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+    // ---- v2 (the Chief of Staff plan, §3.1): each absent when empty ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TaskSize>,
+    /// The ticket file, relative to the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// The implementer's branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The context pack sections it reads first (`interfaces#cache`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// As the lead wrote it (`medium`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u32>,
+    /// The merge commit into the integration branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
+}
+
+impl PlanTask {
+    /// A task with its id, phase, name and state, and nothing else.
+    pub fn new(id: impl Into<String>, phase: impl Into<String>, name: impl Into<String>, state: TaskState) -> Self {
+        PlanTask {
+            id: id.into(),
+            phase: phase.into(),
+            name: name.into(),
+            does: None,
+            fits: None,
+            state,
+            owner: None,
+            after: Vec::new(),
+            area: None,
+            size: None,
+            ticket: None,
+            branch: None,
+            context: Vec::new(),
+            model: None,
+            effort: None,
+            tries: None,
+            merged: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +211,7 @@ pub struct PlanRevision {
 }
 
 /// A plan, parsed and checked (see the module docs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -89,6 +222,15 @@ pub struct BuildPlan {
     /// Tasks and phases left out (no id, phase or name; a repeated id; past the caps).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dropped: u32,
+    /// v2: the plan's `schema` was [`PLAN_SCHEMA_V2`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v2: bool,
+    /// v2: the Chief of Staff's folder and integration branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cos: Option<PlanCos>,
+    /// Task ids that were repeated (the later ones were dropped and counted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

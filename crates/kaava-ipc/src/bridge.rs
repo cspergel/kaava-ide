@@ -212,7 +212,16 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // The Tailscale check (Task 7): the desktop's alone; a phone learns nothing of the PC's set-up.
         | M::PhoneServe
         // Send test to a phone (Task 10): the desktop's alone.
-        | M::PhonePushTest { .. } => Rule::Refused,
+        | M::PhonePushTest { .. }
+        // The Chief of Staff (its plan, §5): refused by default, every one. The settings, the
+        // questions reader and the dismissals are the PC's alone; the watch too until the phone has
+        // a view of it (with the folder rule `watch_plan` has, and a summary in the relay).
+        | M::CosFolder { .. }
+        | M::SetCosFolder { .. }
+        | M::WatchCos { .. }
+        | M::UnwatchCos { .. }
+        | M::QuestionsReply { .. }
+        | M::OfferDismiss { .. } => Rule::Refused,
     }
 }
 
