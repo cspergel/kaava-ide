@@ -16,6 +16,7 @@ import { savePreset } from '../state/runs';
 import { acks, cosOf, effectWords, goalOf, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
+import { agentName } from '../state/spend';
 import { cosStyles } from './cos-css';
 import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { clockTime } from './names';
@@ -51,10 +52,14 @@ export function LeewayChip(p: CosProps): JSX.Element | null {
 type Node = TeamSpec['lead'];
 const join = (a: string | undefined, b: string): string => (a ? `${a}\n${b}` : b);
 
-/** The team with `text` added to the notes of every node and subagent pick of `role` (null: none has it). */
-export function withNote(spec: TeamSpec, role: string, text: string): TeamSpec | null {
+/**
+ * The team with `text` added to the notes of every node and subagent pick of `role` (null: none has
+ * it); with `lead` (a routing ledger's offer, Part S), only that team lead's own notes.
+ */
+export function withNote(spec: TeamSpec, role: string, text: string, lead?: string): TeamSpec | null {
   let hit = false;
   const add = (n: Node): Node => {
+    if (lead) return agentName(n.label) === lead && n.role === role ? ((hit = true), { ...n, notes: join(n.notes, text) }) : n;
     const picks = n.picks?.map((p) => (p.role === role ? ((hit = true), { ...p, notes: join(p.notes, text) }) : p));
     const own = n.role === role;
     hit ||= own;
@@ -89,7 +94,8 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   const accept = (o: Offer): void => {
     if (o.kind !== 'brief_tweak') return fill(store, say.offer(o.text), lead);
     const team = teamOf(runs, folder);
-    const spec = team && o.role ? withNote(team.spec, o.role, o.text) : null;
+    // A ledger's offer (Part S) names its lead and the brief's line; a retro's text is the line.
+    const spec = team && o.role ? withNote(team.spec, o.role, o.note ?? o.text, o.lead) : null;
     if (!spec || !runs) {
       setNote(team ? `No agent of the saved team has the ${o.role ?? 'named'} role: add the note in Team Builder.` : 'No saved team for this project: shape one in Team Builder first.');
       return;
@@ -125,7 +131,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
         <div class="cos-card" data-offer={offer.id}>
           <p>
             {offer.text}
-            <span class="bm-sub">{` · ${offer.source === 'retro' ? `from a retro${offer.at ? `, ${offer.at}` : ''}` : 'from the evidence'}${offers.length > 1 ? ` · 1 of ${offers.length}` : ''}`}</span>
+            <span class="bm-sub">{` · ${offer.source === 'retro' ? `from a retro${offer.at ? `, ${offer.at}` : ''}` : offer.source === 'ledger' ? 'from the routing ledger' : 'from the evidence'}${offers.length > 1 ? ` · 1 of ${offers.length}` : ''}`}</span>
           </p>
           <button type="button" class="btn" onClick={() => accept(offer)}>
             Accept

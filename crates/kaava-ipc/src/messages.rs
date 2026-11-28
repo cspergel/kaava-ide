@@ -977,6 +977,12 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         never: bool,
     },
+    // ---- Smart mode (the Chief of Staff plan, Part S; FEATURE_SMART; cos.rs) ----
+    /// Optional ([`crate::cos::FEATURE_SMART`]): the agents session `session_id`'s lead and its
+    /// subagents started, as their transcripts say (each Agent call's asked `model` and `effort`,
+    /// its result's model and tokens), read once on this request and never watched (the Spend
+    /// view's drill-down; SM1). Answered by [`ServerMsg::SpawnFacts`]. Types nothing.
+    SpawnFacts { session_id: SessionId },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1642,5 +1648,17 @@ pub enum ServerMsg {
         column: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+    },
+    /// The reply to [`ClientMsg::SpawnFacts`] ([`crate::cos::FEATURE_SMART`]): the Agent calls
+    /// read, oldest first (at most [`crate::cos::MAX_SPAWN_FACTS`]; `more` counts the rest), and
+    /// whether a transcript was found at all.
+    SpawnFacts {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spawns: Vec<crate::cos::SpawnFact>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        found: bool,
     },
 }

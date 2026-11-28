@@ -224,7 +224,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchCos { .. }
         | M::UnwatchCos { .. }
         | M::QuestionsReply { .. }
-        | M::OfferDismiss { .. } => Rule::Refused,
+        | M::OfferDismiss { .. }
+        // Smart mode's drill-down (Part S): a read of a PC tab's transcripts, the PC's alone.
+        | M::SpawnFacts { .. } => Rule::Refused,
     }
 }
 

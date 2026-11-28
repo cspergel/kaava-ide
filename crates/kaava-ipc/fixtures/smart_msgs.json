@@ -1,0 +1,15 @@
+{
+  "client": [
+    { "name": "spawn_facts", "json": { "type": "spawn_facts", "session_id": 3 } }
+  ],
+  "server": [
+    { "name": "spawn_facts", "json": { "type": "spawn_facts", "session_id": 3, "found": true, "more": 2, "spawns": [
+      { "id": "toolu_1", "agent_type": "kaava-supervisor-impl-1", "description": "T02 cache schema", "model": "haiku", "effort": "low", "resolved": "claude-haiku-4-5", "tokens": 4200, "status": "completed", "depth": 2, "at": 1795700000000 },
+      { "id": "toolu_2", "depth": 1 }
+    ] } },
+    { "name": "spawn_facts_none", "json": { "type": "spawn_facts", "session_id": 4 } }
+  ],
+  "lead_spend": { "agents": 9, "models": [{ "model": "haiku", "n": 3 }, { "model": "sonnet", "n": 4 }, { "model": "opus", "n": 2 }], "tokens": 410000, "est": true, "passed": 7, "failed": 1, "retried": 2 },
+  "ledger_offer": { "id": "route:kaava-supervisor-lead:M:haiku:up", "kind": "brief_tweak", "source": "ledger", "trigger": "routing", "role": "team_lead", "text": "Haiku failed or was retried on 4 of 5 size M spawns of kaava-supervisor-lead. Start size M tickets on sonnet in kaava-supervisor-lead's brief?", "lead": "kaava-supervisor-lead", "note": "Start size M tickets on sonnet, not haiku (the routing ledger: haiku failed or was retried on 4 of 5)." },
+  "smart_lead": { "label": "Supervisor lead", "subagents": ["supervisor impl 1"], "role": "team_lead", "models": "smart", "budget": 600000, "allowed": ["haiku", "sonnet"] }
+}

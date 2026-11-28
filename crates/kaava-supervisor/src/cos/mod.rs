@@ -10,6 +10,7 @@
 //! `diff-tree --name-only` per pack rev (git.rs's `Ahead` and `TreeDiffNames`, read-only, S1).
 
 pub mod blocks;
+pub mod ledger;
 pub mod log;
 pub mod pack;
 pub mod questions;
@@ -94,6 +95,9 @@ pub struct Cache {
     merges: HashMap<(String, String, Option<String>), Option<u32>>,
     /// Git `rev-list` reads made (tests).
     pub ahead_reads: u64,
+    /// The routing ledger's rows since the last build's were taken (Part S, [`ledger`]): the
+    /// spawns the report files' new lines named, for the watch to record.
+    pub ledger: Vec<ledger::Row>,
 }
 
 impl Cache {
@@ -119,6 +123,8 @@ pub struct Inputs<'a> {
     pub hidden: &'a [String],
     pub effect: Vec<kaava_ipc::cos::LeewayEffect>,
     pub git: &'a dyn CosGit,
+    /// The routing ledger's offers ([`ledger::offers`], Part S), shown after Kaava's evidence.
+    pub routing: Vec<Offer>,
 }
 
 /// The `.md` (or `.jsonl`) names directly in `dir`, sorted.
@@ -332,6 +338,10 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             let tail = path.as_ref().map(|p| {
                 let t = cache.tails.entry(p.clone()).or_default();
                 t.read(p);
+                // Part S: the spawns new or changed since the last build, for the routing ledger.
+                for (key, at, s) in t.take_fresh() {
+                    cache.ledger.push(ledger::row_of(&lead, &key, at, &s, i.plan, i.now));
+                }
                 t.clone()
             });
             let tab_lead = i.leads.iter().find(|l| l.lead.eq_ignore_ascii_case(&lead));
@@ -406,7 +416,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
     // Offers: Kaava's evidence first (tries, late reports, stale sections), then the retros',
     // newest file first; the dismissed ones left out.
     let mut offers: Vec<Offer> = Vec::new();
-    let evidence = |id: String, trigger, text: String| Offer { id, at: None, kind: OfferKind::Environment, source: OfferSource::Evidence, trigger: Some(trigger), role: None, text, file: None };
+    let evidence = |id: String, trigger, text: String| Offer { id, at: None, kind: OfferKind::Environment, source: OfferSource::Evidence, trigger: Some(trigger), role: None, text, file: None, lead: None, note: None };
     if let Some(p) = i.plan {
         for t in p.tasks.iter().filter(|t| t.tries.is_some_and(|n| n >= 2)) {
             offers.push(evidence(format!("tries:{}", t.id), OfferTrigger::Tries, format!("{} needed {} tries; ask the lead for a retro?", t.id, t.tries.unwrap_or(2))));
@@ -417,6 +427,12 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
     }
     for s in state.pack.sections.iter().filter(|s| s.stale > 0) {
         offers.push(evidence(format!("stale:{}", s.name), OfferTrigger::StalePack, format!("The pack's {} section is stale ({} cited files changed); ask the lead to re-scout it?", s.name, s.stale)));
+    }
+    // The routing ledger's offers (Part S): after Kaava's evidence, before the retros'.
+    for o in &i.routing {
+        if !offers.iter().any(|x| x.id == o.id) {
+            offers.push(o.clone());
+        }
     }
     let retros = root.join("log").join("retros");
     let mut retro_names = names(&retros, ".md");

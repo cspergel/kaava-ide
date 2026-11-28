@@ -21,7 +21,7 @@
 // turning), and lateness is computed then against the event clock. A lazy chunk: types only from
 // the main bundle, its words from state/cosView.ts.
 import type { JSX } from 'preact';
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { RunsLink } from '../runs';
 import type { Plan } from '../state/buildmap';
 import { cosOf, goalOf, say } from '../state/cosView';
@@ -82,6 +82,10 @@ export function GraphView(p: GraphProps): JSX.Element {
   const caps = teamOf(p.runs, folder)?.spec.limits;
   const tasks = useMemo(() => v2Tasks(p.plan), [p.plan]);
   const fr = useMemo(() => checkFrontier(p.frontier), [p.frontier]);
+  // Smart mode's Spend view (Part S): its own chunk, once a lead reports spawns or a saved lead is Smart.
+  const [Spend, setSpend] = useState<typeof import('./CosSpend').CosSpend | null>(null);
+  const spends = !!goal?.reports.some((r) => 'spend' in r) || !!teamOf(p.runs, folder)?.spec.teams.some((n) => n.models === 'smart');
+  useEffect(() => void (spends && !Spend && import('./CosSpend').then((m) => setSpend(() => m.CosSpend))), [spends]);
   if (!tasks || !fr) return <p class="note">This plan's graph can't be read (a newer or damaged message). Nothing is shown rather than a guess.</p>;
   const g = graphView(p.plan, tasks, fr, {
     cos, ...(goal ? { goal } : {}), now, clock: clockTime, ...(caps ? { caps } : {}), ...(phase ? { phase } : {}),
@@ -175,6 +179,7 @@ export function GraphView(p: GraphProps): JSX.Element {
         {g.leads.length === 0 && cos && <li class="bm-sub">No lead report files yet in {goal ? `${lane}/${goal.slug}/reports/` : `${lane}/`}</li>}
         {g.scouts && <li class="bm-sub">{g.scouts}</li>}
       </ul>
+      {Spend && goal && <Spend store={store} runs={p.runs} folder={folder} reports={goal.reports} tabs={tabs} lead={lead} />}
       {picked && (
         <aside class="bm-detail" aria-label={`Ticket ${picked.id}`}>
           <h3>

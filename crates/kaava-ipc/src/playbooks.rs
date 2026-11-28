@@ -180,6 +180,21 @@ pub struct TeamNode {
     /// Accepted brief tweaks (§2.7): an addendum to its role body, through the agent-files approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// ([`crate::cos::FEATURE_SMART`]) A team lead's models (Part S): absent or Fixed is the
+    /// default; Smart writes the routing brief into its file, its implementers' files at
+    /// `model: inherit` with no effort, and its tier files. Only a team lead without a tab, in a
+    /// team with agent files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<crate::cos::LeadModels>,
+    /// ([`crate::cos::FEATURE_SMART`]) A Smart lead's token budget (absent: none), shown against
+    /// its spend with the 80 % and 100 % marks. Kaava never intervenes by typing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
+    /// ([`crate::cos::FEATURE_SMART`]) A Smart lead's model allowlist, in its brief only (no
+    /// settings key): aliases of [`crate::cos::SMART_MODELS`]. Empty:
+    /// [`crate::cos::SMART_DEFAULT_MODELS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 /// One subagent's own model and effort (Team Builder's per-agent pickers, "Decided 2026-11-28").

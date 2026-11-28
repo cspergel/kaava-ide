@@ -167,22 +167,34 @@ impl CosHub {
         self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-cos")))
     }
 
-    fn settings(&self, key: &str) -> (Settings, Vec<String>, Vec<kaava_ipc::cos::LeewayEffect>) {
-        let Some(s) = &self.store else { return (Settings::default(), vec![], vec![]) };
+    fn settings(&self, key: &str) -> (Settings, Vec<String>, Vec<kaava_ipc::cos::LeewayEffect>, Vec<kaava_ipc::cos::Offer>) {
+        let Some(s) = &self.store else { return (Settings::default(), vec![], vec![], vec![]) };
         let k = key.to_owned();
-        s.exec(move |db| Ok((crate::state::cos::settings(db, &k)?, crate::state::cos::hidden(db, &k)?, crate::state::cos::effect(db, &k)?))).unwrap_or_default()
+        s.exec(move |db| Ok((crate::state::cos::settings(db, &k)?, crate::state::cos::hidden(db, &k)?, crate::state::cos::effect(db, &k)?, super::ledger::offers(&super::ledger::rows(db, &k)?)))).unwrap_or_default()
     }
 
     /// Builds project `project`'s state with `cache` and the leads `leads` (and records the runs it
     /// finds that `recorded` doesn't hold), read in `root` (a lead's worktree) when there is one.
     fn build_with(&self, key: &str, project: &Path, root: Option<&Path>, leads: &[CosLeadTab], cache: &mut Cache, recorded: &mut Vec<String>) -> CosState {
-        let (settings, hidden, effect) = self.settings(key);
+        let (settings, hidden, effect, routing) = self.settings(key);
         let at = root.unwrap_or(project);
         let plan = plan_of(at);
         let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
         let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
-        let inputs = Inputs { project: at, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref() };
+        let inputs = Inputs { project: at, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref(), routing };
         let (mut state, runs) = super::build(&inputs, cache);
+        // Part S: the spawns the new report lines named, into the routing ledger (one row each).
+        let rows = std::mem::take(&mut cache.ledger);
+        if !rows.is_empty()
+            && let Some(s) = &self.store
+        {
+            let k = key.to_owned();
+            s.submit(move |db| {
+                if let Err(e) = super::ledger::record(db, &k, &rows) {
+                    eprintln!("the routing ledger was not written: {e:#}");
+                }
+            });
+        }
         // The project's own message, saying where it was read.
         state.project = project.to_string_lossy().into_owned();
         state.root = root.map(|r| r.to_string_lossy().into_owned());

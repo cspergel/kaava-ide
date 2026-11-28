@@ -43,7 +43,7 @@ fn line(at: Option<u64>, kind: ReportKind, outcome: &str) -> ReportLine {
 }
 
 fn lead(name: &str, state: ReportState) -> LeadReport {
-    LeadReport { lead: name.into(), file: None, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0 }
+    LeadReport { lead: name.into(), file: None, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0, spend: None }
 }
 
 fn ticket(file: &str, id: Option<&str>) -> CosTicket {
@@ -121,7 +121,7 @@ fn full() -> CosState {
             ],
         },
         offers: vec![
-            Offer { id: "tries:T04".into(), at: None, kind: OfferKind::Environment, source: OfferSource::Evidence, trigger: Some(OfferTrigger::Tries), role: None, text: "T04 needed 3 tries; ask the lead for a retro?".into(), file: None },
+            Offer { id: "tries:T04".into(), at: None, kind: OfferKind::Environment, source: OfferSource::Evidence, trigger: Some(OfferTrigger::Tries), role: None, text: "T04 needed 3 tries; ask the lead for a retro?".into(), file: None, lead: None, note: None },
             Offer {
                 id: "R3".into(),
                 at: Some("2026-11-28".into()),
@@ -131,6 +131,8 @@ fn full() -> CosState {
                 role: Some("implementer".into()),
                 text: "implementers: run the crate's tests, not the workspace's".into(),
                 file: Some("docs/cos/log/retros/2026-11-28-tests.md".into()),
+                lead: None,
+                note: None,
             },
         ],
         merges: vec![merge("T01", "worktree-agent-a1", Some(0)), merge("T02", "worktree-agent-a2", Some(2)), merge("T03", "worktree-agent-a3", None)],
@@ -285,7 +287,7 @@ fn a_v1_client_is_unchanged_by_the_cos_fields() {
     assert_eq!(serde_json::to_value(PlanTask::new("1.1", "1", "Schema", TaskState::Done)).unwrap(), json!({"id": "1.1", "phase": "1", "name": "Schema", "state": "done"}));
     assert_eq!(serde_json::to_value(BuildPlan::default()).unwrap(), json!({"phases": [], "tasks": []}));
     assert_eq!(serde_json::to_value(PlanPhase { id: "1".into(), name: "P".into(), ..PlanPhase::default() }).unwrap(), json!({"id": "1", "name": "P"}));
-    let node = TeamNode { label: "Lead".into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: true, worktree: false, role: None, notes: None };
+    let node = TeamNode { label: "Lead".into(), model: None, effort: None, subagent_model: None, subagent_effort: None, subagents: vec![], picks: vec![], tab: true, worktree: false, role: None, notes: None, models: None, budget: None, allowed: vec![] };
     let team = TeamSpec { name: "T".into(), lead: node, teams: vec![], limits: TeamLimits { total: 4, parallel: 2 }, agent_files: false, architect: None, leeway: None, cos: None };
     assert_eq!(serde_json::to_value(&team).unwrap(), json!({"name": "T", "lead": {"label": "Lead", "subagents": [], "tab": true}, "teams": [], "limits": {"total": 4, "parallel": 2}}));
 
@@ -376,8 +378,8 @@ fn the_role_bodies_fixture_holds_its_shape() {
         sections.push((head.trim(), body.trim().to_owned()));
     }
     let keys: Vec<&str> = sections.iter().map(|(k, _)| *k).collect();
-    assert_eq!(keys, ["architect", "scout", "team_lead", "implementer", "merger", "reviewer_standards", "reviewer_spec", "leeway: ask", "leeway: plan", "leeway: goal"]);
-    let known = ["{goal}", "{root}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
+    assert_eq!(keys, ["architect", "scout", "team_lead", "implementer", "merger", "reviewer_standards", "reviewer_spec", "leeway: ask", "leeway: plan", "leeway: goal", "models: fixed", "models: smart"]);
+    let known = ["{goal}", "{root}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}", "{allowed}", "{tiers}"];
     for (k, body) in &sections {
         assert!(body.chars().count() <= 2000, "{k}: {} characters", body.chars().count());
         let mut rest = body.as_str();
@@ -397,6 +399,17 @@ fn the_role_bodies_fixture_holds_its_shape() {
     }
     assert!(body("implementer").contains("own worktree") && body("implementer").contains("{integration}"));
     assert!(body("merger").contains("Never touch main, never push"));
+    // Part S (§S.1, §S.2): Fixed starts agents by name with no model or effort; Smart is the routing
+    // brief: cheap first, the allowlist, one tier up only on a model failure, at most twice, and each
+    // spawn's model, effort, outcome and tokens reported. No settings key, no environment variable.
+    assert!(body("models: fixed").contains("no model or effort of your own"));
+    let smart = body("models: smart");
+    for want in ["{allowed}", "{tiers}", "Cheap first", "one tier up only if", "at most twice", "\"spawned\"", "haiku, low", "sonnet, medium", "opus, medium to high"] {
+        assert!(smart.contains(want), "models: smart lacks {want}");
+    }
+    for never in ["CLAUDE_CODE_EFFORT_LEVEL", "availableModels", "deniedModels"] {
+        assert!(!smart.contains(never), "models: smart names {never}");
+    }
     for (k, level) in [("leeway: ask", Leeway::Ask), ("leeway: plan", Leeway::Plan), ("leeway: goal", Leeway::Goal)] {
         let b = body(k);
         let waits = b.split("For a").nth(1).unwrap().split("write the report line").next().unwrap().to_owned();

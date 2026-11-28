@@ -24,3 +24,5 @@
 .cos-log { display: grid; gap: var(--k-space-2); padding: var(--k-space-4); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); }
 .cos-log h3 { color: var(--k-text-primary); font-size: var(--k-fs-sm); }
 .cos-list { display: grid; gap: var(--k-space-1); font-size: var(--k-fs-xs); }
+.cos-chip[data-mark=warn] { color: var(--k-status-attention); border-color: var(--k-status-attention); }
+.cos-chip[data-mark=over] { color: var(--k-status-error); border-color: var(--k-status-error); }

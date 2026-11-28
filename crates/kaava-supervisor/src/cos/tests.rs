@@ -92,7 +92,7 @@ const NOW: u64 = 1_795_874_400_000 + 3_600_000; // 2026-11-28T15:00Z-ish: well p
 fn build_at(dir: &Path, settings: &Settings, leads: &[CosLeadTab], tab: &dyn Fn(SessionId) -> Option<TabState>, hidden: &[String], cache: &mut Cache, g: &FakeGit) -> (CosState, Vec<Run>) {
     let plan_bytes = std::fs::read(dir.join("docs").join("BUILD-PLAN.md")).unwrap();
     let plan = crate::build_plan::parse_file(&plan_bytes, true).unwrap();
-    let i = Inputs { project: dir, settings, plan: Some(&plan), leads, tab, now: NOW, hidden, effect: vec![], git: g };
+    let i = Inputs { project: dir, settings, plan: Some(&plan), leads, tab, now: NOW, hidden, effect: vec![], git: g, routing: vec![] };
     build(&i, cache)
 }
 
@@ -163,7 +163,7 @@ fn a_final_line_is_one_run() {
 fn no_folder_is_nothing_and_a_bad_folder_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let g = git();
-    let i = Inputs { project: d.path(), settings: &Settings::default(), plan: None, leads: &[], tab: &|_| None, now: NOW, hidden: &[], effect: vec![], git: &g };
+    let i = Inputs { project: d.path(), settings: &Settings::default(), plan: None, leads: &[], tab: &|_| None, now: NOW, hidden: &[], effect: vec![], git: &g, routing: vec![] };
     let (s, _) = build(&i, &mut Cache::default());
     assert!(!s.found && s.goals.is_empty());
     for bad in ["", "../x", "C:\\x", "/abs", "docs/../x", "-x", "a b"] {
@@ -194,6 +194,61 @@ fn damaged_files_never_panic_or_invent() {
         assert_eq!(tickets, ["T01", "T02", "T99"]);
         assert!(s.goals[0].reports[0].recent.len() <= 3);
     }
+}
+
+/// Part S (§S.4, §S.5, SM1, SM5): a Smart lead's report lines feed the routing ledger (each spawn
+/// once, with its ticket's size from the plan) and the lead's spend; the ledger's offers show
+/// after Kaava's evidence and hide when dismissed; and the build's reads do not grow with the
+/// spawns: 4 or 40 subagents, it reads only the report file's bytes and writes nothing.
+#[test]
+fn a_smart_leads_spawns_feed_the_ledger_and_cost_only_their_report_bytes() {
+    let g = git();
+    let sizes: Vec<(u32, u64, u64)> = [4u32, 40].into_iter().map(|n| {
+        let d = project();
+        let file = d.path().join("docs\\cos\\offline-reading\\reports\\kaava-desktop-lead.jsonl");
+        let mut text = String::new();
+        for k in 0..n {
+            text.push_str(&format!("{{\"v\":1,\"at\":\"2026-11-28T14:00:00Z\",\"kind\":\"done\",\"ticket\":\"T02\",\"running\":0,\"spawned\":[{{\"role\":\"implementer\",\"ticket\":\"T02\",\"model\":\"haiku\",\"effort\":\"low\",\"tries\":{},\"outcome\":\"fail\",\"tokens\":1000}}]}}\n", k + 1));
+        }
+        std::fs::write(&file, &text).unwrap();
+        let before = tree_hash(d.path());
+        let mut cache = Cache::default();
+        let (s, _) = build_at(d.path(), &Settings::default(), &[], &|_| None, &[], &mut cache, &g);
+        let lead = s.goals[0].reports.iter().find(|r| r.lead == "kaava-desktop-lead").unwrap();
+        assert_eq!(lead.spend.as_ref().unwrap().agents, n, "each try is its own spawn");
+        let mine: Vec<&ledger::Row> = cache.ledger.iter().filter(|r| r.lead == "kaava-desktop-lead").collect();
+        assert_eq!(mine.len(), n as usize, "one row per spawn");
+        assert!(mine.iter().all(|r| r.model == "haiku" && r.outcome == "fail"));
+        assert_eq!(tree_hash(d.path()), before, "SM5: the ledger changes no file");
+        // Read again: only what was appended since (nothing), no new row.
+        cache.ledger.clear();
+        let reads = cache.report_bytes();
+        build_at(d.path(), &Settings::default(), &[], &|_| None, &[], &mut cache, &g);
+        assert!(cache.ledger.is_empty());
+        (n, reads, cache.report_bytes() - reads)
+    }).collect();
+    let supervisor_file = project().path().join("docs\\cos\\offline-reading\\reports\\kaava-supervisor-lead.jsonl").metadata().unwrap().len();
+    for (n, first, again) in &sizes {
+        let line = 260u64;
+        assert!(*first <= supervisor_file + u64::from(*n) * line, "{n} spawns: the first build read {first} bytes, the report files only");
+        assert_eq!(*again, 0, "{n} spawns: a build with nothing appended reads nothing");
+    }
+
+    // The ledger's offers: shown after the evidence, before the retros; a dismissal hides one.
+    let d = project();
+    let plan_bytes = std::fs::read(d.path().join("docs").join("BUILD-PLAN.md")).unwrap();
+    let plan = crate::build_plan::parse_file(&plan_bytes, true).unwrap();
+    let rows: Vec<ledger::Row> = (0..5).map(|k| ledger::Row { lead: "kaava-desktop-lead".into(), spawn: format!("s{k}"), at: 1, role: "implementer".into(), area: None, size: Some("M".into()), model: "haiku".into(), effort: Some("low".into()), outcome: "fail".into(), tries: 1, tokens: None }).collect();
+    let routing = ledger::offers(&rows);
+    let build_with = |hidden: &[String]| {
+        let i = Inputs { project: d.path(), settings: &Settings::default(), plan: Some(&plan), leads: &[], tab: &|_| None, now: NOW, hidden, effect: vec![], git: &g, routing: routing.clone() };
+        build(&i, &mut Cache::default()).0.offers
+    };
+    let offers = build_with(&[]);
+    let ids: Vec<&str> = offers.iter().map(|o| o.id.as_str()).collect();
+    let at = ids.iter().position(|i| *i == "route:kaava-desktop-lead:M:haiku:up").expect("the ledger's offer");
+    assert!(at > ids.iter().position(|i| i.starts_with("tries:")).unwrap() && at < ids.iter().position(|i| *i == "R3").unwrap(), "{ids:?}");
+    assert!(!build_with(&["route:kaava-desktop-lead:M:haiku:up".into()]).iter().any(|o| o.source == kaava_ipc::cos::OfferSource::Ledger));
 }
 
 /// A folder's files and their bytes, hashed (CS2's tree hash).

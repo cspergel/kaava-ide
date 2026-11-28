@@ -153,6 +153,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // The Chief of Staff (its plan, §5): the PC's alone; the relay forwards none of it.
         | M::Cos { .. }
         | M::QuestionsReply { .. }
+        // Smart mode's drill-down (Part S): the PC's alone.
+        | M::SpawnFacts { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }

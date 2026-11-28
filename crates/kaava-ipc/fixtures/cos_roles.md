@@ -7,7 +7,8 @@ own words are never written into a file Kaava writes, CS12; the lead briefs the 
 `{root}` (the Chief of Staff folder, the goal folder's parent), `{folder}` (the goal's folder),
 `{integration}`,
 `{name}`, `{area}`, `{total}`, `{parallel}`, `{n}` (the heartbeat's minutes), `{fixed}` (the review's
-fixed point), `{leeway}` (one of the three `leeway:` sections below). Each body is at most 2 000
+fixed point), `{leeway}` (one of the three `leeway:` sections below); and in the `models:` sections
+(Part S, a team lead's only), `{allowed}` (its allowlist) and `{tiers}` (its tier agents). Each body is at most 2 000
 characters once filled. Kaava never sends any of it: the files are read by Claude Code, and the
 lead's prompts fill the composer for the user to send.
 
@@ -94,3 +95,18 @@ Leeway is Plan, then go: you may re-split a ticket, add follow-up tickets inside
 ## leeway: goal
 
 Leeway is Goal-level: you may write and revise the spec and tickets and reshape the team's slots within the caps. For a budget change, or anything beyond the goal or the guardrails (outside), write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>" or "no <id>: …".
+
+## models: fixed
+
+Models are Fixed: start each agent by name, with no model or effort of your own. Its file sets both.
+
+## models: smart
+
+Models are Smart: choose each agent's model and effort per task, for the fewest tokens at the accuracy the task needs. Use only these models: {allowed}.
+- Look-ups, inventories, reading, summarising: haiku, low.
+- A well-specified ticket whose tests pin it (one module, a small blast radius): sonnet, medium.
+- An ambiguous ticket, a cross-module change, concurrency, persistence, security, a public interface, or a failing test you don't understand: opus, medium to high.
+- Cross-cutting design, or the contracts others depend on: the architect (the user's pick), through the lead; not you.
+Raise a tier for more ambiguity, risk or blast radius; lower one when tests fully pin the behaviour. Cheap first: when an agent fails, first run the cheapest check that says why (the ticket's tests, a build). Retry one tier up only if that check shows the model, not the brief, was the problem, and retry at most twice. Fix a bad brief instead of escalating.
+To set a model and an effort, start the tier agent for them by name: {tiers}. Its file sets both; the Agent tool's own effort may not be applied. Your implementers above take the Agent tool's model.
+Report each spawn's model, effort, outcome (pass, fail or retried), tries and tokens (from the Agent tool's result, else null) in your report line's "spawned".

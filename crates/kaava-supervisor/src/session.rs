@@ -3303,6 +3303,24 @@ impl SessionManager {
         Ok(crate::playbooks::describe::newest_block_of(&w, conv.as_deref().unwrap_or_default(), after, fence))
     }
 
+    /// [`kaava_ipc::ClientMsg::SpawnFacts`] (Smart mode's drill-down, the Chief of Staff plan,
+    /// Part S): the Agent calls of session `id`'s transcript and its subagents' (a team lead's own),
+    /// read once now and never watched. Found as `block_reply` finds the transcript.
+    pub fn spawn_facts(&self, id: SessionId) -> kaava_ipc::ServerMsg {
+        let _low = BelowNormal::enter();
+        let none = kaava_ipc::ServerMsg::SpawnFacts { session_id: id, spawns: vec![], more: 0, found: false };
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let Some(program) = self.sessions.lock().unwrap().get(&id).map(|s| s.info.program) else { return none };
+        if program != Program::Claude {
+            return none;
+        }
+        let agent = crate::agents::for_program(program);
+        let found = conv.as_deref().zip(agent.and_then(|a| a.home(None).map(|h| (a, h)))).and_then(|(c, (a, dir))| a.transcript(&dir, c, link_cwd.as_deref().or(start.as_deref())));
+        let Some(path) = found else { return none };
+        let r = crate::agents::claude::spawns::read(&path);
+        kaava_ipc::ServerMsg::SpawnFacts { session_id: id, spawns: r.spawns, more: r.more, found: true }
+    }
+
     pub fn brief(&self, id: SessionId) -> Result<kaava_ipc::Brief> {
         use crate::agents::{claude::brief, transcript};
         static ONE: Mutex<()> = Mutex::new(());

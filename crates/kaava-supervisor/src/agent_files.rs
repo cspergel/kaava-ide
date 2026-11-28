@@ -395,7 +395,7 @@ mod tests {
     use crate::project_model::TEST_TURN as HELD;
 
     fn team() -> TeamSpec {
-        let n = |label: &str, subs: &[&str]| TeamNode { label: label.into(), model: Some("opus".into()), effort: Some(Effort::High), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Medium), subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: true, worktree: false, role: None, notes: None };
+        let n = |label: &str, subs: &[&str]| TeamNode { label: label.into(), model: Some("opus".into()), effort: Some(Effort::High), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Medium), subagents: subs.iter().map(|s| (*s).to_owned()).collect(), picks: Vec::new(), tab: true, worktree: false, role: None, notes: None, models: None, budget: None, allowed: vec![] };
         let mut backend = n("Backend lead", &["API"]);
         backend.tab = false;
         backend.picks = vec![SubagentPick { model: Some("sonnet".into()), effort: Some(Effort::Low), ..Default::default() }];

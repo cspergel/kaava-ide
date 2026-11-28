@@ -15,6 +15,8 @@ import type { ProjectKey } from './state/projects';
 export const FEATURE_PLAYBOOKS = 'playbooks';
 /** In `welcome.features`: a team's subagent files, written only as the user approved them (crates/kaava-ipc/src/agent_files.rs). */
 export const FEATURE_AGENT_FILES = 'agent_files';
+/** Smart mode (the Chief of Staff plan, Part S): Smart team leads, `spend`, the ledger's offers, `spawn_facts`. */
+export const FEATURE_SMART = 'smart';
 
 export type StepMode = 'ask' | 'plan' | 'delegate' | 'review';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'unknown';
@@ -83,6 +85,10 @@ export interface TeamNode {
   /** A team lead node's Chief of Staff role (`team_lead`). */
   role?: CosRole;
   notes?: string;
+  /** Smart mode (Part S): Fixed (absent) or Smart; a token budget; the model allowlist (in the brief only). */
+  models?: 'fixed' | 'smart';
+  budget?: number;
+  allowed?: string[];
 }
 
 export interface TeamSpec {
@@ -275,6 +281,9 @@ export const runsLink = {
   /** The Chief of Staff sheet, open for a project, or not; and its questions panel's last read. */
   cos: signal<CosOpen | null>(null),
   questions: signal<QuestionsReply | null>(null),
+  /** The supervisor lists FEATURE_SMART; and its last `spawn_facts` (the Spend view checks it). */
+  smartOn: signal(false),
+  spawns: signal<Record<string, unknown> | null>(null),
   send: null as ((m: RunMsg) => void) | null,
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: null as ((raw: string) => boolean) | null,
@@ -290,8 +299,9 @@ export function connectRuns(send: ((m: RunMsg) => void) | null, features: readon
   const l = runsLink;
   l.send = on ? send : null;
   l.runs.value = new Map();
-  l.reply.value = l.files.value = l.questions.value = null;
+  l.reply.value = l.files.value = l.questions.value = l.spawns.value = null;
   l.filesOn.value = on && features.includes(FEATURE_AGENT_FILES);
+  l.smartOn.value = on && features.includes(FEATURE_SMART);
   l.on.value = on;
   if (!on) l.studio.value = l.team.value = l.cos.value = null;
   const g = ++gen;

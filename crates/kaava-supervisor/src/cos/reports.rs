@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use kaava_ipc::cos::{LeadReport, Leeway, MAX_OUTCOME_CHARS, MAX_RECENT_REPORTS, ReportKind, ReportLine, ReportState, Spawned, Spend};
+use kaava_ipc::cos::{LeadReport, LeadSpend, Leeway, MAX_OUTCOME_CHARS, MAX_RECENT_REPORTS, MAX_SPEND_MODELS, ModelCount, ReportKind, ReportLine, ReportState, Spawned, Spend, model_alias};
 use serde_json::Value;
 
 /// A file this large, read for the first time, is read from its last [`TAIL_BYTES`] only.
@@ -24,6 +24,10 @@ pub const LINE_MAX: usize = 64 << 10;
 /// The most `decisions` and `spawned` entries kept from one line.
 pub const DECISIONS_MAX: usize = 8;
 pub const SPAWNED_MAX: usize = 16;
+/// The most distinct spawns one file's tail keeps (Part S's spend; the oldest go first).
+pub const SPAWNS_KEPT: usize = 1024;
+/// The most spawn changes kept for the routing ledger between two builds.
+pub const FRESH_MAX: usize = 256;
 
 /// One report file, as read so far.
 #[derive(Debug, Default, Clone)]
@@ -52,6 +56,11 @@ pub struct Tail {
     pub bytes_read: u64,
     /// The final line's time, once read.
     pub final_at: Option<u64>,
+    /// Each distinct spawn (Part S, [`spawn_key`]): its newest entry, oldest spawn first.
+    pub spawns: Vec<(String, Spawned)>,
+    /// Spawns new or changed since the last [`Tail::take_fresh`], with their line's time: the
+    /// routing ledger's feed (in memory; at most [`FRESH_MAX`]).
+    fresh: Vec<(String, Option<u64>, Spawned)>,
 }
 
 impl Tail {
@@ -143,17 +152,72 @@ impl Tail {
             self.spend_tokens = Some(t);
             self.spend_est = s.est;
         }
-        for s in &line.spawned {
-            match s.tokens {
-                Some(t) => self.spawned_tokens = self.spawned_tokens.saturating_add(t),
-                None => self.spawned_unknown = true,
-            }
+        for (n, s) in line.spawned.iter().enumerate() {
+            self.spawn(spawn_key(s, line.at, n), line.at, s);
         }
         self.last_kind = Some(line.kind);
         self.recent.push_back(line);
         while self.recent.len() > MAX_RECENT_REPORTS {
             self.recent.pop_front();
         }
+    }
+
+    /// Keeps spawn `s` under `key`: a new one, or its newer entry (an outcome come in); the token
+    /// sum follows the newest entries.
+    fn spawn(&mut self, key: String, at: Option<u64>, s: &Spawned) {
+        match self.spawns.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, old)) if old == s => return,
+            Some((_, old)) => *old = s.clone(),
+            None => {
+                if self.spawns.len() >= SPAWNS_KEPT {
+                    self.spawns.remove(0);
+                }
+                self.spawns.push((key.clone(), s.clone()));
+            }
+        }
+        if self.fresh.len() < FRESH_MAX {
+            self.fresh.push((key, at, s.clone()));
+        }
+        self.spawned_tokens = self.spawns.iter().filter_map(|(_, s)| s.tokens).fold(0u64, u64::saturating_add);
+        self.spawned_unknown = self.spawns.iter().any(|(_, s)| s.tokens.is_none());
+    }
+
+    /// The spawns new or changed since the last call (the routing ledger's feed).
+    pub fn take_fresh(&mut self) -> Vec<(String, Option<u64>, Spawned)> {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// The lead's spawns over its file (§S.4): none when it reported none.
+    pub fn spend(&self) -> Option<LeadSpend> {
+        if self.spawns.is_empty() {
+            return None;
+        }
+        let mut models: Vec<ModelCount> = Vec::new();
+        let mut sp = LeadSpend { agents: self.spawns.len() as u32, ..LeadSpend::default() };
+        for (_, s) in &self.spawns {
+            let m = match s.model.as_deref() {
+                Some(m) => model_alias(m).unwrap_or("other"),
+                None => "unknown",
+            };
+            if let Some(c) = models.iter_mut().find(|c| c.model == m) {
+                c.n += 1;
+            } else if models.len() < MAX_SPEND_MODELS {
+                models.push(ModelCount { model: m.to_owned(), n: 1 });
+            }
+            let tag = outcome_tag(s.outcome.as_deref());
+            match tag {
+                "pass" => sp.passed += 1,
+                "fail" => sp.failed += 1,
+                _ => {}
+            }
+            if tag == "retried" || s.tries.is_some_and(|t| t >= 2) {
+                sp.retried += 1;
+            }
+        }
+        models.sort_by_key(|c| kaava_ipc::cos::SMART_MODELS.iter().position(|a| *a == c.model).unwrap_or(usize::MAX));
+        sp.models = models;
+        (sp.tokens, sp.est) = self.tokens();
+        Some(sp)
     }
 
     /// Whether work runs, as the lead's newest line says: a `running` above 0, and no `final` since.
@@ -216,6 +280,30 @@ pub fn parse_line(raw: &[u8]) -> Option<ReportLine> {
     })
 }
 
+/// A spawn's identity: its ticket, role, model, effort and try, so a lead that names the same
+/// spawn in its `started` and its `done` line counts it once. One with no ticket is its line's own
+/// (its time and place in the line): two scouts on one model stay two.
+pub fn spawn_key(s: &Spawned, at: Option<u64>, n: usize) -> String {
+    let f = |v: &Option<String>| v.as_deref().unwrap_or("").to_ascii_lowercase();
+    let model = s.model.as_deref().map(|m| model_alias(m).map_or_else(|| m.to_ascii_lowercase(), str::to_owned)).unwrap_or_default();
+    let who = match &s.ticket {
+        Some(t) => t.to_ascii_lowercase(),
+        None => format!("@{}#{n}", at.unwrap_or(0)),
+    };
+    format!("{who}|{}|{model}|{}|{}", f(&s.role), f(&s.effort), s.tries.unwrap_or(1))
+}
+
+/// An outcome as one of the ledger's tags: `pass`, `fail`, `retried`, or `other` (none, or a word
+/// this build doesn't know).
+pub fn outcome_tag(o: Option<&str>) -> &'static str {
+    match o.map(|o| o.trim().to_ascii_lowercase()).as_deref() {
+        Some("pass" | "passed" | "ok" | "done" | "success") => "pass",
+        Some("fail" | "failed" | "error") => "fail",
+        Some("retried" | "retry") => "retried",
+        _ => "other",
+    }
+}
+
 /// A kind word; any other is [`ReportKind::Other`].
 pub fn kind_of(s: &str) -> ReportKind {
     serde_json::from_value(Value::String(s.trim().to_owned())).unwrap_or(ReportKind::Other)
@@ -272,7 +360,7 @@ pub fn state_of(tail: Option<&Tail>, f: Facts) -> ReportState {
 /// The wire's report: the newest lines, each marked when its kind waits at `leeway` and it didn't.
 pub fn report(lead: &str, file: Option<String>, tail: Option<&Tail>, state: ReportState, leeway: Leeway) -> LeadReport {
     let Some(t) = tail else {
-        return LeadReport { lead: lead.to_owned(), file, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0 };
+        return LeadReport { lead: lead.to_owned(), file, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0, spend: None };
     };
     let recent = t
         .recent
@@ -283,7 +371,7 @@ pub fn report(lead: &str, file: Option<String>, tail: Option<&Tail>, state: Repo
             l
         })
         .collect();
-    LeadReport { lead: lead.to_owned(), file, last_at: t.last_at, state, running: t.running, out: t.out, final_seen: t.final_seen, recent, bad_lines: t.bad_lines }
+    LeadReport { lead: lead.to_owned(), file, last_at: t.last_at, state, running: t.running, out: t.out, final_seen: t.final_seen, recent, bad_lines: t.bad_lines, spend: t.spend() }
 }
 
 #[cfg(test)]
@@ -416,5 +504,38 @@ mod tests {
         assert_eq!(marks(Leeway::Ask), [true, false, false, true]);
         assert_eq!(marks(Leeway::Plan), [false, false, false, true], "a replan goes ahead at Plan, then go");
         assert_eq!(marks(Leeway::Goal), [false, false, false, true], "budget always waits");
+    }
+
+    /// Part S, §S.4: the spend is each distinct spawn once (a lead naming the same spawn in its
+    /// `started` and its `done` line counts it once, its newest outcome and tokens winning), by
+    /// model alias, cheapest first; two spawns with no ticket in one line stay two; a retry is
+    /// counted; tokens are an estimate while one is missing; the ledger is fed each change once.
+    #[test]
+    fn the_spend_counts_each_spawn_once_with_its_newest_entry() {
+        let mut t = Tail::default();
+        assert!(t.spend().is_none(), "no spawns: no spend");
+        let sp = |extra: &str| format!(r#"{{"kind":"started","at":"{AT}","spawned":[{extra}]}}"#);
+        t.take_line(sp(r#"{"role":"implementer","ticket":"T02","model":"claude-haiku-4-5","effort":"low","tries":1}"#).as_bytes());
+        t.take_line(sp(r#"{"role":"implementer","ticket":"T02","model":"haiku","effort":"low","tries":1,"outcome":"fail","tokens":30000}"#).as_bytes());
+        t.take_line(sp(r#"{"role":"implementer","ticket":"T02","model":"sonnet","effort":"medium","tries":2,"outcome":"pass","tokens":50000}"#).as_bytes());
+        t.take_line(sp(r#"{"role":"scout","model":"haiku","effort":"low","outcome":"pass","tokens":1000},{"role":"scout","model":"haiku","effort":"low","outcome":"pass","tokens":1000}"#).as_bytes());
+        let s = t.spend().unwrap();
+        assert_eq!(s.agents, 4, "T02 on haiku once, T02's retry on sonnet, two scouts: {s:?}");
+        assert_eq!(s.models, [ModelCount { model: "haiku".into(), n: 3 }, ModelCount { model: "sonnet".into(), n: 1 }]);
+        assert_eq!((s.passed, s.failed, s.retried), (3, 1, 1));
+        assert_eq!((s.tokens, s.est), (Some(82_000), false), "the newest entries' tokens");
+        let fresh = t.take_fresh();
+        assert_eq!(fresh.len(), 5, "the first entry, its outcome, the retry, two scouts");
+        assert!(t.take_fresh().is_empty(), "taken once");
+        // The same line read again (a cut file read anew is a new tail): no change, no feed.
+        t.take_line(sp(r#"{"role":"implementer","ticket":"T02","model":"sonnet","effort":"medium","tries":2,"outcome":"pass","tokens":50000}"#).as_bytes());
+        assert!(t.take_fresh().is_empty() && t.spend().unwrap().agents == 4);
+        // A spawn with no tokens: the sum is an estimate; the lead's own spend wins when given.
+        t.take_line(sp(r#"{"role":"implementer","ticket":"T03","model":"opus","effort":"high"}"#).as_bytes());
+        assert!(t.spend().unwrap().est);
+        t.take_line(br#"{"kind":"heartbeat","spend":{"tokens":410000,"est":true}}"#);
+        assert_eq!((t.spend().unwrap().tokens, t.spend().unwrap().est), (Some(410_000), true));
+        // On the wire, with the report.
+        assert_eq!(report("l", None, Some(&t), ReportState::Fresh, Leeway::Ask).spend.unwrap().agents, 5);
     }
 }
