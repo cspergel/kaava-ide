@@ -4,7 +4,7 @@
 // own Enter or ➤ does, the user's.
 import { useEffect } from 'preact/hooks';
 import { fillAt } from '../state/cosView';
-import type { RunsLink, TeamSpec } from '../runs';
+import type { PlaybookInfo, RunsLink, TeamSpec } from '../runs';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
 
@@ -33,9 +33,9 @@ export function useCosWatch(store: Store, project: ProjectKey, folder: string | 
 }
 
 /** The project's newest saved team (a playbook with a tree, for this folder or every project). */
-export function teamOf(runs: RunsLink | undefined, folder: string | null): { id: string; spec: TeamSpec } | null {
+export function teamOf(runs: RunsLink | undefined, folder: string | null): { id: string; spec: TeamSpec; info: PlaybookInfo } | null {
   // A folder compared as state/projects.ts `folderKey` does (its case and its slashes), without importing the main bundle.
   const key = (f: string | null): string => (f ?? '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
   const t = (runs?.playbooks.value ?? []).filter((b) => b.team && (!b.project || key(b.project) === key(folder))).sort((a, b) => b.updated - a.updated)[0];
-  return t?.team ? { id: t.id, spec: t.team } : null;
+  return t?.team ? { id: t.id, spec: t.team, info: t } : null;
 }

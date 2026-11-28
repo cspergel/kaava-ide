@@ -98,7 +98,8 @@ export interface GraphCard {
 export interface LeadLine {
   lead: string;
   words: string;
-  state: ReportState;
+  /** `starting`: no report file yet, within its first heartbeat (no Ask for a status yet). */
+  state: ReportState | 'starting';
   /** "5 running · cap 4": past the team's cap (amber). */
   cap?: string;
   /** Asking for a status is offered (late, none, ended without a final report). */
@@ -133,12 +134,18 @@ export interface GraphCtx {
   tabWorking?: (lead: string) => boolean;
   /** The phase picked (absent: the current spec phase). */
   phase?: string;
+  /**
+   * When lead `lead` started (the sheet's pick, else when the client first saw it): "no reports
+   * yet" only N minutes after it (§2.4), "starting" before. Absent: the supervisor's state as sent.
+   */
+  since?: (lead: string) => number | undefined;
 }
 
 /** The six sections a full pack has (§2.5a). */
 export const PACK_SECTIONS = 6;
 
 const RUNNING = new Set(['working', 'needs_you', 'failed']);
+const MIN = 60_000;
 
 export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphCtx): Graph {
   const specPhases = plan.phases.filter((p) => str((p as unknown as O).spec));
@@ -156,6 +163,11 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
   const working = (lead: string): boolean => tasks.some((t) => t.owner === lead && t.state === 'working');
   const states = new Map<string, ReportState>();
   for (const r of reports) states.set(r.lead, leadNow(r, ctx.now, hb, (r.running ?? 0) > 0 || working(r.lead) || ctx.tabWorking?.(r.lead) === true));
+  /** A lead with no report file yet within its grace: when its first report is due (none: past it). */
+  const due = (r: LeadReport): number | undefined => {
+    const at = states.get(r.lead) === 'none' ? ctx.since?.(r.lead) : undefined;
+    return at !== undefined && ctx.now - at < hb * MIN ? at + hb * MIN : undefined;
+  };
   /** The newest line of a lead's report about ticket `id`. */
   const lastAbout = (id: string): { r: LeadReport; at?: number; kind: string } | undefined => {
     for (const r of reports)
@@ -187,9 +199,10 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
   const cards = mine.map(card);
   const columns = COLUMNS.map((c) => ({ ...c, cards: cards.filter((k) => k.col === c.id) }));
   const leads: LeadLine[] = reports.map((r) => {
-    const state = states.get(r.lead)!;
+    const first = due(r);
+    const state: LeadLine['state'] = first !== undefined ? 'starting' : states.get(r.lead)!;
     const own = tasks.filter((t) => t.owner === r.lead);
-    const parts = [leadWords(r, state, ctx.clock)];
+    const parts = [first !== undefined ? `starting · the first report is due by ${ctx.clock(first)}` : leadWords(r, states.get(r.lead)!, ctx.clock)];
     if (state === 'fresh') {
       const rd = own.filter((t) => ready.has(t.id)).length;
       if (r.running !== undefined) parts.unshift(`${r.running} running${rd ? ` · ${rd} ready` : ''}`);
@@ -200,7 +213,7 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
       if (spend?.tokens !== undefined) parts.push(`${spend.est ? 'est. ' : ''}${tokens(spend.tokens)} tokens`);
     }
     const over = ctx.caps && ((r.running ?? 0) > ctx.caps.parallel ? `${r.running} running · cap ${ctx.caps.parallel}` : (r.out ?? 0) > ctx.caps.total ? `${r.out} out · cap ${ctx.caps.total}` : undefined);
-    return { lead: r.lead, words: parts.join(' · '), state, ...(over ? { cap: over } : {}), ask: state !== 'fresh', ...(r.file ? { file: r.file } : {}) };
+    return { lead: r.lead, words: parts.join(' · '), state, ...(over ? { cap: over } : {}), ask: state !== 'fresh' && state !== 'starting', ...(r.file ? { file: r.file } : {}) };
   });
   const flags = [
     ...fr.cycles.map((c) => `Cycle: ${[...c, c[0]].join(' → ')} (never Ready)`),

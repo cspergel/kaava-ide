@@ -29,6 +29,10 @@
 //       run.json (when the driver wrote one) as `guard`; prints it with what to do next
 //   node ui-perf.mjs plan <file>             the buildmap case's docs\BUILD-PLAN.json (4 phases of 10 tasks)
 //   node ui-perf.mjs planversions <dir>      plantimeline's 50 plan versions, for plan_load.py to commit
+//   node ui-perf.mjs cosfolder <project>     the Chief of Staff cases' docs\BUILD-PLAN.md (v2, 12 tickets, 3
+//       leads) and the goal's folder (its spec, tickets and an empty reports\): ui-perf-lib cosPlanMd
+//   node ui-perf.mjs cosleads <project> [--seconds N --every S]   cosrun's stand-in leads: each of
+//       the 3 appends one report line (ui-perf-lib cosReportLine) every S s (60) for N s, no Claude
 //   node ui-perf.mjs run <statedir> <project>  the playbook run stand-in (C13, C14): RUN_PLAYBOOK's
 //       preview and start in <project>, nothing sent or typed; prints the run, or `unsupported`
 //   node ui-perf.mjs threads <threads.jsonl> --merge <run.json>   -ProfiledPair: the run's CPU per
@@ -46,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
+import { COS_CASES, COS_GOAL, COS_LEADS, cosFolderFiles, cosGraphMeasures, cosPlanMd, cosReportLine, G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -792,6 +796,45 @@ async function drive(kase, out, f) {
       }
     }
     result.watched = await events();
+  } else if (kase in COS_CASES) {
+    // The Chief of Staff plan's CS5 (cosidle: a project whose plan has 12 tickets and 3 leads, none
+    // reporting) and CS6 (cosrun: the same, its 3 stand-in leads appending a line a minute,
+    // ui-perf.mjs cosleads). The Build Map opened on the plan chip shows the Graph view; its
+    // kaava:cosgraph measures are CS8's first render and re-renders. cosidle: the page left
+    // unfocused 10 s (frames, recalcs, layouts; 0 wanted), then ui-perf.ps1 counts the supervisor's
+    // switches (Wake CS5). cosrun: the UI's and the supervisor's CPU with the board shown, then hidden.
+    const gate = COS_CASES[kase];
+    const chip = await waitFor(page, `document.querySelector('[data-plan-chip=""]') !== null`, (v) => v, 30_000);
+    if (!chip) throw new Error(`no plan chip: ${await page.evaluate(`document.querySelector('[data-plan-chip]')?.outerHTML ?? 'none'`)}`);
+    await page.evaluate(`(() => { document.querySelector('[data-plan-chip=""]').click(); return 1; })()`);
+    result.graph = await waitFor(page, `document.querySelector('[data-graph]') !== null`, (v) => v, 30_000);
+    if (!result.graph) throw new Error('no Graph view: the supervisor lists no cos feature, or the plan is not v2');
+    await sleep(3000);
+    const GRAPH = `performance.getEntriesByName('kaava:cosgraph').map((e) => ({ name: e.name, duration: e.duration, detail: e.detail }))`;
+    const cg = cosGraphMeasures(await page.evaluate(GRAPH));
+    if (cg) Object.assign(M, { 'CS8.firstMs': cg.firstMs, 'CS8.nodes': cg.nodes, 'CS8.tickets': cg.tickets });
+    result.leads = await page.evaluate(`[...document.querySelectorAll('.cg-leads li[data-state]')].map((l) => l.dataset.state)`);
+    if (kase === 'cosidle') {
+      await sleep(2000);
+      const w = await window10s(page, 10);
+      result.window = w;
+      for (const k of ['raf', 'RecalcStyleCount', 'LayoutCount', 'TaskDuration']) if (typeof w[k] === 'number') M[`${gate}.ui.${k}`] = w[k];
+      M[`${gate}.ui.renders`] = w.marks['kaava:render'] ?? 0;
+      M[`${gate}.ui.graphRenders`] = w.marks['kaava:cosgraph'] ?? 0;
+    } else {
+      const half = Math.max(10, Math.round(seconds / 2));
+      const shown = await sample(`${kase}-shown`, half);
+      M[`${gate}.uiShown`] = group(shown, 'UI')?.cpuPct;
+      M[`${gate}.supervisorShown`] = group(shown, 'Supervisor')?.cpuPct;
+      const again = cosGraphMeasures(await page.evaluate(GRAPH));
+      if (again) Object.assign(M, { 'CS8.rerenders': again.rerenders, 'CS8.rerenderMaxMs': again.rerenderMaxMs });
+      await page.evaluate(`(() => { document.querySelector('[aria-label="Close the Build Map"]')?.click(); return 1; })()`);
+      await sleep(2000);
+      const hidden = await sample(`${kase}-hidden`, half);
+      M[`${gate}.uiHidden`] = group(hidden, 'UI')?.cpuPct;
+      M[`${gate}.supervisor`] = group(hidden, 'Supervisor')?.cpuPct;
+      result.sample = { shown, hidden };
+    }
   } else if (kase === 'runidle' || kase === 'idlebanner') {
     // The idle gates' UI half (K2's 0 frames): C13 (runidle: 8 stand-ins at their prompt, a playbook
     // run waiting at step 1 in the shown project, so its strip is shown) and X2 (idlebanner: the
@@ -1308,6 +1351,31 @@ else if (cmd === 'planversions') {
   // C17's plan versions (ui-perf-lib planVersions), one file each, for plan_load.py to commit in turn.
   mkdirSync(f._[0], { recursive: true });
   planVersions(Number(f.versions ?? 50)).forEach((text, k) => writeFileSync(path.join(f._[0], `v${String(k + 1).padStart(3, '0')}.json`), text));
+}
+else if (cmd === 'cosfolder') {
+  // The Chief of Staff cases' project: its v2 plan, and the goal's folder with no report yet.
+  const project = f._[0];
+  const put = (rel, text) => {
+    const file = path.join(project, ...rel.split('/'));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  put('docs/BUILD-PLAN.md', cosPlanMd());
+  for (const [rel, text] of Object.entries(cosFolderFiles())) put(rel, text);
+  mkdirSync(path.join(project, ...COS_GOAL.split('/'), 'reports'), { recursive: true });
+  console.log(JSON.stringify({ plan: 'docs/BUILD-PLAN.md', goal: COS_GOAL, leads: COS_LEADS }));
+}
+else if (cmd === 'cosleads') {
+  // cosrun's stand-in leads (CS6): each appends one report line every --every s for --seconds s, to
+  // its own reports\<lead>.jsonl, as a lead's brief says (§3.4). No Claude runs; nothing else is written.
+  const dir = path.join(f._[0], ...COS_GOAL.split('/'), 'reports');
+  mkdirSync(dir, { recursive: true });
+  const every = Number(f.every ?? 60) * 1000;
+  const end = Date.now() + Number(f.seconds ?? 120) * 1000;
+  for (let n = 0; Date.now() < end; n++) {
+    for (const lead of COS_LEADS) appendFileSync(path.join(dir, `${lead}.jsonl`), cosReportLine(lead, n, Date.now()));
+    await sleep(Math.min(every, Math.max(0, end - Date.now())));
+  }
 }
 else if (cmd === 'plan') {
   // The buildmap case's plan file (ui-perf-lib buildPlanJson), its folder made.

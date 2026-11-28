@@ -10,12 +10,13 @@
 // under each row, the project's active run as one line ("Run: Build a feature · Step 2 of 4 ·
 // ready ▸", where ▸ shows the project and fills its composer as the run strip's Send does), or its
 // first presets (saved first, then the built-ins), and **Presets…**, which opens Strategy Studio
-// for the project.
+// for the project. **Chief of Staff…** opens its sheet for the project, with the count of its leads
+// whose report is late, from the `cos` message already kept (none watched: no count; no timer).
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { chipFacts, chipWords } from '../plan';
 import { runsLink } from '../runs';
-import { bind, current, openPreset, openTeam, presetsFor, sendable, sendStep } from '../state/runs';
+import { bind, current, openCos, openPreset, openTeam, presetsFor, sendable, sendStep } from '../state/runs';
 import type { RowState } from '../state/status';
 import { close, Sheet, type Props } from './BuildMap';
 import { Chip } from './Chip';
@@ -27,6 +28,12 @@ import { folderKey, folderName, type ProjectInfo, type ProjectKey } from '../sta
 
 bind(runsLink);
 
+/** Leads whose report is late in project `p`'s last `cos` message, as the supervisor said (none kept: 0). */
+export function lateLeads(cos: Record<string, unknown> | undefined): number {
+  const goals = Array.isArray(cos?.goals) ? (cos.goals as Array<{ reports?: Array<{ state?: unknown }> }>) : [];
+  return goals.reduce((n, g) => n + (Array.isArray(g?.reports) ? g.reports.filter((r) => r?.state === 'late').length : 0), 0);
+}
+
 /** A project's run, or its first two presets, and Presets… (only while the supervisor keeps playbooks). */
 function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element | null {
   const folder = p.folder;
@@ -35,6 +42,7 @@ function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element 
   const at = run && current(run);
   const presets = presetsFor(runsLink.playbooks.value, folder);
   const studio = (id?: string, preview = false): void => openPreset(p.key, folder, presets.find((b) => b.id === id), preview);
+  const late = lateLeads(store.cos.byProject.value.get(p.key));
   return (
     <p class="mc-run">
       {run ? (
@@ -68,6 +76,12 @@ function RunRow({ store, actions, p }: Props & { p: ProjectInfo }): JSX.Element 
       <button type="button" class="btn" title="Team Builder: a lead, team leads and their subagents" onClick={() => openTeam(p.key, folder)}>
         Team…
       </button>
+      {store.cos.on.value && (
+        <button type="button" class="btn" title="Chief of Staff: a goal, an interview, then a team shaped from the tickets" onClick={() => openCos(p.key, folder)}>
+          Chief of Staff…
+          {late > 0 && <span class="bm-count" data-late>{` ${late} late`}</span>}
+        </button>
+      )}
       {run && <TeamControls store={store} actions={actions} run={run} />}
     </p>
   );

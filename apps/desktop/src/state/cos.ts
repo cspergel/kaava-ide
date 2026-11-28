@@ -20,6 +20,8 @@ export const FEATURE_COS = 'cos';
 export interface CosLeadTab {
   lead: string;
   session_id: number;
+  /** When the client picked it (never sent): its "no reports yet" grace starts there. */
+  since?: number;
 }
 
 export type CosClientMsg =
@@ -66,7 +68,7 @@ export function createCos(clock: () => number = Date.now): Cos {
   const leadTabs = new Map<ProjectKey, readonly CosLeadTab[]>();
   const watch = (k: ProjectKey, folder: string): void => {
     const leads = leadTabs.get(k) ?? [];
-    if (send && on.peek()) send({ type: 'watch_cos', project: folder, ...(leads.length ? { leads: [...leads] } : {}) });
+    if (send && on.peek()) send({ type: 'watch_cos', project: folder, ...(leads.length ? { leads: leads.map(({ lead, session_id }) => ({ lead, session_id })) } : {}) });
   };
   const forget = (k: ProjectKey): void => {
     if (!byProject.peek().has(k)) return;

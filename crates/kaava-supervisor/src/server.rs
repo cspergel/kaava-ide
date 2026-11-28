@@ -423,7 +423,31 @@ fn cos_hub(manager: &Arc<SessionManager>) -> Arc<crate::cos::watch::CosHub> {
             })
             .collect()
     }));
+    // Both reviews read whole: the playbook runner's `reviews_read` fact (its preset, §2.8).
+    let runs = Arc::downgrade(manager.runs());
+    hub.on_reviews(Arc::new(move |key: &str, at: u64| {
+        if let Some(r) = runs.upgrade() {
+            r.reviews_read(key, at);
+        }
+    }));
     hub
+}
+
+/// An agent-files write, `write`, that tells `runs` the project whose team it approved (its
+/// `team_approved` fact), once written.
+fn team_approved(
+    runs: &Arc<crate::playbooks::hub::RunHub>,
+    write: impl FnOnce(&Arc<crate::state::Store>, &mut Option<String>) -> Result<Vec<ServerMsg>> + Send + 'static,
+) -> impl FnOnce(&Arc<crate::state::Store>, &std::collections::HashMap<String, u32>) -> Result<Vec<ServerMsg>> + Send + 'static {
+    let runs = Arc::clone(runs);
+    move |store, _| {
+        let mut approved = None;
+        let replies = write(store, &mut approved)?;
+        if let Some(project) = approved {
+            runs.team_approved(&crate::plan_watch::key_of(&project), crate::agents::clock::now_ms());
+        }
+        Ok(replies)
+    }
 }
 
 /// The review marks' hub (the review cards plan, Task 5): a Spy change of a reviewed session is
@@ -1048,7 +1072,9 @@ impl Conn {
             // exactly the texts that preview showed.
             ClientMsg::AgentFiles { project } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::reply(store, &project, None)?]))?,
             ClientMsg::AgentFilesPreview { project, team, isolate, undo, effort_only } => self.profiles_reply(move |store, _| Ok(vec![crate::agent_files::preview(store, project, team.map(|t| *t), isolate, undo, effort_only)?]))?,
-            ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(move |store, _| crate::agent_files::write(store, &token, &files))?,
+            // A team's preview written is the playbook runner's `team_approved` fact (the Chief of
+            // Staff's preset, §2.8): the user's Approve, never Kaava's.
+            ClientMsg::AgentFilesWrite { token, files } => self.profiles_reply(team_approved(manager.runs(), move |store, approved| crate::agent_files::write(store, &token, &files, approved)))?,
             // The Chief of Staff (its plan, §5; FEATURE_COS; cos/): every read off this thread; the
             // only writes are Kaava's own rows in state.db (never a file in the project: R3).
             ClientMsg::CosFolder { project } => {

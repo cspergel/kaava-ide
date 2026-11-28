@@ -9,13 +9,17 @@
 // - **The interview:** the questions panel (ui/Questions.tsx), read after each of the lead's turns.
 // - **Shape the team:** once the plan has the spec's tickets, Team Builder opens with the team
 //   shaped from the graph (state/teamShape.ts), for the user to edit, preview and approve.
+// - **The project's saved settings** (its `cos` message, watched while the sheet is open): the
+//   folder, the heartbeat, and the leeway level, except that a project's first run (no goal in its
+//   folder yet) starts at Ask (question 9). The lead's tab is told to the Build Map's views
+//   (`cos.setLeads`), so their lead lines and composer fills reach that tab.
 //
 // No timer: a turn's end, a click or a message moves it on.
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type Leeway } from '../runs';
 import { askQuestions, bind, tabWord } from '../state/runs';
-import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEEWAY, rootOf, skillsFound, slugOf } from '../state/cosPrompts';
+import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf } from '../state/cosPrompts';
 import { shapeFromGraph } from '../state/teamShape';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -57,11 +61,19 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const c = store.composer;
   const tabs = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before && f.project === open.project).sort((a, b) => a.chip - b.chip);
   const idle = tabs.filter((t) => store.status.value.sessions.get(t.id)?.state !== 'working');
+  // The project's saved settings, as its `cos` message says (watched while the sheet is open).
+  useEffect(() => store.cos.view(open.project, open.folder), []);
+  const saved = store.cos.byProject.value.get(open.project) as { folder?: string; settings?: { leeway?: Leeway; heartbeat_min?: number }; goals?: unknown[] } | undefined;
+  const baseRoot = saved?.folder ?? DEFAULT_ROOT;
+  const baseLeeway = saved?.settings?.leeway ?? 'ask';
   const [goal, setGoal] = useState('');
-  const [root, setRoot] = useState(DEFAULT_ROOT);
+  const [typed, setRoot] = useState<string | null>(null);
+  const root = typed ?? baseRoot;
   const [pick, setPick] = useState(idle[0]?.id ?? NEW);
   const [skills, setSkills] = useState(false);
-  const [leeway, setLeeway] = useState<Leeway>('ask');
+  const [chosen, setLeeway] = useState<Leeway | null>(null);
+  // A project's first run (no goal in its folder yet) starts at Ask; later ones at the saved level.
+  const leeway = chosen ?? (saved?.goals?.length ? baseLeeway : 'ask');
   const [lead, setLead] = useState<number | null>(null);
   const [after, setAfter] = useState(0);
   const was = useRef<string | undefined>(undefined);
@@ -77,6 +89,10 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const asked = lead === NEW && !c.awaitingTab.value ? c.to.value[0] : undefined;
   useEffect(() => void (asked && setLead(asked)), [asked]);
   const id = lead && lead !== NEW ? lead : 0;
+  // The lead's tab, for the Build Map's lead lines and fills (since: its "no reports yet" grace).
+  useEffect(() => {
+    if (id) store.cos.setLeads(open.project, [{ lead: LEAD_NAME, session_id: id, since: Date.now() }, ...store.cos.leads(open.project).filter((l) => l.lead !== LEAD_NAME)]);
+  }, [id]);
   const state = id ? store.status.value.sessions.get(id)?.state : undefined;
   // The lead's turn ended since the last fill: its newest block is read (an event, never a timer).
   useEffect(() => {
@@ -91,9 +107,9 @@ function Sheet({ store, actions }: Props): JSX.Element {
   };
   const start = (): void => {
     // Kaava's settings (state.db): the folder, and the level once the user raised it past Ask.
-    if (r !== DEFAULT_ROOT || leeway !== 'ask') link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
+    if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
     setLead(pick);
-    fill(interviewPrompt(goal, use), pick);
+    fill(interviewPrompt(goal, use, r), pick);
     // Exactly `claude --worktree kaava-cos-<slug>` (the supervisor builds it), on this click.
     if (pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `kaava-cos-${slug}`.slice(0, 48), cols: 120, rows: 32 }));
   };
@@ -104,7 +120,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const plan = store.plans.byProject.value.get(open.project)?.plan;
   const leadTab = store.sessions.value.find((f) => f.id === id);
   const live = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before).length;
-  const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway }) : null;
+  const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway, ...(saved?.settings?.heartbeat_min ? { heartbeat: saved.settings.heartbeat_min } : {}) }) : null;
   const who = id ? tabWord(store, id) : 'the new tab';
   return (
     <section class="studio team" role="dialog" aria-label={`Chief of Staff · ${store.projects.value.find((p) => p.key === open.project)?.name ?? open.folder}`} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close())}>

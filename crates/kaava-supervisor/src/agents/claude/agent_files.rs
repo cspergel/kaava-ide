@@ -214,9 +214,15 @@ fn role_body(a: &Agent, role: CosRole, team: &TeamSpec) -> String {
     let cos = team.cos.as_ref();
     let leeway = role_text(team.leeway.unwrap_or(Leeway::Ask).key()).unwrap_or_default();
     let folder = cos.map_or_else(|| kaava_ipc::cos::DEFAULT_FOLDER.to_owned(), |c| c.folder.clone());
+    // The Chief of Staff folder: the goal folder's parent (`<root>/<slug>`, §3.0).
+    let root = match cos {
+        Some(c) => c.folder.trim_end_matches('/').rsplit_once('/').map_or_else(|| kaava_ipc::cos::DEFAULT_FOLDER.to_owned(), |(r, _)| r.to_owned()),
+        None => kaava_ipc::cos::DEFAULT_FOLDER.to_owned(),
+    };
     let body = fill(role_text(role.key()).unwrap_or_default(), |k| {
         Some(match k {
             "goal" => format!("the goal in {folder}"),
+            "root" => root.clone(),
             "folder" => folder.clone(),
             "integration" => cos.and_then(|c| c.integration.clone()).unwrap_or_else(|| "the lead's branch".into()),
             "name" => a.name.clone(),
@@ -1113,12 +1119,26 @@ mod tests {
         }
     }
 
+    /// A project's own Chief of Staff folder (not `docs/cos`) is the one every role body names.
+    #[test]
+    fn a_projects_own_folder_reaches_every_role_body() {
+        let mut t = cos_team();
+        t.cos.as_mut().unwrap().folder = "notes/chief/offline-reading".into();
+        let files = render(&t, false);
+        let (scout, architect) = (file_of(&files, "kaava-scout-1"), file_of(&files, "kaava-architect"));
+        assert!(body(&scout).contains("only under notes/chief/context/"), "{scout}");
+        assert!(body(&architect).contains("notes/chief/log/index.md"), "{architect}");
+        for f in &files {
+            assert!(!f.text.contains("docs/cos"), "{}: names the default folder: {}", f.file, f.text);
+        }
+    }
+
     /// Each role's body is its fixture text with every placeholder filled (none left), at most
     /// 2 000 characters, naming no command; a team lead names its implementers.
     #[test]
     fn every_role_body_is_the_fixtures_text_filled_in() {
         let files = render(&cos_team(), false);
-        let known = ["{goal}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
+        let known = ["{goal}", "{root}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
         for (name, role) in [("kaava-architect", CosRole::Architect), ("kaava-scout-1", CosRole::Scout), ("kaava-merger", CosRole::Merger), ("kaava-reviewer-standards", CosRole::ReviewerStandards), ("kaava-reviewer-spec", CosRole::ReviewerSpec), ("kaava-supervisor-lead", CosRole::TeamLead), ("kaava-supervisor-impl-1", CosRole::Implementer)] {
             let b = body(&file_of(&files, name)).trim().to_owned();
             assert!(known.iter().all(|k| !b.contains(k)), "{name}: a placeholder left: {b}");

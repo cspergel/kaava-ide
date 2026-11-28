@@ -50,6 +50,13 @@ import {
   switchMeasures,
   switchRate,
   verdict,
+  COS_CASES,
+  COS_GOAL,
+  COS_LEADS,
+  cosFolderFiles,
+  cosGraphMeasures,
+  cosPlanMd,
+  cosReportLine,
 } from './ui-perf-lib.mjs';
 
 /** Performance.getMetrics' reply shape. */
@@ -631,7 +638,7 @@ describe('the guard acts on its own window only (scripts/ui-perf.ps1)', () => {
     expect(native).toMatch(/long want = \(ex \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE\) & ~WS_EX_APPWINDOW;/);
     const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
     expect(step).toMatch(/if \(\$still\) \{[\s\S]*?Stop-Process -Id \$g\.Pid -Force/);
-    expect(script.match(/Stop-Process -Id ([^ ]+)/g)?.every((m) => /\$(g\.Pid|p\.Id|sup\.Id|dp\.Id)/.test(m)), 'only processes the run started').toBe(true);
+    expect(script.match(/Stop-Process -Id ([^ ]+)/g)?.every((m) => /\$(g\.Pid|p\.Id|sup\.Id|dp\.Id|leads\.Id)/.test(m)), 'only processes the run started').toBe(true);
   });
   it('stops checking a window once its desktop has exited or the window is no longer the run\'s (no reports about a dead window)', () => {
     const step = script.slice(script.indexOf('function Step-Guard'), script.indexOf('function Watch-Guard'));
@@ -1003,5 +1010,47 @@ describe("the 2026-11-28 round's unmeasured gates (C13, C14, C17, V1c, V6, V7, X
     const lock = ps1.indexOf('$script:MeasureLock = Enter-MeasureLock');
     expect([lock > 0, lock < ps1.indexOf('if ($Bin.Count -eq 0) { $Bin = @(Build-Bin')]).toEqual([true, true]);
     expect(ps1).toMatch(/if \(\$ProfiledPair -and \$Bin\.Count -ne 2\) \{ throw/);
+  });
+});
+
+describe("the Chief of Staff's cases (CS5, CS6, CS8)", () => {
+  const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const driver = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  it('a v2 plan of 12 tickets, 3 leads owning them in turn, chained per area, one working per lead', () => {
+    const md = cosPlanMd();
+    const plan = JSON.parse(md.split('```json\n')[1].split('\n```')[0]);
+    expect([plan.schema, plan.cos.folder, plan.phases[0].spec]).toEqual(['kaava.build-plan/2', COS_GOAL, `${COS_GOAL}/spec.md`]);
+    expect(plan.tasks).toHaveLength(12);
+    expect(new Set(plan.tasks.map((t) => t.owner))).toEqual(new Set(COS_LEADS));
+    expect(plan.tasks.filter((t) => t.state === 'working').map((t) => t.owner).sort()).toEqual([...COS_LEADS].sort());
+    for (const t of plan.tasks) for (const a of t.after ?? []) expect(plan.tasks.findIndex((x) => x.id === a)).toBeLessThan(plan.tasks.indexOf(t)); // no cycle
+    expect(Object.keys(cosFolderFiles())).toEqual([`${COS_GOAL}/spec.md`, ...plan.tasks.map((t) => t.ticket)]);
+  });
+  it('a stand-in lead line is one strict report line: started, then heartbeats and a done every third', () => {
+    const at = Date.UTC(2026, 10, 28, 14, 0);
+    const lines = [0, 1, 2, 3].map((n) => cosReportLine('kaava-docs-lead', n, at + n * 60_000));
+    for (const l of lines) expect(l.endsWith('\n') && l.split('\n').length === 2).toBe(true);
+    const parsed = lines.map((l) => JSON.parse(l));
+    expect(parsed.map((p) => p.kind)).toEqual(['started', 'heartbeat', 'heartbeat', 'done']);
+    expect(parsed[3]).toMatchObject({ v: 1, lead: 'kaava-docs-lead', ticket: 'T04', at: '2026-11-28T14:03:00.000Z' });
+    expect(parsed[1].ticket).toBeUndefined();
+  });
+  it('reads the kaava:cosgraph measures: the first render, then the slowest re-render', () => {
+    expect(cosGraphMeasures([{ name: 'kaava:switch', duration: 5 }])).toBeNull();
+    expect(cosGraphMeasures([{ name: 'kaava:cosgraph', duration: 31.24, detail: { nodes: 700, tickets: 60 } }, { name: 'kaava:cosgraph', duration: 4 }, { name: 'kaava:cosgraph', duration: 9.06 }])).toEqual({ firstMs: 31.2, rerenders: 2, rerenderMaxMs: 9.1, nodes: 700, tickets: 60 });
+  });
+  it('the cases are known to ui-perf.ps1 and the driver, with stand-in leads only (no real Claude)', () => {
+    expect(COS_CASES).toEqual({ cosidle: 'CS5', cosrun: 'CS6' });
+    for (const c of Object.keys(COS_CASES)) {
+      expect(ps1).toMatch(new RegExp(`'${c}'[,)]`));
+      expect(ps1).toMatch(new RegExp(`^  ${c} +=? ?@\\{[^\\n]*Cos = \\$true`, 'm'));
+      expect(ps1).toContain(`'${c}'`);
+    }
+    expect(ps1).toMatch(/^  cosidle +=? ?@\{[^\n]*Wake = 'CS5'/m);
+    expect(ps1).toMatch(/^  cosrun +=? ?@\{[^\n]*CosLeads = 60/m);
+    expect(ps1).toContain('node $driver cosfolder');
+    expect(driver).toMatch(/cmd === 'cosleads'/);
+    expect(driver).toContain('kaava:cosgraph');
+    expect(driver).toContain('} else if (kase in COS_CASES) {');
   });
 });

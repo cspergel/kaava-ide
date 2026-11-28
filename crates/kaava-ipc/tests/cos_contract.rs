@@ -375,7 +375,7 @@ fn the_role_bodies_fixture_holds_its_shape() {
     }
     let keys: Vec<&str> = sections.iter().map(|(k, _)| *k).collect();
     assert_eq!(keys, ["architect", "scout", "team_lead", "implementer", "merger", "reviewer_standards", "reviewer_spec", "leeway: ask", "leeway: plan", "leeway: goal"]);
-    let known = ["{goal}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
+    let known = ["{goal}", "{root}", "{folder}", "{integration}", "{name}", "{area}", "{total}", "{parallel}", "{n}", "{fixed}", "{leeway}"];
     for (k, body) in &sections {
         assert!(body.chars().count() <= 2000, "{k}: {} characters", body.chars().count());
         let mut rest = body.as_str();
@@ -388,7 +388,11 @@ fn the_role_bodies_fixture_holds_its_shape() {
         assert!(!body.contains("/model") && !body.contains("/effort"), "{k}: names a command");
     }
     let body = |k: &str| sections.iter().find(|(x, _)| *x == k).unwrap().1.clone();
-    assert!(body("scout").contains("only under docs/cos/context/"));
+    assert!(body("scout").contains("only under {root}/context/") && body("architect").contains("{root}/log/index.md"));
+    // The folder is a placeholder everywhere: a project's own folder works (§2.2, question 2).
+    for (k, b) in &sections {
+        assert!(!b.contains("docs/cos"), "{k}: names docs/cos: use {{root}}");
+    }
     assert!(body("implementer").contains("own worktree") && body("implementer").contains("{integration}"));
     assert!(body("merger").contains("Never touch main, never push"));
     for (k, level) in [("leeway: ask", Leeway::Ask), ("leeway: plan", Leeway::Plan), ("leeway: goal", Leeway::Goal)] {

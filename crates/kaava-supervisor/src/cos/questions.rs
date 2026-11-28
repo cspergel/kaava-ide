@@ -16,11 +16,26 @@ pub fn reply_of(id: SessionId, read: Option<(String, u64)>) -> ServerMsg {
     }
 }
 
-/// [`kaava_ipc::ClientMsg::QuestionsReply`]: session `id`'s newest block from `after` on.
+/// [`kaava_ipc::ClientMsg::QuestionsReply`]: session `id`'s newest block from `after` on. A block
+/// that says `"done": true` is the playbook runner's `questions_done:<id>` fact (the block's time).
 pub fn reply(m: &SessionManager, id: SessionId, after: u64) -> ServerMsg {
     match m.block_reply(id, after, QUESTIONS_FENCE) {
-        Ok(read) => reply_of(id, read),
+        Ok(read) => {
+            let msg = reply_of(id, read);
+            if let Some(at) = done_at(&msg) {
+                m.runs().questions_done(id, at);
+            }
+            msg
+        }
         Err(e) => ServerMsg::Error { message: format!("questions_reply: {e:#}") },
+    }
+}
+
+/// The time of a reply's block when it parsed and says `"done": true`.
+pub fn done_at(msg: &ServerMsg) -> Option<u64> {
+    match msg {
+        ServerMsg::QuestionsReply { block: Some(b), at: Some(at), .. } if b.done => Some(*at),
+        _ => None,
     }
 }
 
@@ -35,5 +50,14 @@ mod tests {
         let ServerMsg::QuestionsReply { block, message, text, .. } = reply_of(1, Some(("{ nope".into(), 5))) else { panic!() };
         assert!(block.is_none() && message.is_some() && text.is_some());
         assert_eq!(reply_of(1, None), ServerMsg::QuestionsReply { session_id: 1, text: None, at: None, block: None, line: None, column: None, message: None });
+    }
+
+    /// Only a parsed block that says done is the runner's fact; a round, or a bad block, is not.
+    #[test]
+    fn only_a_done_block_is_the_fact() {
+        assert_eq!(done_at(&reply_of(1, Some((r#"{"round": 3, "done": true, "summary": "ok"}"#.into(), 9)))), Some(9));
+        assert_eq!(done_at(&reply_of(1, Some((r#"{"round": 3, "questions": [{"n": 1, "q": "x", "recommended": "y"}]}"#.into(), 9)))), None);
+        assert_eq!(done_at(&reply_of(1, Some((r#"{"done": tru"#.into(), 9)))), None);
+        assert_eq!(done_at(&reply_of(1, None)), None);
     }
 }

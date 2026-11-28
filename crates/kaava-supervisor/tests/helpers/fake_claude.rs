@@ -137,6 +137,15 @@ fn main() {
                 std::io::stdout().flush().unwrap();
                 continue;
             }
+            // `say-hex <hex>`: an assistant reply whose text is those bytes (UTF-8), as Claude Code
+            // writes one: how a test's lead "writes" a fenced block (the Chief of Staff plan, §3.3).
+            ["say-hex", hex] => {
+                let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+                t.lead(&assistant(&id, &cwd, false, None, &serde_json::json!({"type": "text", "text": String::from_utf8_lossy(&bytes)})));
+                println!("fake-claude said");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
             ["agent", agent, desc @ ..] => {
                 let desc = desc.join(" ");
                 let tid = format!("toolu_{agent}");

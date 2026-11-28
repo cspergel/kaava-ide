@@ -235,8 +235,11 @@ fn matches(plan: &Plan, sent: &[ApprovedFile]) -> bool {
 /// `agent_files_write`: the user approved the preview `token` names, and `sent` are the texts they
 /// were shown. Written exactly as shown (`write_files_approved`, which checks every file is
 /// unchanged), recorded, then the preview's settings change; answered with a fresh `agent_files`.
-/// A token is good once.
-pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<Vec<ServerMsg>> {
+/// A token is good once. `approved` is then the project whose team the user approved by it: a
+/// team's preview written whole (not an Undo, not Stop using them), the playbook runner's
+/// `team_approved` fact.
+pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile], approved: &mut Option<String>) -> Result<Vec<ServerMsg>> {
+    *approved = None;
     let taken = {
         let mut pending = PENDING.lock().unwrap();
         pending.iter().position(|p| p.token == token).map(|i| pending.remove(i))
@@ -274,6 +277,7 @@ pub fn write(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<V
         Err((reason, message)) => return Ok(vec![refused(reason, message)]),
     };
     let (setting_id, setting) = written.map_or((None, None), |(id, words)| (id, Some(words)));
+    *approved = (p.undo.is_none() && !p.effort_only).then(|| p.project.clone());
     // Recorded when a file changed, or when only the effortLevel did (its Undo is this record's);
     // never for Stop using them, which leaves the files' record, and its Undo, as they are.
     if wrote || (setting_id.is_some() && !p.effort_only) {
@@ -305,6 +309,17 @@ mod tests {
         TeamSpec { name: "Shop".into(), lead: n("Lead", &["Researcher"]), teams: vec![backend], limits: TeamLimits { total: 6, parallel: 3 }, agent_files: true, architect: None, leeway: None, cos: None }
     }
 
+    /// `write` where the approval is not what is tested.
+    fn write3(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<Vec<ServerMsg>> {
+        write(store, token, sent, &mut None)
+    }
+
+    /// `write`, and the project it says was approved.
+    fn write_team(store: &Arc<Store>, token: &str, sent: &[ApprovedFile]) -> Result<(Vec<ServerMsg>, Option<String>)> {
+        let mut approved = Some("not told".to_owned());
+        write(store, token, sent, &mut approved).map(|r| (r, approved))
+    }
+
     fn shown(m: ServerMsg) -> AgentFilesPreview {
         match m {
             ServerMsg::AgentFilesPreview { preview } => *preview,
@@ -333,7 +348,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let at = project.path().display().to_string();
         let folder = project.path().join(".claude").join("agents").join("kaava");
-        assert_eq!(refusal(&write(&store, "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", &[]).unwrap()), AgentFilesRefusal::Stale);
+        assert_eq!(refusal(&write3(&store, "0b6f2c1e-8d1a-4c3e-9f00-1234567890ab", &[]).unwrap()), AgentFilesRefusal::Stale);
         let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         assert!(!project.path().join(".claude").exists(), "a preview writes nothing");
         assert_eq!(p.files.iter().map(|f| (f.file.as_str(), f.action)).collect::<Vec<_>>(), [("kaava-researcher.md", FileAction::Create), ("kaava-backend-lead.md", FileAction::Create), ("kaava-api.md", FileAction::Create), (".gitignore", FileAction::Create)]);
@@ -342,20 +357,20 @@ mod tests {
         // A text that differs by one character from the one shown: nothing written, token spent.
         let mut forged = approved(&p);
         forged[2].text = forged[2].text.replace("sonnet", "opus");
-        assert_eq!(refusal(&write(&store, &p.token, &forged).unwrap()), AgentFilesRefusal::Mismatch);
+        assert_eq!(refusal(&write3(&store, &p.token, &forged).unwrap()), AgentFilesRefusal::Mismatch);
         assert!(!folder.exists());
-        assert_eq!(refusal(&write(&store, &p.token, &approved(&p)).unwrap()), AgentFilesRefusal::Stale, "a token is good once");
+        assert_eq!(refusal(&write3(&store, &p.token, &approved(&p)).unwrap()), AgentFilesRefusal::Stale, "a token is good once");
         // A file left out, or one sent twice: a mismatch too.
         let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
-        assert_eq!(refusal(&write(&store, &p.token, &approved(&p)[1..]).unwrap()), AgentFilesRefusal::Mismatch);
+        assert_eq!(refusal(&write3(&store, &p.token, &approved(&p)[1..]).unwrap()), AgentFilesRefusal::Mismatch);
         let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
         let mut twice = approved(&p);
         twice[0] = twice[1].clone();
-        assert_eq!(refusal(&write(&store, &p.token, &twice).unwrap()), AgentFilesRefusal::Mismatch);
+        assert_eq!(refusal(&write3(&store, &p.token, &twice).unwrap()), AgentFilesRefusal::Mismatch);
         assert!(!folder.exists());
         // Exactly as shown: written, recorded, and the lead's effort in the settings file.
         let p = shown(preview(&store, at.clone(), Some(team()), false, None, false).unwrap());
-        let r = write(&store, &p.token, &approved(&p)).unwrap();
+        let r = write3(&store, &p.token, &approved(&p)).unwrap();
         let [ServerMsg::AgentFiles { files, writes, setting, .. }] = &r[..] else { panic!("{r:?}") };
         assert_eq!(files, &[".gitignore", "kaava-api.md", "kaava-backend-lead.md", "kaava-researcher.md"]);
         assert!(writes.len() == 1 && writes[0].undoable, "{writes:?}");
@@ -369,8 +384,29 @@ mod tests {
         t.lead.subagents.push("Writer".into());
         let later = shown(preview(&store, at.clone(), Some(t), false, None, false).unwrap());
         PENDING.lock().unwrap().iter_mut().filter(|x| x.token == later.token).for_each(|x| x.expires_at = 0);
-        assert_eq!(refusal(&write(&store, &later.token, &approved(&later)).unwrap()), AgentFilesRefusal::Stale);
+        assert_eq!(refusal(&write3(&store, &later.token, &approved(&later)).unwrap()), AgentFilesRefusal::Stale);
         assert!(!folder.join("kaava-writer.md").exists());
+    }
+
+    /// `team_approved`'s fact: a team's preview written is an approval of the project's team; a
+    /// refused write, and an Undo, are not.
+    #[test]
+    fn only_a_teams_written_preview_is_the_approval() {
+        let _turn = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let project = tempfile::tempdir().unwrap();
+        let at = project.path().display().to_string();
+        let mut t = team();
+        t.lead.effort = Some(Effort::Max);
+        let p = shown(preview(&store, at.clone(), Some(t.clone()), false, None, false).unwrap());
+        assert_eq!(write_team(&store, &p.token, &approved(&p)[1..]).unwrap().1, None, "a refused write");
+        let p = shown(preview(&store, at.clone(), Some(t), false, None, false).unwrap());
+        let (r, approved_of) = write_team(&store, &p.token, &approved(&p)).unwrap();
+        assert_eq!(approved_of.as_deref(), Some(at.as_str()));
+        let [ServerMsg::AgentFiles { writes, .. }] = &r[..] else { panic!("{r:?}") };
+        let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id), false).unwrap());
+        assert_eq!(write_team(&store, &undo.token, &approved(&undo)).unwrap().1, None, "an Undo is no approval");
     }
 
     /// Undo: a preview of every file back as it was, and Approve; the record's last write only.
@@ -386,19 +422,19 @@ mod tests {
         t.lead.effort = Some(Effort::Max);
         let p = shown(preview(&store, at.clone(), Some(t.clone()), false, None, false).unwrap());
         assert!(p.setting.is_none() && p.setting_note.as_deref().is_some_and(|n| n.contains("/effort max")), "{p:?}");
-        write(&store, &p.token, &approved(&p)).unwrap();
+        write3(&store, &p.token, &approved(&p)).unwrap();
         let first: Vec<(String, String)> = p.files.iter().map(|f| (f.file.clone(), f.text.clone())).collect();
         t.teams[0].picks.clear();
         t.lead.subagents = vec!["Writer".into()];
         let p = shown(preview(&store, at.clone(), Some(t), true, None, false).unwrap());
-        let r = write(&store, &p.token, &approved(&p)).unwrap();
+        let r = write3(&store, &p.token, &approved(&p)).unwrap();
         let [ServerMsg::AgentFiles { writes, .. }] = &r[..] else { panic!("{r:?}") };
         assert!(std::fs::read_to_string(folder.join("kaava-api.md")).unwrap().contains("isolation: worktree"));
         let undo = shown(preview(&store, at.clone(), None, false, Some(writes[0].id), false).unwrap());
         assert_eq!(undo.undo, Some(writes[0].id));
         assert!(folder.join("kaava-writer.md").exists(), "a preview writes nothing");
         assert!(matches!(&preview(&store, at.clone(), None, false, Some(writes[1].id), false).unwrap(), ServerMsg::AgentFilesRefused { reason: AgentFilesRefusal::Stale, .. }), "only the last write");
-        write(&store, &undo.token, &approved(&undo)).unwrap();
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
         for (f, text) in &first {
             assert_eq!(&std::fs::read_to_string(folder.join(f)).unwrap(), text, "{f} back as it was");
         }
@@ -438,7 +474,7 @@ mod tests {
         let at = project.path().display().to_string();
         let p = shown(preview(&store, at, Some(team()), false, None, false).unwrap());
         assert!(p.setting.is_some());
-        let (_, writes, _, back) = state(&write(&store, &p.token, &approved(&p)).unwrap());
+        let (_, writes, _, back) = state(&write3(&store, &p.token, &approved(&p)).unwrap());
         assert_eq!(back, Some(writes[0].id), "its effortLevel can be put back on its own");
         assert_eq!(effort(project.path()).as_deref(), Some("high"));
         (dir, store, project, file, writes[0].id)
@@ -464,7 +500,7 @@ mod tests {
         assert!(setting.diff.iter().any(|l| l.op == "-" && l.text.contains("\"high\"")) && setting.diff.iter().any(|l| l.op == "+" && l.text.contains("\"low\"")), "{:?}", setting.diff);
         assert!(undo.setting_note.is_none());
         assert_eq!(effort(project.path()).as_deref(), Some("high"), "a preview writes nothing");
-        let (files, writes, words, back) = state(&write(&store, &undo.token, &approved(&undo)).unwrap());
+        let (files, writes, words, back) = state(&write3(&store, &undo.token, &approved(&undo)).unwrap());
         assert!(files.is_empty() && !folder.exists(), "every file gone again");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW, "the settings file byte for byte as before");
         assert!(words.as_deref().is_some_and(|w| w.starts_with("effortLevel is now low")), "{words:?}");
@@ -487,7 +523,7 @@ mod tests {
         let undo = shown(preview(&store, project.path().display().to_string(), None, false, Some(id), false).unwrap());
         let setting = undo.setting.as_ref().expect("the settings line");
         assert!(setting.removes && setting.value.is_none(), "{setting:?}");
-        write(&store, &undo.token, &approved(&undo)).unwrap();
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
         assert!(!file.exists(), "the file that Approve made is gone");
         assert_eq!(effort(project.path()), None);
     }
@@ -518,14 +554,14 @@ mod tests {
         assert!(undo.setting.is_some());
         let edited = left.replace("{\n", "{\n  \"verbose\": true,\n");
         std::fs::write(&file, &edited).unwrap();
-        assert_eq!(refusal(&write(&store, &undo.token, &approved(&undo)).unwrap()), AgentFilesRefusal::Stale);
+        assert_eq!(refusal(&write3(&store, &undo.token, &approved(&undo)).unwrap()), AgentFilesRefusal::Stale);
         assert_eq!(snapshot(&folder), files, "every file back as it was");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), edited, "and the setting untouched");
         let (_, writes, _, _) = state(&reply(&store, &at, None).map(|m| vec![m]).unwrap());
         assert_eq!((writes.len(), writes[0].id, writes[0].undoable), (1, id, true), "nothing recorded: the undo is still there");
         // Shown again on the file as it is now (its other keys may change): undone, the key back.
         let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
-        write(&store, &undo.token, &approved(&undo)).unwrap();
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
         assert!(!folder.exists());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW.replace("{\n", "{\n  \"verbose\": true,\n"));
     }
@@ -541,14 +577,14 @@ mod tests {
         let folder = project.path().join(".claude").join("agents").join("kaava");
         let back = shown(preview(&store, at.clone(), None, false, Some(id), true).unwrap());
         assert!(back.files.is_empty() && back.setting.as_ref().is_some_and(|s| s.value.as_deref() == Some("low")), "{back:?}");
-        let (files, writes, _, again) = state(&write(&store, &back.token, &[]).unwrap());
+        let (files, writes, _, again) = state(&write3(&store, &back.token, &[]).unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW);
         assert_eq!(files.len(), 4, "the files stay");
         assert_eq!((writes.len(), writes[0].id, writes[0].undoable, again), (1, id, true, None));
         assert!(matches!(preview(&store, at.clone(), None, false, Some(id), true).unwrap(), ServerMsg::AgentFilesRefused { .. }), "already back");
         let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
         assert!(undo.setting.is_none() && undo.setting_note.as_deref().is_some_and(|n| n.contains("already as it was")), "{undo:?}");
-        write(&store, &undo.token, &approved(&undo)).unwrap();
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
         assert!(!folder.exists());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW, "the settings file left as it was");
         // The dialog's own Undo first: the same.
@@ -562,7 +598,7 @@ mod tests {
         assert_eq!(back, None, "nothing to put back");
         let undo = shown(preview(&store, at.clone(), None, false, Some(id), false).unwrap());
         assert!(undo.setting.is_none() && undo.setting_note.is_some() && undo.files.len() == 4);
-        write(&store, &undo.token, &approved(&undo)).unwrap();
+        write3(&store, &undo.token, &approved(&undo)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LOW);
     }
 }

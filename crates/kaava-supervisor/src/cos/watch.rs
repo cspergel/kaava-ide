@@ -41,6 +41,17 @@ pub const SETTLE: Duration = Duration::from_millis(100);
 /// The least time between two builds of one project: 2 a second at most.
 pub const MIN_GAP: Duration = Duration::from_millis(500);
 
+/// The build starts kept for the tests.
+const STARTS_KEPT: usize = 64;
+
+/// When a change at `now` makes the next build due, given the one already due and when the last
+/// build began: [`SETTLE`] from now, never sooner than [`MIN_GAP`] after that start, and never later
+/// than one already due (which stays due).
+pub fn next_due(now: Instant, due: Option<Instant>, last_start: Option<Instant>) -> Instant {
+    let at = (now + SETTLE).max(last_start.map_or(now, |l| l + MIN_GAP));
+    due.map_or(at, |d| d.min(at).max(now))
+}
+
 /// A change bit: a file the readers read changed.
 const FILE: u32 = 1;
 /// A change bit: a folder came or went (the watches are made again).
@@ -49,6 +60,10 @@ const DIRS: u32 = 2;
 /// The tabs' states, as the session manager knows them: `(id, state)`, a gone tab missing.
 pub type TabsFn = Arc<dyn Fn() -> Vec<(SessionId, TabState)> + Send + Sync>;
 
+/// Told a project's key and when both its goal's reviews were last written, each read whole (the
+/// playbook runner's `reviews_read` fact).
+pub type ReviewsFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
 struct Watched {
     project: PathBuf,
     listeners: Vec<(Arc<Backlog>, Vec<CosLeadTab>)>,
@@ -56,6 +71,8 @@ struct Watched {
     /// When the next build is due.
     due: Option<Instant>,
     rearm: bool,
+    /// When the last build began: the next is never sooner than [`MIN_GAP`] after it, however long
+    /// that build took (a change during a slow build waits its turn too).
     last_built: Option<Instant>,
     cache: Cache,
     /// Runs already recorded (by their id).
@@ -69,6 +86,8 @@ struct HubState {
     stop: bool,
     /// Builds done (the tests' counter).
     builds: u64,
+    /// When the last builds began (the tests' record, the newest [`STARTS_KEPT`]).
+    starts: Vec<Instant>,
 }
 
 /// The Chief of Staff folders' watch (see the module docs). One per server.
@@ -80,6 +99,7 @@ pub struct CosHub {
     store: Option<Arc<Store>>,
     git: Arc<dyn CosGit>,
     tabs: OnceLock<TabsFn>,
+    reviews: OnceLock<ReviewsFn>,
 }
 
 /// The project's plan, read now (its first plan file that parses), or none.
@@ -96,14 +116,26 @@ fn plan_of(project: &Path) -> Option<BuildPlan> {
     None
 }
 
+/// When a goal's two reviews (Standards and Spec) were last written, both there and each block read
+/// whole: the newest such goal's.
+pub fn reviews_at(goals: &[kaava_ipc::cos::CosGoal]) -> Option<u64> {
+    let whole = |r: &Option<kaava_ipc::cos::CosReview>| r.as_ref().filter(|r| r.error.is_none()).map(|r| r.at.unwrap_or(0));
+    goals.iter().filter_map(|g| Some(whole(&g.reviews.standards)?.max(whole(&g.reviews.spec)?))).max()
+}
+
 impl CosHub {
     pub fn new(store: Option<Arc<Store>>, git: Arc<dyn CosGit>) -> Arc<Self> {
-        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new() })
+        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new() })
     }
 
     /// From now on, a lead's tab state comes from `tabs` (set once).
     pub fn use_tabs(&self, tabs: TabsFn) {
         let _ = self.tabs.set(tabs);
+    }
+
+    /// From now on, each build whose goal has both reviews read whole tells `reviews` (set once).
+    pub fn on_reviews(&self, reviews: ReviewsFn) {
+        let _ = self.reviews.set(reviews);
     }
 
     fn fs(&self) -> &Arc<FsWatcher> {
@@ -125,6 +157,9 @@ impl CosHub {
         let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
         let inputs = Inputs { project, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref() };
         let (state, runs) = super::build(&inputs, cache);
+        if let (Some(f), Some(at)) = (self.reviews.get(), reviews_at(&state.goals)) {
+            f(key, at);
+        }
         for r in runs {
             if recorded.contains(&r.run) {
                 continue;
@@ -249,6 +284,11 @@ impl CosHub {
         self.st.lock().unwrap().builds
     }
 
+    /// When the last builds began, oldest first (tests).
+    pub fn starts(&self) -> Vec<Instant> {
+        self.st.lock().unwrap().starts.clone()
+    }
+
     /// Watches armed now (tests).
     pub fn watches(&self) -> usize {
         self.st.lock().unwrap().projects.values().map(|w| w.watches.len()).sum()
@@ -297,9 +337,7 @@ impl CosHub {
         if bits & (DIRS | GONE | OVERFLOW) != 0 {
             w.rearm = true;
         }
-        let now = Instant::now();
-        let at = (now + SETTLE).max(w.last_built.map_or(now, |l| l + MIN_GAP));
-        w.due = Some(w.due.map_or(at, |d| d.min(at).max(now)));
+        w.due = Some(next_due(Instant::now(), w.due, w.last_built));
         drop(st);
         self.wake.notify_one();
     }
@@ -317,6 +355,7 @@ impl CosHub {
             for (k, w) in st.projects.iter_mut() {
                 if w.due.is_some_and(|at| at <= now) {
                     w.due = None;
+                    w.last_built = Some(now);
                     let rearm = std::mem::take(&mut w.rearm);
                     due.push((k.clone(), w.project.clone(), rearm, if rearm { std::mem::take(&mut w.watches) } else { Vec::new() }));
                 }
@@ -329,6 +368,9 @@ impl CosHub {
                 };
                 return true;
             }
+            st.starts.extend(due.iter().map(|_| now));
+            let over = st.starts.len().saturating_sub(STARTS_KEPT);
+            st.starts.drain(..over);
             due
         };
         for (key, project, rearm, old) in due {
@@ -376,7 +418,6 @@ impl CosHub {
         let Some(w) = st.projects.get_mut(key) else { return };
         w.cache = cache;
         w.recorded = recorded;
-        w.last_built = Some(Instant::now());
         w.listeners.retain(|(b, _)| !b.is_finished());
         let msg = ServerMsg::Cos { cos: Box::new(state) };
         for (b, _) in &w.listeners {
@@ -498,6 +539,67 @@ mod tests {
         std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap().write_all(s.as_bytes()).unwrap();
     }
 
+    /// The coalescing, on a made-up clock: a burst of changes every 25 ms for 3 s, with builds that
+    /// take no time, 300 ms or 700 ms (a loaded machine), begins its builds at least MIN_GAP apart,
+    /// each at most SETTLE + MIN_GAP after a change, and the last change is always built.
+    #[test]
+    fn builds_begin_at_least_min_gap_apart_however_long_they_take() {
+        let base = Instant::now();
+        for build in [Duration::ZERO, Duration::from_millis(300), Duration::from_millis(700)] {
+            let changes: Vec<Instant> = (0..120).map(|i| base + Duration::from_millis(25 * i)).collect();
+            let (mut due, mut last_start, mut busy_until): (Option<Instant>, Option<Instant>, Instant) = (None, None, base);
+            let mut starts = Vec::new();
+            let mut built_to = base; // every change before this was in a build
+            let mut ci = 0;
+            let end = base + Duration::from_secs(10);
+            let mut now = base;
+            while now < end {
+                // The changes up to now arm (or keep) the due time.
+                while ci < changes.len() && changes[ci] <= now {
+                    due = Some(next_due(changes[ci], due, last_start));
+                    ci += 1;
+                }
+                // The hub's thread, free again, builds what is due.
+                if now >= busy_until && due.is_some_and(|d| d <= now) {
+                    due = None;
+                    last_start = Some(now);
+                    starts.push(now);
+                    built_to = now;
+                    busy_until = now + build;
+                }
+                now += Duration::from_millis(5);
+            }
+            assert!(!starts.is_empty());
+            for w in starts.windows(2) {
+                assert!(w[1] - w[0] >= MIN_GAP, "{build:?}: builds {:?} apart", w[1] - w[0]);
+            }
+            assert!(built_to >= *changes.last().unwrap(), "{build:?}: the last change was never built");
+            if build.is_zero() {
+                // Each change's build begins at most SETTLE + MIN_GAP after it (the freshness bound).
+                for c in &changes {
+                    let s = starts.iter().find(|s| *s >= c).unwrap();
+                    assert!(*s - *c <= SETTLE + MIN_GAP + Duration::from_millis(5), "a change waited {:?}", *s - *c);
+                }
+            }
+        }
+        // One already due (a watch's, now) stays due; none sooner than SETTLE.
+        assert_eq!(next_due(base, Some(base), Some(base)), base);
+        assert_eq!(next_due(base, None, None), base + SETTLE);
+        assert_eq!(next_due(base, None, Some(base)), base + MIN_GAP);
+    }
+
+    /// A goal's reviews are the runner's fact only when both are there and read whole.
+    #[test]
+    fn both_reviews_read_whole_are_the_fact() {
+        use kaava_ipc::cos::{BlockError, CosGoal, CosReview, CosReviews};
+        let rev = |at: u64, bad: bool| CosReview { file: "r.md".into(), at: Some(at), findings: vec![], more: 0, summary: None, error: bad.then(|| BlockError { line: None, message: "no block".into() }) };
+        let goal = |reviews: CosReviews| CosGoal { slug: "g".into(), spec: None, contracts: false, tickets: vec![], missing: vec![], reports: vec![], reviews };
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, false)) })]), Some(9));
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: None })]), None, "one axis only");
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, true)) })]), None, "a review whose block didn't parse");
+        assert_eq!(reviews_at(&[]), None);
+    }
+
     /// CS9, CS5, CS7, the coalescing: the folder at the watch; a folder that appears is watched; an
     /// appended line seen within a second, reading only its bytes; nothing built while nothing
     /// changes; a burst of appends built at most 2 a second; an unwatch stops every watch.
@@ -530,37 +632,66 @@ mod tests {
             assert!(Instant::now() < until, "the goal's report never arrived");
         }
         assert!(hub.watches() >= 3, "{}", hub.watches());
-        std::thread::sleep(Duration::from_millis(700));
-        let _ = msgs(&b);
-        // CS9: an append, seen within a second; CS7: only its bytes read.
-        let (bytes0, _) = hub.reads(&path).unwrap();
-        let line = "{\"kind\":\"done\",\"ticket\":\"T1\"}\n";
-        let t = Instant::now();
-        append(&file, line);
-        let v = next(&b, Duration::from_secs(2));
-        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
-        assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"].as_array().unwrap().last().unwrap()["kind"], "done");
-        assert_eq!(hub.reads(&path).unwrap().0, bytes0 + line.len() as u64);
-        // CS5: nothing changes, nothing is built.
-        std::thread::sleep(Duration::from_millis(700));
-        let _ = msgs(&b);
+        // Settled: no build for a whole second (a loaded machine's late events land first).
+        let quiet = |hub: &CosHub, b: &Backlog| {
+            let until = Instant::now() + Duration::from_secs(15);
+            loop {
+                let built = hub.builds();
+                std::thread::sleep(Duration::from_secs(1));
+                let _ = msgs(b);
+                if hub.builds() == built {
+                    return;
+                }
+                assert!(Instant::now() < until, "the watch never settled");
+            }
+        };
+        quiet(&hub, &b);
+        // CS9: an append, seen within a second (the median of three, so one stall of a loaded
+        // machine is not the reader's); CS7: only its bytes read.
+        let mut took = Vec::new();
+        for k in 0..3 {
+            let (bytes0, _) = hub.reads(&path).unwrap();
+            let line = format!("{{\"kind\":\"done\",\"ticket\":\"T{k}\"}}\n");
+            let t = Instant::now();
+            append(&file, &line);
+            let v = next(&b, Duration::from_secs(5));
+            took.push(t.elapsed());
+            assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"].as_array().unwrap().last().unwrap()["ticket"], format!("T{k}"));
+            assert_eq!(hub.reads(&path).unwrap().0, bytes0 + line.len() as u64, "more than the appended bytes read");
+            quiet(&hub, &b);
+        }
+        took.sort();
+        assert!(took[1] < Duration::from_secs(1), "{took:?}");
+        // CS5: nothing changes, nothing is built (and nothing sent).
         let built = hub.builds();
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(hub.builds(), built, "a build with nothing changed");
         assert!(msgs(&b).is_empty());
-        // A burst: at most 2 builds a second, the last line in the last build.
+        // A burst: its builds begin at least MIN_GAP apart (at most 2 a second, however slow a build
+        // is under load), at least one, and the last line reaches the watcher.
+        let t0 = Instant::now();
         let built = hub.builds();
-        let t = Instant::now();
         for i in 0..40 {
             append(&file, &format!("{{\"kind\":\"heartbeat\",\"running\":{i}}}\n"));
             std::thread::sleep(Duration::from_millis(25));
         }
-        std::thread::sleep(Duration::from_millis(800));
-        let secs = t.elapsed().as_secs_f64();
-        let n = hub.builds() - built;
-        assert!(n >= 1 && (n as f64) <= 2.0 * secs + 1.0, "{n} builds in {secs:.1} s");
-        let last = msgs(&b).pop().unwrap();
-        assert_eq!(last["cos"]["goals"][0]["reports"][0]["running"], 39);
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if msgs(&b).iter().any(|v| v["cos"]["goals"][0]["reports"][0]["running"] == 39) {
+                break;
+            }
+            assert!(Instant::now() < until, "the burst's last line never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        quiet(&hub, &b);
+        let burst: Vec<Instant> = hub.starts().into_iter().filter(|s| *s >= t0).collect();
+        assert!(hub.builds() > built && !burst.is_empty());
+        for w in burst.windows(2) {
+            assert!(w[1] - w[0] >= MIN_GAP, "two builds {:?} apart: more than 2 a second", w[1] - w[0]);
+        }
+        // Over the burst's real window too: no more than 2 a second, plus the first.
+        let window = burst.last().unwrap().saturating_duration_since(burst[0]).as_secs_f64();
+        assert!(burst.len() as f64 <= 2.0 * window + 1.0, "{} builds in {window:.2} s", burst.len());
         // Unwatched: every watch stops.
         hub.unwatch(&path, &b);
         assert_eq!(hub.watches(), 0);

@@ -141,6 +141,23 @@ describe("Mission Control's runs and presets", () => {
     await vi.waitFor(() => document.querySelector('section.studio') ?? Promise.reject(new Error('no Studio yet')), { timeout: 5000, interval: 5 });
   });
 
+  it("offers Chief of Staff… with the Chief of Staff feature, counting a project's late reports from the kept cos message", async () => {
+    const { w, s } = await withRuns();
+    const alpha = (): Element => [...s.querySelectorAll('.mc-list li')].find((li) => li.querySelector('.mc-name')!.textContent === 'Alpha')!;
+    expect(byRole(alpha(), 'button', 'Chief of Staff…'), 'no cos feature: not offered').toEqual([]);
+    w.store.cos.connect(() => {}, ['cos']);
+    const release = w.store.cos.view(w.key('Alpha'), 'C:\\Work\\Alpha');
+    const report = (state: string) => ({ lead: `l-${state}`, state });
+    w.store.cos.take({ type: 'cos', cos: { project: 'C:\\Work\\Alpha', goals: [{ reports: [report('late'), report('fresh')] }, { reports: [report('late')] }] } });
+    const entry = await vi.waitFor(() => alpha().querySelector<HTMLButtonElement>('button[title^="Chief of Staff"]') ?? Promise.reject(new Error('no entry yet')));
+    expect(entry.textContent).toBe('Chief of Staff… 2 late');
+    entry.click();
+    expect(runsLink.cos.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha' });
+    runsLink.cos.value = null;
+    release();
+    w.store.cos.connect(null, []);
+  });
+
   it('shows no run line or presets while the supervisor keeps no playbooks', async () => {
     const { s } = await withRuns();
     connectRuns(null, []);

@@ -96,6 +96,15 @@
              50 git versions (scripts\repo-safety\plan_load.py, fresh each run); from the plan
              chip's click to the timeline strip drawn with them (cold, then 4 cached opens); a scrub
              (End, then 20 arrow keys) to each point's board drawn, its git spawns, the strip's slots
+    cosidle  the Chief of Staff plan's CS5: 3 Claude stand-ins at their prompt (claude-transcripts
+             --idle-after 5) in one project whose docs\BUILD-PLAN.md is a v2 plan of 12 tickets owned
+             by 3 leads, none reporting (ui-perf.mjs cosfolder: the goal's folder, no report file).
+             The Build Map opened on its chip shows the Graph view (CS8: its kaava:cosgraph first
+             render); the page left unfocused 10 s (0 frames wanted), then the supervisor's switches
+             as idlewake counts them (Wake CS5: 0 cos wakeups)
+    cosrun   CS6: cosidle's load with the 3 stand-in leads appending a report line a minute
+             (ui-perf.mjs cosleads, beside the run: no Claude); the UI's and the supervisor's CPU with
+             the Graph view shown, then with the board closed (CS8: its re-renders)
   The cases with git spawns (reviewscrub, reviewbig, idlebanner, runidle, plantimeline) run their
   scratch supervisor with KAAVA_GIT_STATS=1: a `git spawn <ms> <call>` line on its stderr for each.
 
@@ -268,7 +277,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cosrun') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -710,6 +719,10 @@ $loads = @{
   peekgrid = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
   # C17: one shell in plan_load.py's repository (50 versions of docs\BUILD-PLAN.json).
   plantimeline = @{ Spec = 'idle'; Sessions = 1; Wait = 3; PlanRepo = $true; GitStats = $true }
+  # CS5, CS6: 3 stand-ins at their prompt in one project with the Chief of Staff's v2 plan and goal
+  # folder (Cos: ui-perf.mjs cosfolder); cosrun's stand-in leads append a line every CosLeads s.
+  cosidle  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; Wake = 'CS5' }
+  cosrun   = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; CosLeads = 60 }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
@@ -912,7 +925,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
   $state = Join-Path $run 'state'
   if ($kase -eq 'startup' -and $StartupState) { Copy-Item -Path (Join-Path $StartupState '*') -Destination $state -Recurse -Force }
   $L = $loads[$kase]
-  $sup = $null; $p = $null; $g = $null
+  $sup = $null; $p = $null; $g = $null; $leads = $null
   # Native programs' stderr is not an error here: exit codes are checked.
   $ErrorActionPreference = 'Continue'
   $errFile = Join-Path $run 'driver.err'
@@ -957,6 +970,8 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       New-Item -ItemType Directory -Force $folders | Out-Null
       $env:UI_PERF_CWDS = $folders -join ';'
       if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }
+      # cosidle, cosrun: the Chief of Staff's v2 plan and goal folder (no report file yet).
+      if ($L.Cos) { "  cos: " + (node $driver cosfolder $folders[0]) }
     }
     # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).
     if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }
@@ -1046,6 +1061,12 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if ($L.Plan) { $argv += @('--plan-file', $planFile) }
       # -ProfiledPair: the run's threads sampled while the driver runs (Get-RunThreads).
       $tp = if ($ProfiledPair) { @{ Lines = [Collections.Generic.List[string]]::new(); Clock = [Diagnostics.Stopwatch]::StartNew(); Next = 0.0; Procs = @{}; Names = @{}; Wv2 = (Join-Path $run 'wv2') } } else { $null }
+      # cosrun: the stand-in leads append their report lines beside the driver (no Claude; no window).
+      if ($L.CosLeads) {
+        $leadsSecs = $secs + 120
+        $leads = Start-Process -FilePath $node -ArgumentList (Join-Args @($driver, 'cosleads', (Join-Path $run "p\$($L.Folders[0])"), '--seconds', "$leadsSecs", '--every', "$($L.CosLeads)")) -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $run 'cosleads.out') -RedirectStandardError (Join-Path $run 'cosleads.err')
+        [void]$script:OurPids.Add([uint32]$leads.Id)
+      }
       # The driver runs beside the guard, which keeps polling until it exits.
       $dp = Start-Process -FilePath $node -ArgumentList (Join-Args $argv) -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
       $null = $dp.Handle # without this, Windows PowerShell loses the exit code
@@ -1068,6 +1089,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if ($driven -and $L.Wake) { Measure-Switches $sup $g $run (Join-Path $Out "$name.json") $label $round $L.Wake $(if ($L.GitStats) { Join-Path $state 'supervisor.err' } else { '' }) $true }
     }
   } finally {
+    if ($leads) { Stop-Process -Id $leads.Id -Force -ErrorAction SilentlyContinue; $leads = $null }
     if ($p) {
       if ($g) { Step-Guard $g 'stop' }
       Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit(10000) | Out-Null

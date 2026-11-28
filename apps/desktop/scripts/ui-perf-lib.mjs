@@ -708,3 +708,61 @@ export function webviewKind(commandLine) {
   if (t === 'crashpad-handler') return 'crashpad';
   return t;
 }
+
+// ---- The Chief of Staff's cases (docs/plans/2026-11-28-chief-of-staff-teams.md, §6: CS5, CS6, CS8) ----
+
+/** The Chief of Staff cases and their gates: cosidle (CS5: 3 leads, none reporting) and cosrun (CS6). */
+export const COS_CASES = { cosidle: 'CS5', cosrun: 'CS6' };
+
+/** The stand-in leads (the plan's 3 leads), each owning a third of the tickets. */
+export const COS_LEADS = ['kaava-supervisor-lead', 'kaava-desktop-lead', 'kaava-docs-lead'];
+
+/** The goal's folder the cases' plan names (relative to the project, `/`-separated). */
+export const COS_GOAL = 'docs/cos/harness-goal';
+
+/**
+ * The cases' plan, `docs/BUILD-PLAN.md` in schema v2 (§3.1): one spec phase of `tickets` tickets in
+ * 3 areas, each owned by a lead in turn, a chain of 3 per area (`after`), the first area's first two
+ * done, one working per lead, the rest not started; a `cos` block naming the goal's folder.
+ */
+export function cosPlanMd({ tickets = 12, leads = COS_LEADS } = {}) {
+  const areas = ['supervisor', 'desktop', 'docs'];
+  const tasks = [];
+  for (let i = 0; i < tickets; i++) {
+    const id = `T${String(i + 1).padStart(2, '0')}`;
+    const k = i % leads.length;
+    const before = i >= leads.length ? `T${String(i + 1 - leads.length).padStart(2, '0')}` : null;
+    const state = i < 2 ? 'done' : i < 2 + leads.length ? 'working' : 'not_started';
+    tasks.push({ id, phase: 'S1', name: `Made-up ticket ${i + 1}`, state, area: areas[k % areas.length], size: 'M', owner: leads[k], ...(before ? { after: [before] } : {}), ticket: `${COS_GOAL}/tickets/${id}.md` });
+  }
+  const plan = { schema: 'kaava.build-plan/2', title: 'Harness goal', cos: { folder: COS_GOAL, integration: 'cos/harness-goal' }, phases: [{ id: 'S1', name: 'Harness goal (spec)', spec: `${COS_GOAL}/spec.md` }], tasks };
+  return `# Build plan (the harness's Chief of Staff cases)\n\n\`\`\`json\n${JSON.stringify(plan, null, 2)}\n\`\`\`\n`;
+}
+
+/** The goal folder's files for a plan of `tickets` tickets: its spec and one ticket file each (path → text). */
+export function cosFolderFiles({ tickets = 12 } = {}) {
+  const files = { [`${COS_GOAL}/spec.md`]: '# Spec (made up)\n' };
+  for (let i = 0; i < tickets; i++) {
+    const id = `T${String(i + 1).padStart(2, '0')}`;
+    files[`${COS_GOAL}/tickets/${id}.md`] = `# ${id} (made up)\n\n## Goal\n\nMade up.\n`;
+  }
+  return files;
+}
+
+/**
+ * Stand-in lead `lead`'s report line number `n` (§3.4) at `at` (Unix ms): its first `started`, then
+ * a `done` every third line, else a heartbeat, each with its running count. One line, newline ended.
+ */
+export function cosReportLine(lead, n, at) {
+  const kind = n === 0 ? 'started' : n % 3 === 0 ? 'done' : 'heartbeat';
+  const ticket = `T${String((n % 12) + 1).padStart(2, '0')}`;
+  return `${JSON.stringify({ v: 1, at: new Date(at).toISOString(), lead, kind, ...(kind === 'heartbeat' ? {} : { ticket }), outcome: 'made up', running: 1 + (n % 2), out: 3 })}\n`;
+}
+
+/** The `kaava:cosgraph` measures (CS8) as the page lists them: the first render's ms, then the re-renders'. */
+export function cosGraphMeasures(entries) {
+  const g = entries.filter((e) => e.name === 'kaava:cosgraph');
+  if (g.length === 0) return null;
+  const rest = g.slice(1).map((e) => e.duration);
+  return { firstMs: +g[0].duration.toFixed(1), rerenders: rest.length, rerenderMaxMs: rest.length ? +Math.max(...rest).toFixed(1) : null, nodes: g[0].detail?.nodes ?? null, tickets: g[0].detail?.tickets ?? null };
+}

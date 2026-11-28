@@ -5,11 +5,14 @@
 // at a time** (Accept, Not now, Never for this) and the **Effect** line (only from 2 runs per level).
 //
 // Every button fills the composer (R2, CS1), except two: an offer's dismissal (a row in Kaava's
-// `state.db`), and a brief tweak's Accept, which opens the agent-files preview with that role body's
-// addendum (lane CS-B's flow: one Approve, and Undo). Nothing is accepted on its own. No timer.
+// `state.db`), and a brief tweak's Accept, which saves the note into the saved team's nodes (its
+// `notes`, Team Builder's own save: `playbook_save` of that team) and opens the agent-files preview
+// with that role body's addendum (lane CS-B's flow: one Approve, and Undo). Nothing is accepted on
+// its own. No timer.
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import type { RunsLink, TeamSpec } from '../runs';
+import type { PlaybookInfo, RunsLink, TeamSpec } from '../runs';
+import { savePreset } from '../state/runs';
 import { acks, cosOf, effectWords, goalOf, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
@@ -45,21 +48,28 @@ export function LeewayChip(p: CosProps): JSX.Element | null {
   );
 }
 
-type Node = TeamSpec['lead'] & { role?: string; notes?: string };
+type Node = TeamSpec['lead'];
+const join = (a: string | undefined, b: string): string => (a ? `${a}\n${b}` : b);
 
-/** The team with `text` added to the notes of every node of `role` (null: no node has it). */
+/** The team with `text` added to the notes of every node and subagent pick of `role` (null: none has it). */
 export function withNote(spec: TeamSpec, role: string, text: string): TeamSpec | null {
   let hit = false;
   const add = (n: Node): Node => {
-    if (n.role !== role) return n;
-    hit = true;
-    return { ...n, notes: n.notes ? `${n.notes}\n${text}` : text };
+    const picks = n.picks?.map((p) => (p.role === role ? ((hit = true), { ...p, notes: join(p.notes, text) }) : p));
+    const own = n.role === role;
+    hit ||= own;
+    return { ...n, ...(own ? { notes: join(n.notes, text) } : {}), ...(picks ? { picks } : {}) };
   };
   const out = { ...spec, agent_files: true, lead: add(spec.lead), teams: spec.teams.map(add) };
   return hit ? out : null;
 }
 
 type FilesComponent = typeof import('./AgentFiles').AgentFiles;
+
+/** The saved team `info` again with tree `spec` (its steps as saved): Team Builder's save, by its id. */
+export function saveTeam(info: PlaybookInfo, spec: TeamSpec): void {
+  savePreset(info.id, JSON.stringify({ schema: 'kaava.playbook/1', name: info.name, ...(info.project ? { project: info.project } : {}), team: spec, steps: info.steps }, null, 2));
+}
 
 export function CosFoot(p: CosProps): JSX.Element | null {
   cosStyles();
@@ -85,6 +95,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
       return;
     }
     hide(o.id);
+    if (team) saveTeam(team.info, spec);
     void import('./AgentFiles').then((m) => setFiles({ C: m.AgentFiles, spec }));
   };
   const Files = files?.C;

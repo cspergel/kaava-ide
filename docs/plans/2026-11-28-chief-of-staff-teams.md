@@ -1,6 +1,6 @@
 # Chief of Staff: from a goal to a running, logically shaped team (plan)
 
-**Status:** planned 2026-11-28 on main `cd13187`. Docs only; nothing here is built. The questions at the end were all answered "yes" on 2026-11-28: each recommended answer is decided.
+**Status:** planned 2026-11-28 on main `cd13187`. The base flow is built (lanes CS-A, CS-B and CS-C, then the joint lane: see "As built: the joint lane" in §7); Part S is not. The questions at the end were all answered "yes" on 2026-11-28: each recommended answer is decided.
 
 **Credit.** The working pattern comes from Matt Pocock's skills (github.com/mattpocock/skills, MIT licence):
 - `in-progress/chief-of-staff`;
@@ -511,6 +511,7 @@ They are rendered by `agent_files.rs` per `TeamNode.role` (new field: `architect
 - **The playbook runner.** It gains `when: questions_done | team_approved | reviews_read` (forward-compatible, as the existing `when`).
 - **Agent files.** `TeamNode.role?`, `TeamNode.notes?` and `TeamSpec.architect?` (`{ model: opus | fable, effort?: high | xhigh | max }`; anything below Opus high is refused by `check_team`). Agent-file previews render the role bodies.
 - **The bridge** (CP9) takes `watch_cos` read-only. It refuses `set_cos_folder`, `questions_reply` and `offer_dismiss`. The every-variant tests and `bridge_role.rs` are updated, and the relay forwards none of it.
+  - **As built (2026-11-28): the phone refuses `watch_cos` too**, as it refuses every Chief of Staff message, and the joint lane left it so. **Open note:** `watch_cos` could later be allowed for the phone, read-only. It sends only what the folder holds (no write, no typing), so it fits CP9's read-only role. It would need the phone's own view of the Build Map's Graph and lead lines, a size check of the `cos` message on the relay, and the every-variant and `bridge_role.rs` tests changed with it. Until a phone plan asks for it, it stays refused.
 - **Fixtures:** `fixtures/cos_msgs.json`, both ways, with the v1-client test as in every plan.
 
 **Schema:** one migration, numbered at merge: `cos_folders (project, folder)`, `cos_offers (project, id, state, at)`. Both plain: paths and ids only.
@@ -621,6 +622,58 @@ The contract comes first: lane A's **CS-A0** lands the fixture (`fixtures/cos_ms
    - `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` caps a session;
    - a team lead subagent can start its own implementers (the depth of 3).
    - how `/goal`'s verdicts appear in the transcript (for showing the goal's state).
+
+### As built: the joint lane (2026-11-28, on main `240c7b9`, lanes CS-A, CS-B and CS-C merged)
+
+The joint lane wired the seams the three lanes left. Each seam has a test that fails without it: each was checked by hand-mutating the wiring and watching the test fail.
+
+**The preset, end to end.** `builtin:cos` now turns ready through the supervisor (`tests/cos_run_e2e.rs`, with the fake Claude and no real Claude):
+- **`questions_done:<id>`:** `cos::questions::reply` (the `questions_reply` handler) tells `RunHub::questions_done(id, at)` when the block it read parses and says `"done": true`. A round, or a damaged block, is not the fact. The fact comes from the panel's read, so it needs the questions panel open, or a click on its Read again. The fake Claude's new `say-hex` command writes the lead's reply.
+- **`team_approved`:** `agent_files::write` now also says which project's team the user approved (an out parameter; its body, which `parity_claude.rs` reads, is unchanged). The `agent_files_write` handler then tells `RunHub::team_approved(key, now)`. An Undo, Stop using them, or a refused write is not an approval. A preview alone is not one either (the e2e test checks this).
+- **`reviews_read`:** `CosHub::on_reviews` is told, at each build, a goal whose Standards and Spec reviews are both there and each block read whole (`cos::watch::reviews_at`; the time is the newer file's). The server feeds it to `RunHub::reviews_read`. It is read only while a client watches the folder (`watch_cos`), as the rest of the folder is.
+
+**The desktop's seams.**
+- **The sheet reads the project's saved settings.** `CosStart` watches the folder while it is open and starts from the saved folder and heartbeat. It uses the saved leeway level too, except on a project's **first** run: no goal in its folder yet means Ask (question 9). It sends `set_cos_folder` only for a change from what is saved. The interview prompt names the folder chosen.
+- **`cos.setLeads`:** once the lead's tab is known, the sheet names it (`kaava-lead`, with a client-only `since` time that is never sent). The Graph view's lead lines and its composer fills (Nudge, Ask for a status, Re-scout) then target that tab.
+- **An accepted brief-tweak offer** adds its note to every saved-team node and subagent pick of the offer's role (`TeamNode.notes`, `SubagentPick.notes`). It saves the team through Team Builder's own save (`savePreset`, `playbook_save` of the same id, its steps as saved). It also opens the agent-files preview, as before.
+- **`{root}`:** the role bodies (`fixtures/cos_roles.md`) and the build and interview prompts name the Chief of Staff folder (`{root}`: the goal folder's parent) rather than `docs/cos`, so a project's own folder works. CS-A's fixture shape test holds the placeholder and that no body names `docs/cos`. The Studio preset's built-in text (`builtin:cos` in `format.rs`) still says `docs/cos`: the sheet's prompts are the ones the flow fills.
+- **"No reports yet" has its grace.** A lead with no report file reads "starting · the first report is due by 14:12" for its first heartbeat (N minutes), with no Ask for a status. It reads "no reports yet" only after that. The start is the sheet's pick of the lead, else when this client first saw the lead, so a restarted Kaava never says it early. As with lateness, it is computed when the view renders (the event clock), never on a timer.
+- **Mission Control:** each project's run row has **Chief of Staff…**, opening its sheet, while the supervisor lists `cos`. It shows "N late", the count of leads the supervisor marked late in the `cos` message already kept. No watch or timer is added for it: a project whose folder no view watches shows no count.
+- **Drill-down, on demand:** a picked ticket in the Graph view gets **Peek**, the existing Peek of its implementer's tab: the tab on the ticket's branch, from the plan's merge check, or one whose worktree names the ticket. It also gets **Show subagents**: the lead tab's Spy children, those on the ticket's branch or naming it (else all), listed only on the click.
+
+**The load-flaky watcher test** (`cos::watch::tests::a_report_line_reaches_the_watcher_and_idle_costs_nothing`). Under load it found a real fault: the coalescing measured `MIN_GAP` from a build's **end**. A change during a slow build could start the next build as soon as that build ended, so starts could come closer than 500 ms apart. The gap now counts from the build's **start** (`next_due`). The test keeps all it proves:
+- builds begin at least `MIN_GAP` apart, read from the hub's record of build starts, and no more than 2 a second over the burst's real window;
+- idle costs nothing: no build, and no message, over 2 s once the watch has settled (it waits for a quiet second rather than a fixed sleep);
+- latency: the median of three appends is seen within a second, reading only the appended bytes.
+
+A new test checks the coalescing on a made-up clock with builds that take 0, 300 and 700 ms: starts at least `MIN_GAP` apart, each change built within `SETTLE + MIN_GAP`, and the last change always built.
+
+**The harness.**
+- `scripts/ui-perf.ps1` has two new cases, both with stand-ins only:
+  - `cosidle` (CS5): 3 Claude stand-ins at their prompt, in a project with a v2 plan of 12 tickets and 3 leads, none reporting (`ui-perf.mjs cosfolder`). The Graph view is open, then the page is left unfocused 10 s. Then the supervisor's switches are counted (Wake `CS5`).
+  - `cosrun` (CS6): the same project, with 3 stand-in leads each appending a report line a minute (`ui-perf.mjs cosleads`, a node process the run starts and stops). It measures the UI's and the supervisor's CPU with the board shown, then with it closed.
+- The Graph view times each render as the measure **`kaava:cosgraph`**: from the render's start to its DOM committed, with its tickets and nodes and whether it was the first. Both cases read it as CS8's first render and re-renders (`ui-perf-lib.mjs cosGraphMeasures`).
+- The scripts parse, and their pure parts are unit-tested. **No measuring series was run** (they open windows).
+
+**The bundle** (K7, gzip 9): main JS 185.59 of 190 KB. `BuildMapGraph` 4.26 of 5, `CosBoard` 2.70 of 3, `cosFill` 3.68 of 4, `CosStart` 2.98 of 6, `teamShape` 1.54 of 3, `BuildMap` 9.98 of 12. TeamBuilder is unchanged at 9.42 of 10: nothing was added to it.
+
+**Gates now covered:**
+- CS1, CS2 and CS3: kept, and the preset's e2e types nothing but the step sent.
+- CS4: kept.
+- CS5 and CS6: the harness cases exist; the recording is still to be made.
+- CS7: kept.
+- CS8: the CDP mark exists. jsdom holds the DOM cap and a loose time; the budgets are for the real app's recording.
+- CS9: a report line reaches the watcher within a second (median of 3) in the unit test; the panel's ≤ 300 ms is still to be measured in the real app.
+- CS10: now with the grace period.
+- CS11: the bundle, as above.
+- CS13: kept, with `{root}`.
+
+**Still to do: hands-on and recording.**
+- The H-CS checks above, with the user's OK for real Claude and the plugin side-cost warning first.
+- A measuring series of `cosidle` and `cosrun` against a baseline bin: CS5's 0 wakeups and 0 frames, CS6's +0.05 and +0.1, and CS8's 50 ms and 16 ms from `kaava:cosgraph`.
+- CS9's questions panel ≤ 300 ms after a turn's end, in the real app.
+- The recording items of H-CS 8.
+- DESIGN §5 and §7d are not updated yet.
 
 ## Part S: Smart mode (a later phase, estimated separately)
 

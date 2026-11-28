@@ -45,14 +45,21 @@ export const skillsFound = (names: readonly string[]): string[] => SKILLS.filter
 /** The block's shape, as the interview prompt shows it (§3.3). */
 export const QUESTIONS_EXAMPLE = '{"round": 1, "questions": [{"n": 1, "q": "…", "recommended": "…", "why": "…"}], "done": false, "summary": null}';
 
-/** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them). */
-export function interviewPrompt(goal: string, skills: readonly string[] = []): string {
+/** The Chief of Staff folder of goal folder `folder` (`<root>/<slug>`, §3.0). */
+export function rootOfGoal(folder: string): string {
+  const f = folder.replace(/\/+$/, '');
+  const i = f.lastIndexOf('/');
+  return i > 0 ? f.slice(0, i) : DEFAULT_ROOT;
+}
+
+/** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder. */
+export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT): string {
   const use = skills.includes('grilling') ? ' Use your grilling skill for the rounds, in the format below.' : '';
   return [
     `You are the Chief of Staff for this goal: ${goal.trim()}. You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
     `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up yourself (start a read-only subagent if needed); ask me only for decisions.`,
     `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm.`,
-    'Read docs/cos/log/index.md first if it exists.',
+    `Read ${root}/log/index.md first if it exists.`,
   ].join('\n\n');
 }
 
@@ -101,6 +108,7 @@ export interface GoalLoop {
 /** §4.2: the lead's build prompt for team `spec` (a Chief of Staff team: `spec.cos`), plan phase `phase`. */
 export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skills: readonly string[] = []): string {
   const folder = spec.cos?.folder ?? DEFAULT_ROOT;
+  const root = spec.cos ? rootOfGoal(folder) : DEFAULT_ROOT;
   const integration = spec.cos?.integration ?? "this worktree's branch";
   const level = spec.leeway ?? 'ask';
   const l = LEEWAY[level];
@@ -111,10 +119,10 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
   return `${goal}${[
     `Build the spec in ${folder} through its tickets in docs/BUILD-PLAN.md (phase ${phase}). Work on ${integration}: it is the integration branch.`,
     `Loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within ${total} agents out and ${parallel} at once; each works in its own worktree. When one reports done, have kaava-merger merge its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier.`,
-    'Before the first implementer, have the scouts write or refresh docs/cos/context/ (the sections named in the tickets). Use kaava-architect only for cross-cutting design, ambiguity or a high blast radius.',
+    `Before the first implementer, have the scouts write or refresh ${root}/context/ (the sections named in the tickets). Use kaava-architect only for cross-cutting design, ambiguity or a high blast radius.`,
     `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>" or "no <id>: …".`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
-    'Keep docs/cos/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into docs/cos/log/retros/.',
+    `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,
     'Never merge into main, never push, and ask me before anything outside the spec.',
   ].join('\n\n')}`;
 }

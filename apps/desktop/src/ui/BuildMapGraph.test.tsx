@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { PlanMsg } from '../plan';
+import { connectRuns, runsLink } from '../runs';
 import type { CosMsg } from '../state/cos';
 import { mount } from '../testing/render';
 import { world, type World } from '../testing/status-world';
@@ -102,7 +103,10 @@ describe('the Graph view', () => {
     const s = setup();
     const g = await open(s);
     const leads = await until(() => (g.querySelectorAll('.cg-leads li').length >= 4 ? [...g.querySelectorAll<HTMLElement>('.cg-leads li')] : null), 'leads');
-    expect(leads.map((l) => l.dataset.state)).toEqual(['fresh', 'late', 'ended_no_final', 'none', undefined]);
+    // A lead with no file yet is "starting" for its first heartbeat (the grace), with nothing to ask.
+    expect(leads.map((l) => l.dataset.state)).toEqual(['fresh', 'late', 'ended_no_final', 'starting', undefined]);
+    expect(leads[3].textContent).toContain('starting · the first report is due by');
+    expect(leads[3].querySelector('button')).toBeNull();
     expect(leads[1].textContent).toContain('report late (no line since');
     expect(leads[0].querySelector('button')).toBeNull(); // fresh: nothing to ask
     leads[1].querySelector('button')!.click();
@@ -110,6 +114,41 @@ describe('the Graph view', () => {
     expect(s.w.store.composer.mode.value).toBe('ask');
     expect(s.compose).not.toHaveBeenCalled();
     expect(s.w.store.plans.open.value).toBeNull(); // the board makes way for the composer
+  });
+
+  it('says "no reports yet" only N minutes after the lead started, from the next message on (no timer)', async () => {
+    const s = setup();
+    const at = COS.cos.at as number;
+    s.w.store.cos.setLeads(s.w.key('App'), [{ lead: 'kaava-docs-lead', session_id: 3, since: at - 9 * 60_000 }]);
+    const g = await open(s);
+    const docs = (): HTMLElement => [...g.querySelectorAll<HTMLElement>('.cg-leads li')].find((l) => l.textContent?.startsWith('kaava-docs-lead'))!;
+    await until(() => docs(), 'the docs lead');
+    expect(docs().dataset.state).toBe('starting');
+    vi.setSystemTime(at + 60_000); // 10 minutes (the heartbeat) after its start
+    s.w.store.cos.take({ ...COS, cos: { ...COS.cos } });
+    await until(() => docs()?.dataset.state === 'none', 'no reports yet');
+    expect(docs().textContent).toContain('no reports yet');
+    expect(button(docs(), 'Ask for a status')).toBeDefined();
+  });
+
+  it('drills down on demand: Peek of the implementer tab, and Show subagents of the lead', async () => {
+    const s = setup();
+    const peek = vi.fn();
+    (s.w.actions as { peek?: unknown }).peek = { show: peek, open: { value: null } };
+    s.w.store.cos.setLeads(s.w.key('App'), [{ lead: 'kaava-lead', session_id: 1 }]);
+    // Tab 2 works on T02's branch (the plan's merge check names it).
+    s.w.store.sessions.value = s.w.store.sessions.value.map((f) => (f.id === 2 ? { ...f, worktree: 'worktree-agent-a2' } : f));
+    s.w.store.children.value = new Map([[1, [{ id: 'a2', name: 'T02 schema', role: 'subagent' as const, word: 'Working', agentType: 'kaava-supervisor-impl-1' }, { id: 'a9', name: 'other work', role: 'subagent' as const }]]]);
+    const g = await open(s);
+    (g.querySelector('[data-task="T02"]') as HTMLButtonElement).click();
+    const p = await until(() => button(g, 'Peek'), 'Peek');
+    expect(g.querySelector('[aria-label="Subagents"]'), 'nothing listed before the click').toBeNull();
+    p.click();
+    expect(peek).toHaveBeenCalledWith(2, expect.anything(), 'card', false);
+    button(g, 'Show subagents')!.click();
+    const list = await until(() => g.querySelector<HTMLElement>('[aria-label="Subagents"]'), 'subagents');
+    expect([...list.querySelectorAll('li')].map((l) => l.textContent)).toEqual(['T02 schema · kaava-supervisor-impl-1 · Working']);
+    expect(s.compose).not.toHaveBeenCalled();
   });
 
   it('offers Re-scout for a stale ticket, and Nudge while the lead is idle with tickets ready', async () => {
@@ -145,6 +184,12 @@ describe('the Graph view', () => {
     const first = performance.now() - t0;
     expect(g.querySelectorAll('[data-task]')).toHaveLength(60);
     expect(s.root.querySelector('section.bm-sheet')!.querySelectorAll('*').length).toBeLessThanOrEqual(900);
+    // CS8's CDP mark: each render timed as kaava:cosgraph, the first one saying so, with its size.
+    const marks = performance.getEntriesByName('kaava:cosgraph') as PerformanceMeasure[];
+    const last = marks.at(-1)!;
+    expect(last.detail).toMatchObject({ tickets: 60 });
+    expect((last.detail as { nodes: number }).nodes).toBeGreaterThan(60);
+    expect(marks.some((m) => (m.detail as { first: boolean }).first)).toBe(true);
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'requestAnimationFrame'] });
     const before = graphCounters.graph;
     const t1 = performance.now();
@@ -201,6 +246,34 @@ describe('the leeway chip, the cards and the Effect line', () => {
     button(next, 'Accept')!.click();
     await until(() => s.root.textContent?.includes('No saved team for this project'), 'note');
     expect(s.compose).not.toHaveBeenCalled();
+  });
+
+  it("a brief tweak, accepted, saves its note into the saved team's role (Team Builder's save) and previews the files", async () => {
+    const s = setup();
+    const runSent: Array<Record<string, unknown>> = [];
+    connectRuns((m) => runSent.push(m as never), ['playbooks', 'agent_files']);
+    const pick = { role: 'implementer' as const, notes: 'keep it small' };
+    const team = { name: 'Chief of Staff · offline-reading', lead: { label: 'Chief of Staff', subagents: [], tab: true }, teams: [{ label: 'Supervisor lead', subagents: ['impl 1', 'impl 2'], picks: [pick, { role: 'implementer' as const }], tab: false, role: 'team_lead' as const }], limits: { total: 6, parallel: 2 }, agent_files: true };
+    const steps = [{ id: 'lead', to: 'new', mode: 'ask' as const, effort: 'high' as const, when: 'now', text: 'Lead.' }];
+    runsLink.playbooks.value = [{ id: 'p-team', name: team.name, steps, builtin: false, updated: 1, project: 'C:\\Work\\App', team }];
+    try {
+      await open(s);
+      const first = await until(() => s.root.querySelector<HTMLElement>('[data-offer]'), 'offer');
+      button(first, 'Not now')!.click();
+      const r3 = await until(() => s.root.querySelector<HTMLElement>('[data-offer="R3"]'), 'the brief tweak');
+      button(r3, 'Accept')!.click();
+      const save = await until(() => runSent.find((m) => m.type === 'playbook_save'), 'the save');
+      expect(save.id).toBe('p-team');
+      const saved = JSON.parse(save.text as string);
+      const text = "implementers: run the crate's tests, not the workspace's";
+      expect(saved.team.teams[0].picks).toEqual([{ role: 'implementer', notes: `keep it small\n${text}` }, { role: 'implementer', notes: text }]);
+      expect(saved.team.teams[0].notes, 'the team lead is not an implementer').toBeUndefined();
+      expect([saved.name, saved.project, saved.steps]).toEqual([team.name, 'C:\\Work\\App', steps]);
+      expect(s.compose).not.toHaveBeenCalled();
+    } finally {
+      runsLink.playbooks.value = [];
+      connectRuns(null, []);
+    }
   });
 
   it('an environment offer, accepted, fills the composer for the lead', async () => {

@@ -84,8 +84,35 @@ describe('the Chief of Staff sheet', () => {
       { type: 'set_cos_folder', project: 'C:\\Work\\App', folder: 'notes/cos', leeway: 'plan' },
       { type: 'spawn_isolated', cwd: 'C:\\Work\\App', name: 'kaava-cos-add-offline-reading-with-resume', cols: 120, rows: 32 },
     ]);
-    expect([w.store.composer.text.value, w.store.composer.awaitingTab.value]).toEqual([interviewPrompt(GOAL), true]);
+    expect([w.store.composer.text.value, w.store.composer.awaitingTab.value]).toEqual([interviewPrompt(GOAL, [], 'notes/cos'), true]);
+    expect(w.store.composer.text.value).toContain('Read notes/cos/log/index.md first');
     expect(compose).toEqual([]);
+  });
+
+  it("starts from the project's saved folder and level (a first run at Ask), and tells the Build Map the lead's tab", async () => {
+    const { w, s } = await open();
+    const cosSent: Array<Record<string, unknown>> = [];
+    w.store.cos.connect((m) => cosSent.push(m), ['cos']);
+    expect(cosSent, 'the sheet watches the folder while open').toEqual([{ type: 'watch_cos', project: 'C:\\Work\\App' }]);
+    const cos = server('cos') as { cos: Record<string, unknown> };
+    // Its first run: a level saved, but no goal in the folder yet, so Ask; the folder as saved.
+    w.store.cos.take({ type: 'cos', cos: { ...cos.cos, folder: 'notes/cos', goals: [] } } as never);
+    await vi.waitFor(() => expect(q<HTMLInputElement>(s, 'input[aria-label="Folder"]').value).toBe('notes/cos'));
+    expect(q<HTMLSelectElement>(s, 'select[aria-label="Leeway"]').value).toBe('ask');
+    // A later run: the saved level (Plan, then go) and heartbeat.
+    w.store.cos.take({ type: 'cos', cos: { ...cos.cos, folder: 'notes/cos' } } as never);
+    await vi.waitFor(() => expect(q<HTMLSelectElement>(s, 'select[aria-label="Leeway"]').value).toBe('plan'));
+    input(q(s, 'input[aria-label="Goal"]'), 'offline reading');
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    expect(sent.filter((m) => m.type === 'set_cos_folder'), 'as saved: nothing to set').toEqual([]);
+    expect(w.store.cos.leads(w.key('App'))).toMatchObject([{ lead: 'kaava-lead', session_id: 1 }]);
+    // The watch again with the lead's tab (without the client-only time).
+    await vi.waitFor(() => expect(cosSent.at(-1)).toEqual({ type: 'watch_cos', project: 'C:\\Work\\App', leads: [{ lead: 'kaava-lead', session_id: 1 }] }));
+    w.store.plans.byProject.value = new Map([[w.key('App'), server('plan_v2') as unknown as PlanMsg]]);
+    await vi.waitFor(() => expect((byRole(s, 'button', 'Shape the team')[0] as HTMLButtonElement).disabled).toBe(false));
+    byRole(s, 'button', 'Shape the team')[0].click();
+    expect(runsLink.team.value!.shaped).toMatchObject({ leeway: 'plan' });
+    w.store.cos.connect(null, []);
   });
 
   it("reads each round when the lead's turn ends; Answer and Confirm only fill the composer", async () => {

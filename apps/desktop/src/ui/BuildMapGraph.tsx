@@ -9,11 +9,19 @@
 // is Idle), **Ask for a status** (a lead late, silent, or ended without a final report), **Re-scout**
 // (a ticket's stale or missing pack sections). Kaava never starts an implementer: that's the lead's.
 //
+// **Drill-down, on demand only** (§2.4): a picked ticket's **Peek** opens its implementer's screen
+// when that is a tab (the existing Peek), and **Show subagents** lists the lead tab's Spy children
+// for it (the Spy's list, already kept; read on the click, never a feed).
+//
+// **CS8's mark:** each render is timed, from its start to its DOM committed, as the performance
+// measure `kaava:cosgraph` (detail: its tickets and nodes, whether it was the first), for the
+// harness's CDP read in the real app (scripts/ui-perf.ps1 cosidle, cosrun). No timer, no frame asked.
+//
 // Static (CS5): no timer; it renders on its signals only (a plan or cos message, a tab's state
 // turning), and lateness is computed then against the event clock. A lazy chunk: types only from
 // the main bundle, its words from state/cosView.ts.
 import type { JSX } from 'preact';
-import { useMemo, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { RunsLink } from '../runs';
 import type { Plan } from '../state/buildmap';
 import { cosOf, goalOf, say } from '../state/cosView';
@@ -23,6 +31,7 @@ import type { Actions, Store } from '../state/store';
 import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { cosStyles } from './cos-css';
 import { clockTime } from './names';
+import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
 
 export interface GraphProps {
@@ -41,13 +50,29 @@ export interface GraphProps {
 /** How often it rendered (tests' counter: only its own signals render it). */
 export const graphCounters = { graph: 0 };
 
+/** The most `kaava:cosgraph` measures kept: older ones are cleared (a long session's timeline stays small). */
+const MARKS_KEPT = 200;
+
+/** When the client first saw each lead (`project\nlead`): its "no reports yet" grace, lacking the sheet's pick. */
+const seen = new Map<string, number>();
+
 export function GraphView(p: GraphProps): JSX.Element {
   cosStyles();
   graphCounters.graph++;
+  const t0 = performance.now();
+  const box = useRef<HTMLDivElement>(null);
+  const firstRender = useRef(true);
+  // CS8: this render's time, once its DOM is committed (before the paint; nothing scheduled).
+  useLayoutEffect(() => {
+    if (performance.getEntriesByName('kaava:cosgraph').length >= MARKS_KEPT) performance.clearMeasures('kaava:cosgraph');
+    performance.measure('kaava:cosgraph', { start: t0, end: performance.now(), detail: { first: firstRender.current, tickets: box.current?.querySelectorAll('[data-task]').length ?? 0, nodes: box.current?.querySelectorAll('*').length ?? 0 } });
+    firstRender.current = false;
+  });
   const { store, actions, project, folder } = p;
   useCosWatch(store, project, folder);
   const [phase, setPhase] = useState<string | undefined>(undefined);
   const [sel, setSel] = useState<string | null>(null);
+  const [subs, setSubs] = useState(false);
   const cos = cosOf(store.cos.byProject.value.get(project));
   const pc = (p.raw.cos ?? {}) as { folder?: string; integration?: string };
   const goal = cos ? goalOf(cos, pc.folder) : undefined;
@@ -61,6 +86,12 @@ export function GraphView(p: GraphProps): JSX.Element {
   const g = graphView(p.plan, tasks, fr, {
     cos, ...(goal ? { goal } : {}), now, clock: clockTime, ...(caps ? { caps } : {}), ...(phase ? { phase } : {}),
     tabWorking: (lead) => states.get(tabs.get(lead) ?? -1)?.state === 'working',
+    since: (lead) => {
+      const k = `${project}\n${lead}`;
+      const at = store.cos.leads(project).find((l) => l.lead === lead)?.since ?? seen.get(k) ?? now;
+      if (!seen.has(k)) seen.set(k, at);
+      return at;
+    },
   });
   const lead = leadTab(store, project, pc.integration);
   // Its state (the Nudge's "the lead is Idle"): that tab's, else the tab the composer would pick (the project's Claude tab with the lowest chip).
@@ -68,8 +99,14 @@ export function GraphView(p: GraphProps): JSX.Element {
   const leadState = states.get(lead ?? fallback ?? -1)?.state;
   const lane = cos?.folder ?? 'docs/cos';
   const picked = g.columns.flatMap((c) => c.cards).find((c) => c.id === sel);
+  // Its implementer: the tab working on its branch (or naming it), and the lead tab's Spy children for it.
+  const branch = cos?.merges.find((m) => m.task === sel)?.branch;
+  const names = (t?: string): boolean => !!sel && !!t && t.toLowerCase().includes(sel.toLowerCase());
+  const impl = picked && store.sessions.value.find((s) => s.project === project && s.alive && s.id !== lead && (s.worktree === branch || names(s.worktree)))?.id;
+  const kids = subs && lead !== undefined ? (store.children.value.get(lead) ?? []) : [];
+  const mine = kids.filter((k) => (branch && k.branch === branch) || names(k.name));
   return (
-    <div class="cg" data-graph>
+    <div class="cg" data-graph ref={box}>
       <p class="bm-src">
         {g.check}
         {g.phases.length > 1 && (
@@ -98,7 +135,7 @@ export function GraphView(p: GraphProps): JSX.Element {
             <ul>
               {col.cards.map((c) => (
                 <li key={c.id}>
-                  <TicketCard c={c} on={c.id === sel} onPick={() => setSel(c.id === sel ? null : c.id)} />
+                  <TicketCard c={c} on={c.id === sel} onPick={() => (setSel(c.id === sel ? null : c.id), setSubs(false))} />
                 </li>
               ))}
             </ul>
@@ -150,7 +187,25 @@ export function GraphView(p: GraphProps): JSX.Element {
                 Jump to the lead
               </button>
             )}
+            {impl !== undefined && actions.peek && (
+              <button type="button" class="btn btn-ghost" data-opens="peek" onClick={(e) => actions.peek!.show(impl, rectOf(e.currentTarget), 'card', false)}>
+                Peek
+              </button>
+            )}
+            {lead !== undefined && (
+              <button type="button" class="btn btn-ghost" aria-pressed={subs} onClick={() => setSubs(!subs)}>
+                Show subagents
+              </button>
+            )}
           </div>
+          {subs && (
+            <ul class="bm-sub" aria-label="Subagents">
+              {(mine.length ? mine : kids).map((k) => (
+                <li key={k.id}>{[k.name, k.agentType, k.model, k.word ?? k.state].filter(Boolean).join(' · ')}</li>
+              ))}
+              {kids.length === 0 ? <li>The lead's tab has no subagents now.</li> : mine.length === 0 && <li>{`None names ${picked.id}: all shown.`}</li>}
+            </ul>
+          )}
         </aside>
       )}
     </div>

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { Leeway, QuestionsReply, TeamSpec } from '../runs';
-import { answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, QUESTIONS_EXAMPLE, rootOf, skillsFound, slugOf, specPhase } from './cosPrompts';
+import { answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, QUESTIONS_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase } from './cosPrompts';
 
 const roles = readFileSync('../../crates/kaava-ipc/fixtures/cos_roles.md', 'utf8').replace(/\r\n/g, '\n');
 const section = (key: string): string => roles.split('\n## ').find((p) => p.startsWith(`${key}\n`))!.slice(key.length + 1).trim();
@@ -71,6 +71,17 @@ describe('the build prompt', () => {
     expect(t).toContain('at most every 10 minutes');
     expect(t).toContain('Never merge into main, never push');
     expect(t.length).toBeLessThanOrEqual(4000);
+  });
+
+  it("names the project's own Chief of Staff folder everywhere, never the default (a non-default folder works)", () => {
+    const own = { ...team('plan'), cos: { folder: 'notes/chief/offline-reading' } };
+    const t = buildPrompt(own, 'S1');
+    expect(t).toContain('refresh notes/chief/context/');
+    expect(t).toContain('Keep notes/chief/log/');
+    expect(t).toContain('into notes/chief/log/retros/');
+    expect(interviewPrompt('x', [], 'notes/chief')).toContain('Read notes/chief/log/index.md first');
+    for (const p of [t, interviewPrompt('x', [], 'notes/chief')]) expect(p).not.toContain('docs/cos');
+    expect([rootOfGoal('notes/chief/g/'), rootOfGoal('g')]).toEqual(['notes/chief', 'docs/cos']);
   });
 
   it('writes each leeway level\'s permissions and exactly its waiting kinds, as the role bodies do (CS13)', () => {
