@@ -6,7 +6,7 @@
 //
 // The goal's own words go only into the composer (the interview prompt), never into a file Kaava
 // writes or a row it keeps (CS12): the agent files name the goal's folder, its slug.
-import type { Leeway, QuestionsReply, TeamSpec } from '../runs';
+import type { CosRole, Leeway, QuestionsReply, TeamSpec } from '../runs';
 
 /** The Chief of Staff's folder when the project has none set (crates/kaava-ipc/src/cos.rs `DEFAULT_FOLDER`). */
 export const DEFAULT_ROOT = 'docs/cos';
@@ -59,11 +59,17 @@ export function rootOfGoal(folder: string): string {
  */
 export const LOOK_NOWHERE = "Look nothing up outside this project: everything you need about Kaava's formats is in this message.";
 
+/** A goal as one sentence: its own end mark kept, else a period (E2E run 2: "parallel.."). */
+const sentence = (goal: string): string => {
+  const g = goal.trim();
+  return /[.!?…]$/.test(g) ? g : `${g}.`;
+};
+
 /** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder. */
 export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT): string {
   const use = skills.includes('grilling') ? ' Use your grilling skill for the rounds, in the format below.' : '';
   return [
-    `You are the Chief of Staff for this goal: ${goal.trim()}. You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
+    `You are the Chief of Staff for this goal: ${sentence(goal)} You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
     `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up in this project yourself (start a read-only subagent if needed); ask me only for decisions.`,
     `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm: my confirmation brings the file formats.`,
     `${LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
@@ -93,13 +99,13 @@ const STOP: Record<Leeway, string> = {
 };
 
 /** The panel's Confirm (§2.2 step 5), and with the skills chosen (§2.9): the formats inline, the stop by leeway. */
-export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask'): string {
+export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask', scouts = true): string {
   const use = skills.filter((s) => s === 'to-spec' || s === 'to-tickets');
   const how = use.length > 0 ? ` Use your ${use.join(' and ')} skill${use.length > 1 ? 's' : ''} for them, in the formats below.` : '';
   const root = rootOfGoal(folder);
   return [
     `Confirmed. Write the spec and the tickets as agreed.${how} ${LOOK_NOWHERE}`,
-    `The files: ${folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes); ${folder}/contracts.md (dated decisions); ${folder}/tickets/NN-slug.md, one tracer-bullet ticket each; later ${folder}/reports/ (with a .gitignore of *) and ${folder}/reviews/. Beside them: ${root}/log/ (index.md and dated pages) and ${root}/context/ (the scouts' pack: modules, interfaces, conventions, rules, commands, pitfalls .md).`,
+    `The files: ${folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes); ${folder}/contracts.md (dated decisions); ${folder}/tickets/NN-slug.md, one tracer-bullet ticket each; later ${folder}/reports/ (with a .gitignore of *) and ${folder}/reviews/. Beside them: ${root}/log/ (index.md and dated pages) and ${root}/context/ (the context pack: modules, interfaces, conventions, rules, commands, pitfalls .md)${scouts ? ": leave it to the scouts, whom the build prompt starts; don't write it yourself" : ''}.`,
     `A ticket file:\n${TICKET_TEMPLATE}`,
     `The task graph: the first \`\`\`json block of docs/BUILD-PLAN.md (start the file if there is none; else keep what is there, add the phase and its tasks, and set "schema" to kaava.build-plan/2), in this shape: ${planSkeleton(folder)}. A task per ticket; after lists the ids it waits on; state is not_started, working, needs_you, in_review, done (merged) or failed; size S (under an hour), M (one context window) or L (split it).`,
     STOP[leeway],
@@ -141,6 +147,57 @@ export interface GoalLoop {
   turns: number;
 }
 
+/** A reviewer's block, as the build prompt shows it (crates/kaava-supervisor/src/cos/blocks.rs `review`: `axis`, `summary`, `findings` of `severity`, `file`, `line`, `text`; the reader has no verdict field, so the verdict leads the summary it shows). */
+export const REVIEW_EXAMPLE = '{"axis": "standards", "summary": "<verdict first: pass, or changes needed>; then why", "findings": [{"severity": "high", "file": "src/a.ts", "line": 12, "text": "…"}]}';
+
+/** One agent file the team's Approve writes (`agent_files.rs` `render`): its name and role. */
+export interface AgentName {
+  name: string;
+  role?: CosRole;
+  /** The team lead that starts it (absent: the lead). */
+  under?: string;
+}
+
+/**
+ * The agent files' names, exactly as `agent_files.rs` `render` names them (E2E run 2: the prompt
+ * said `kaava-scout`, the file was `kaava-scout-1`; it named `kaava-architect` after the architect
+ * was removed): `kaava-<slug of its label>` (`kaava-agent` for none), then `-2`, `-3`… for a name
+ * taken, in the tree's order (a team lead without a tab of its own before its subagents).
+ */
+export function agentNames(spec: TeamSpec): AgentName[] {
+  const taken = new Set<string>();
+  const nameFor = (label: string): string => {
+    const s = slugOf(label);
+    const base = s ? `kaava-${s}` : 'kaava-agent';
+    let name = base;
+    for (let k = 2; taken.has(name); k++) name = `${base}-${k}`;
+    taken.add(name);
+    return name;
+  };
+  const out: AgentName[] = [];
+  [spec.lead, ...spec.teams].forEach((node, t) => {
+    const own = t > 0 && !node.tab ? nameFor(node.label) : undefined;
+    const kids = node.subagents.map(nameFor);
+    if (own) out.push({ name: own, role: node.role ?? 'team_lead' });
+    kids.forEach((name, i) => {
+      const role = node.picks?.[i]?.role;
+      out.push({ name, ...(role ? { role } : {}), ...(t > 0 ? { under: own ?? node.label } : {}) });
+    });
+  });
+  return out;
+}
+
+const and = (xs: readonly string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/**
+ * What "agents out" counts (E2E run 2: a normal 3-ticket run asked for a budget ack): each
+ * implementer run, scout, team lead and the architect, and the merger and each reviewer **once**
+ * however many merges; a retry counts again. That is the sum `teamShape` makes the total (tickets
+ * + scouts + architect + merger + 2 reviewers + team leads), and what the Graph's cap mark compares
+ * a report's `out` with; "at once" (the report's `running`) counts the implementers running.
+ */
+export const OUT_RULE = 'in "out" count each implementer run, scout, team lead and the architect, and the merger and each reviewer once however many merges, a retry again; "running" is the implementers running now';
+
 /** §4.2: the lead's build prompt for team `spec` (a Chief of Staff team: `spec.cos`), plan phase `phase`. */
 export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skills: readonly string[] = []): string {
   const folder = spec.cos?.folder ?? DEFAULT_ROOT;
@@ -152,10 +209,22 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
   const { total, parallel } = spec.limits;
   const tdd = skills.includes('implement-spec') ? ' (as your implement-spec skill does)' : '';
   const goal = loop && level !== 'ask' ? `/goal every ticket of phase ${phase} in docs/BUILD-PLAN.md is done and the project's tests pass, or stop after ${loop.turns} turns\n\n` : '';
+  const names = agentNames(spec);
+  const of = (r: CosRole, mine = false): string[] => names.filter((a) => a.role === r && (!mine || a.under === undefined)).map((a) => a.name);
+  const scouts = of('scout');
+  const impls = of('implementer', true);
+  const leads = of('team_lead');
+  const merger = of('merger')[0];
+  const architect = of('architect')[0];
+  const reviewers = [...of('reviewer_standards'), ...of('reviewer_spec')];
+  const who = [impls.length > 0 && `your implementers ${and(impls)} (each again for another ticket)`, leads.length > 0 && `the team leads ${and(leads)} for their areas' tickets`].filter(Boolean).join('; ') || 'one implementer per ticket';
   return `${goal}${[
-    `Build the spec in ${folder} through its tickets in docs/BUILD-PLAN.md (phase ${phase}). Work on ${integration}: it is the integration branch. ${LOOK_NOWHERE}`,
-    `First, before any implementer: start the scouts (kaava-scout) to write or refresh ${root}/context/, one file per section the tickets name (each starting <!-- kaava-pack rev=<commit> at=<date> -->), and wait for them. Start no implementer while a section its ticket names is missing; Kaava's Build Map shows it.`,
-    `Then loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within ${total} agents out and ${parallel} at once; each works in its own worktree. When one reports done, have kaava-merger merge its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier. Use kaava-architect only for cross-cutting design, ambiguity or a high blast radius.`,
+    `Build the spec in ${folder} through its tickets in docs/BUILD-PLAN.md (phase ${phase}). Work on ${integration}: it is the integration branch. ${LOOK_NOWHERE} Start each subagent by its exact name here: these are the team's agent files.`,
+    scouts.length > 0
+      ? `First, before any implementer: start the scouts (${and(scouts)}) to write or refresh ${root}/context/, one file per section the tickets name (each starting <!-- kaava-pack rev=<commit> at=<date> -->), and wait for them. Start no implementer while a section its ticket names is missing; Kaava's Build Map shows it.`
+      : `First, before any implementer: the team has no scouts, so write ${root}/context/ yourself, one file per section the tickets name (each starting <!-- kaava-pack rev=<commit> at=<date> -->).`,
+    `Then loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one per ready ticket: ${who}; within ${total} agents out and ${parallel} implementers at once (${OUT_RULE}); each works in its own worktree. When one reports done, ${merger ? `have ${merger} merge` : 'merge'} its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier.${architect ? ` Use ${architect} only for cross-cutting design, ambiguity or a high blast radius.` : ''}`,
+    `At the end, once every ticket is merged: ${reviewers.length > 0 ? `start ${and(reviewers)}, each on a fresh context, on` : 'review, on the standards and on the spec,'} the integration branch's diff from main. Each review is ${folder}/reviews/standards.md or spec.md, ending with one \`\`\`kaava-review block in this shape (its own "axis", standards or spec; severity high, medium or low): ${REVIEW_EXAMPLE}. Then report outcome first.`,
     `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>" or "no <id>: …".`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
     `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,

@@ -13,6 +13,7 @@
 // - **Lateness** comes from state/cosView.ts `leadNow`, against the event clock: no timer.
 import type { Plan, Task } from './buildmap';
 import { leadNow, leadWords, scouted, tokens, type CosGoal, type CosState, type LeadReport, type ReportState, type Scouted } from './cosView';
+import { widestOpen } from './teamShape';
 
 export interface V2Task extends Task {
   area?: string;
@@ -229,7 +230,9 @@ export function graphView(plan: Plan, tasks: V2Task[], fr: Frontier, ctx: GraphC
     ...fr.large.map((t) => `${t} is size L: to be split`),
   ];
   const areas = fr.areas.filter((a) => a.area !== undefined).length;
-  const widest = fr.areas.reduce((w, a) => Math.max(w, a.widest), 0);
+  // E2E run 2: the supervisor's per-area widths, maxed, said 1 where the sheet said 2 (two areas,
+  // one ready ticket each). The one number: the phase's open graph, as the sheet shapes it.
+  const widest = widestOpen(mine);
   const check = `Graph: ${tasks.length} ticket${tasks.length === 1 ? '' : 's'}, ${areas} area${areas === 1 ? '' : 's'}, widest ready frontier ${widest}; ${fr.cycles.length ? `${fr.cycles.length} cycle${fr.cycles.length === 1 ? '' : 's'}` : 'no cycles'}`;
   const staleN = pack.filter((p) => p.freshness === 'stale').length;
   const scouts = ctx.cos ? `Scouts: pack ${pack.length}/${PACK_SECTIONS} sections${staleN ? `, ${staleN} stale` : ''}` : null;

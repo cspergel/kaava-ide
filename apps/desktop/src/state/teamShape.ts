@@ -111,6 +111,22 @@ const widestOf = (ids: readonly string[], depth: ReadonlyMap<string, number>): n
   return Math.max(0, ...at.values());
 };
 
+/**
+ * The widest ready frontier of a phase's tickets: the most open (not `done`) tickets at one depth
+ * of the open graph, a repeated id once, a cycle's never. **The one number** the sheet, Team
+ * Builder's Shape and the Build Map's Graph line all show (E2E run 2: the Graph said 1, the sheet 2).
+ */
+export function widestOpen(tasks: readonly { id: string; after?: readonly string[]; state?: string }[]): number {
+  const seen = new Set<string>();
+  const open: Ticket[] = [];
+  for (const t of tasks) {
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    if (t.state !== 'done') open.push({ id: t.id, area: '', after: [...(t.after ?? [])] });
+  }
+  return widestOf(open.map((t) => t.id), depths(open).depth);
+}
+
 const cut = (s: string): string => s.slice(0, MAX_LABEL).trim();
 const cap1 = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const pick = (role: CosRole, model?: string, effort?: SubagentPick['effort']): SubagentPick => ({ ...(model ? { model } : {}), ...(effort ? { effort } : {}), role });

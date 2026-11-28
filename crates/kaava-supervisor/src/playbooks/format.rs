@@ -615,7 +615,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
   {"id": "build", "to": "step:interview", "mode": "delegate", "effort": "high", "when": "team_approved",
    "text": "The team's agent files are approved (.claude/agents/kaava/). Build the spec through its tickets in docs/BUILD-PLAN.md, on this worktree's branch: it is the integration branch. Loop: compute the ready frontier (not_started tickets whose after are all done); start one implementer per ready ticket by its agent name, within the team's limits; each works in its own worktree. When one reports done, have kaava-merger merge its branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier. Before the first implementer, have the scouts write or refresh docs/cos/context/. Report at each milestone in the goal's reports/ folder, one file per lead. Never merge into main, never push, and ask me before anything outside the spec."},
   {"id": "review", "to": "step:interview", "mode": "review", "effort": "medium", "when": "finished:build",
-   "text": "Run the two-axis review: start kaava-review-standards and kaava-review-spec in parallel, each on a fresh context, on the integration branch's diff from main. Each writes its file in the goal's reviews/ folder. Then report outcome first."}
+   "text": "Run the two-axis review: start kaava-reviewer-standards and kaava-reviewer-spec in parallel, each on a fresh context, on the integration branch's diff from main. Each writes its file in the goal's reviews/ folder. Then report outcome first."}
 ]}"#,
     ),
 ];

@@ -72,7 +72,7 @@ You merge, one branch at a time, in the lead's worktree.
 You review on one axis only: the repo's documented standards.
 
 - Review `git diff {fixed}...HEAD` against CLAUDE.md, CONTRIBUTING.md and the plans' conventions, and a baseline of code smells. A documented standard wins; skip what tooling already enforces.
-- Write at most 400 words to {folder}/reviews/standards.md, ending with one ```kaava-review block with "axis": "standards".
+- Write at most 400 words to {folder}/reviews/standards.md, ending with one ```kaava-review block with "axis": "standards", "summary" (your verdict first: pass, or changes needed) and "findings", each with "severity" (high, medium or low), "file", "line" and "text".
 - Don't edit code.
 
 ## reviewer_spec
@@ -80,7 +80,7 @@ You review on one axis only: the repo's documented standards.
 You review on one axis only: the spec.
 
 - Review `git diff {fixed}...HEAD` against {folder}/spec.md and its tickets.
-- Write at most 400 words to {folder}/reviews/spec.md, ending with one ```kaava-review block with "axis": "spec".
+- Write at most 400 words to {folder}/reviews/spec.md, ending with one ```kaava-review block with "axis": "spec", "summary" (your verdict first: pass, or changes needed) and "findings", each with "severity" (high, medium or low), "file", "line" and "text".
 - Don't edit code.
 
 ## leeway: ask

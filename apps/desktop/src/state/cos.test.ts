@@ -104,6 +104,20 @@ describe('the lead link', () => {
     vi.unstubAllGlobals();
   });
 
+  // E2E run 2 (2026-11-28): Resume gave the lead a new id and key, and the link (Build Map, the sheet) was lost.
+  it('follows a Resume of the lead to its new tab, marked loaded, and watches with it', () => {
+    const { cos, send } = setup();
+    cos.setLeads('p', [{ lead: 'kaava-lead', session_id: 3, key: 'k-old', since: 900 }, { lead: 'kaava-api-lead', session_id: 4 }]);
+    const off = cos.view('p', 'C:\\Work\\App');
+    cos.resumed(3, 7, 'k-new');
+    expect(cos.leads('p')).toEqual([{ lead: 'kaava-lead', session_id: 7, key: 'k-new', since: 900, loaded: 1000 }, { lead: 'kaava-api-lead', session_id: 4 }]);
+    expect(send.mock.calls.at(-1)![0]).toEqual({ type: 'watch_cos', project: 'C:\\Work\\App', leads: [{ lead: 'kaava-lead', session_id: 7 }, { lead: 'kaava-api-lead', session_id: 4 }] });
+    const n = send.mock.calls.length;
+    cos.resumed(9, 10); // not a lead: nothing
+    expect(send.mock.calls.length).toBe(n);
+    off();
+  });
+
   it("starts the lead's grace when the build prompt is filled, never at the pick (B9)", () => {
     const { cos } = setup();
     cos.setLeads('p', [{ lead: 'kaava-lead', session_id: 1 }]);

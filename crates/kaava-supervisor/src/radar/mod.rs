@@ -77,6 +77,8 @@ struct Session {
     cwd: Option<String>,
     activity: Option<Activity>,
     isolated_since: Option<u64>,
+    /// Its own worktree's folder, absolute and folded (see [`Radar::own_worktree`]).
+    own: Option<String>,
 }
 
 #[derive(Default)]
@@ -274,13 +276,36 @@ impl Radar {
         self.changed(st);
     }
 
-    /// Tab `session`'s folder, as Claude last recorded it.
+    /// Tab `session`'s folder, as Claude last recorded it. A folder in a Claude worktree names its
+    /// own worktree too (see [`Self::own_worktree`]).
     pub fn linked(self: &Arc<Self>, session: SessionId, cwd: Option<&str>) {
         let mut st = self.lock();
-        let cwd = cwd.and_then(|c| absolute(c, None)).map(|c| fold(&c));
+        let abs = cwd.and_then(|c| absolute(c, None));
+        let own = abs.as_deref().and_then(|c| crate::agents::claude::worktree::worktree_home(std::path::Path::new(c))).map(|h| fold(&h.top.to_string_lossy()));
+        let cwd = abs.map(|c| fold(&c));
         let s = st.sessions.entry(session).or_default();
-        if cwd.is_some() && s.cwd != cwd {
-            s.cwd = cwd;
+        let moved = own.is_some() && s.own.is_none();
+        if moved {
+            s.own = own;
+        }
+        if (cwd.is_some() && s.cwd != cwd) || moved {
+            if cwd.is_some() {
+                s.cwd = cwd;
+            }
+            self.changed(st);
+        }
+    }
+
+    /// Tab `session`'s own worktree, `dir` (`claude --worktree`'s, from its start folder and name;
+    /// or the worktree a Resume started in): its edits there are its own copy's (CR8). The
+    /// Chief of Staff's E2E run 2 saw "Edited the shared copy after it was isolated" for a file
+    /// in the session's own worktree, its link naming the folder it was started from.
+    pub fn own_worktree(self: &Arc<Self>, session: SessionId, dir: Option<&str>) {
+        let own = dir.and_then(|c| absolute(c, None)).map(|c| fold(&c));
+        let mut st = self.lock();
+        let s = st.sessions.entry(session).or_default();
+        if own.is_some() && s.own != own {
+            s.own = own;
             self.changed(st);
         }
     }
@@ -374,8 +399,9 @@ fn facts(st: &State) -> HashMap<SessionId, Facts> {
     st.sessions
         .iter()
         .map(|(id, s)| {
-            let root = s.cwd.as_deref().and_then(|c| st.index.roots().locate(c));
-            (*id, Facts { activity: s.activity.unwrap_or(Activity::Idle), root, isolated_since: s.isolated_since })
+            // Its own worktree first: its copy, whatever folder its link names (E2E run 2).
+            let root = s.own.as_deref().or(s.cwd.as_deref()).and_then(|c| st.index.roots().locate(c));
+            (*id, Facts { activity: s.activity.unwrap_or(Activity::Idle), root, isolated_since: s.isolated_since, own_dir: s.own.clone() })
         })
         .collect()
 }
@@ -657,6 +683,25 @@ mod tests {
         let m = until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
         let ServerMsg::Collision { level, sessions, worktree, files, .. } = m else { unreachable!() };
         assert_eq!((level, sessions.as_slice(), worktree.as_str(), files[0].path.as_str()), (CollisionLevel::EditedOutside, &[3][..], r"C:\Repo", r"C:\Repo\src\a.rs"));
+        radar.stop();
+    }
+
+    /// E2E run 2 (2026-11-28): "Edited the shared copy after it was isolated. S04 edited
+    /// 2026-11-28.md" in its own worktree. An isolated session whose link names the folder it was
+    /// started from (the main checkout) still edits its own copy inside its own worktree; outside
+    /// it, CR8 still alerts.
+    #[test]
+    fn an_isolated_sessions_edits_in_its_own_worktree_are_its_own_copys() {
+        let (radar, _, b) = world();
+        radar.claude_tab(4, true);
+        radar.own_worktree(4, Some(r"C:\Repo\.claude\worktrees\kaava-s03"));
+        radar.linked(4, Some(r"C:\Repo"));
+        radar.touched(4, &edit(r"C:\Repo\.claude\worktrees\kaava-s03\docs\cos\log\2026-11-28.md", "t1", 1_000_100), 0);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(b.take_control().iter().all(|t| !t.contains("edited_outside")), "its own worktree's file counted as the shared copy");
+        radar.touched(4, &edit(r"C:\Repo\src\a.rs", "t2", 1_000_200), 0);
+        let ServerMsg::Collision { level, files, .. } = until(&b, |m| matches!(m, ServerMsg::Collision { .. })) else { unreachable!() };
+        assert_eq!((level, files.len(), files[0].path.as_str()), (CollisionLevel::EditedOutside, 1, r"C:\Repo\src\a.rs"));
         radar.stop();
     }
 

@@ -184,15 +184,20 @@ export function UsageSegment({ store, actions }: Props): JSX.Element | null {
   );
 }
 
-/** "9 sessions · 2 working": the current supervisor's live sessions, and how many are at work. */
+/**
+ * "3 sessions · 1 ended · 2 working": every tab open (E2E run 2: "2 sessions" with 3 tabs open, one
+ * of them ended), the ended ones named, and how many are at work.
+ */
 export function StatusBar(props: Props): JSX.Element {
-  const live = props.store.sessions.value.filter((s) => s.alive).length;
+  const all = props.store.sessions.value;
+  const ended = all.filter((s) => !s.alive).length;
   const working = props.store.status.value.queue.working.length;
   return (
     <>
       <ConnectionStatus {...props} />
       <span class="sb counts">
-        {live === 1 ? '1 session' : `${live} sessions`}
+        {all.length === 1 ? '1 session' : `${all.length} sessions`}
+        {ended > 0 && ` · ${ended} ended`}
         {working > 0 && ` · ${working} working`}
       </span>
       <RepoFacts {...props} />

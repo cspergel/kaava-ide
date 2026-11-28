@@ -245,7 +245,7 @@ fn m11_m12_a_dismissal_rearms_on_a_new_edit_only() {
 #[test]
 fn m13_an_isolated_session_editing_the_shared_copy() {
     let mut w = World::new();
-    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000) });
+    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000), own_dir: None });
     w.edit(3, None, r"C:\Repo\.claude\worktrees\kaava-s03\b.rs", 6_000);
     assert!(w.run(10_000).shown.is_empty(), "its own copy: fine");
     w.edit(3, None, r"C:\Repo\src\a.rs", 7_000);
@@ -256,16 +256,28 @@ fn m13_an_isolated_session_editing_the_shared_copy() {
     // Before its isolation: S02's later edit is no collision, and says why.
     let mut w = World::new();
     w.edit(3, None, r"C:\Repo\src\a.rs", 1_000);
-    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000) });
+    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000), own_dir: None });
     w.edit(2, None, r"C:\Repo\src\a.rs", 6_000);
     let o = w.run(10_000);
     assert!(o.shown.is_empty(), "{o:?}");
     assert_eq!(o.hidden.iter().map(|h| h.1).collect::<Vec<_>>(), [Hidden::Isolated]);
     // Outside the repository entirely: not the shared copy.
     let mut w = World::new();
-    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000) });
+    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(1), isolated_since: Some(5_000), own_dir: None });
     w.edit(3, None, r"C:\Users\me\notes.txt", 6_000);
     assert!(w.run(10_000).shown.is_empty());
+}
+
+/// M13b (the Chief of Staff's E2E run 2, 2026-11-28): an isolated session whose root was taken
+/// from the folder it was started from (the shared copy) edits inside its own worktree: its own
+/// copy (its `own_dir`), no alert.
+#[test]
+fn m13b_an_edit_inside_its_own_worktree_is_its_own_copy_whatever_its_root() {
+    let mut w = World::new();
+    let own = r"C:\REPO\.CLAUDE\WORKTREES\KAAVA-S03".to_owned();
+    w.facts.insert(3, Facts { activity: Activity::Working, root: Some(0), isolated_since: Some(5_000), own_dir: Some(own) });
+    w.edit(3, None, r"C:\Repo\.claude\worktrees\kaava-s03\b.rs", 6_000);
+    assert!(w.run(10_000).shown.is_empty(), "its own worktree's file counted as the shared copy");
 }
 
 /// M14: the same records read again (a supervisor restart's catch-up) give the same collision.

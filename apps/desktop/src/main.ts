@@ -2169,6 +2169,8 @@ function onServer(m: ServerMsg): void {
       refusedResume(m.session_id, m.reason, m.live_session, m.folder);
       break;
     case 'resumed':
+      // A Chief of Staff lead link follows its Resume (E2E run 2: lost with the old id and key).
+      store.cos.resumed(m.from, m.session.session_id, m.session.key);
       resumedTab(m.from, m.session);
       break;
     case 'phone_started': {

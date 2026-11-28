@@ -2,8 +2,10 @@
 //! started as `claude --worktree <name>` works in `<repo>\.claude\worktrees\<name>\`, and writes the
 //! spec, the tickets, the plan, its reports and the log there, not in the main checkout. Kaava then
 //! reads those there ([`crate::cos::watch::CosHub`]), and the team's approved agent files go there
-//! too (`agent_files::preview`'s mirror), because a session in a worktree picks up agent files
-//! added after its start from its own folder only (to confirm by recording; see the plan).
+//! too (`agent_files::preview`'s mirror). **Observed 2026-11-28** (the E2E run 2, Claude Code
+//! 2.1.330): agent files are not hot-reloaded into a running session, from either folder; Claude
+//! reads them when a session starts. The mirror stays because the lead's conversation, resumed in
+//! its worktree after the Approve (the desktop's Load the team), reads its own tree's files.
 //!
 //! Pure and read-only: paths in, a folder out. Only a worktree **of the project's own repository**
 //! is ever named, and only one that exists.
@@ -20,7 +22,8 @@ use crate::{agents::claude::worktree, repo::fold};
 /// works), else `<repo of cwd>\.claude\worktrees\<name>` for the tab's start folder `cwd` and its
 /// worktree `name` (an isolated session's).
 pub fn worktree_root(project: &Path, cwd: Option<&Path>, link: Option<&Path>, name: Option<&str>) -> Option<PathBuf> {
-    let top = match link.and_then(worktree::worktree_home) {
+    // A Resume starts in the worktree itself (E2E run 2): its start folder names it too.
+    let top = match link.and_then(worktree::worktree_home).or_else(|| cwd.and_then(worktree::worktree_home)) {
         Some(h) => h.top,
         None => worktree::folder(&worktree::repo_root(cwd?)?, name?),
     };
@@ -70,5 +73,20 @@ mod tests {
         fs::create_dir_all(&theirs).unwrap();
         assert_eq!(worktree_root(&r, None, Some(&theirs), None), None, "another repository's worktree is never read");
         assert_eq!(worktree_root(&r, Some(&other), None, Some("kaava-s01")), None);
+    }
+
+    /// E2E run 2 (2026-11-28): the lead resumed (in its worktree now, `resume.rs`) is still read
+    /// there, from its start folder alone, before or without its link; another repository's never.
+    #[test]
+    fn a_resumed_lead_started_in_its_worktree_is_read_there() {
+        let (_d, r) = repo();
+        let wt = worktree::folder(&r, "kaava-s03-cos-offline");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        assert_eq!(worktree_root(&r, Some(&wt), None, None), Some(wt.clone()));
+        assert_eq!(worktree_root(&r, Some(&wt.join("src")), None, Some("kaava-s03-cos-offline")), Some(wt.clone()));
+        let (_e, other) = repo();
+        let theirs = worktree::folder(&other, "kaava-s01");
+        fs::create_dir_all(&theirs).unwrap();
+        assert_eq!(worktree_root(&r, Some(&theirs), None, None), None);
     }
 }

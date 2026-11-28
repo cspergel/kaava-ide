@@ -2004,6 +2004,20 @@ impl Drop for BelowNormal {
     }
 }
 
+/// An isolated tab's own worktree folder (`claude --worktree <name>`): the Claude worktree its start
+/// folder is in (a Resume started there), else `<the repository of its start folder>\.claude\worktrees\<name>`.
+/// None for a tab with no worktree.
+fn own_worktree(info: &kaava_ipc::SessionInfo) -> Option<String> {
+    use crate::agents::claude::worktree;
+    let name = &info.worktree.as_ref()?.name;
+    let cwd = std::path::Path::new(info.cwd.as_deref()?);
+    let top = match worktree::worktree_home(cwd) {
+        Some(h) => h.top,
+        None => worktree::folder(&worktree::repo_root(cwd)?, name),
+    };
+    Some(top.to_string_lossy().into_owned())
+}
+
 fn resume_mode(mode: kaava_ipc::ResumeMode) -> crate::agents::ResumeMode {
     match mode {
         kaava_ipc::ResumeMode::Resume => crate::agents::ResumeMode::Resume,
@@ -3525,9 +3539,9 @@ impl SessionManager {
             let Some(child) = h.child() else { return };
             s.links = Some(Arc::clone(&self.links));
             s.child_pid = Some(child.0);
-            (child, s.info.key.clone(), s.info.worktree.is_some())
+            (child, s.info.key.clone(), s.info.worktree.is_some(), own_worktree(&s.info))
         };
-        let ((pid, proc_start), key, isolated) = child;
+        let ((pid, proc_start), key, isolated, own) = child;
         if let (Some(store), Some(key)) = (&self.store, key) {
             store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
         }
@@ -3542,6 +3556,10 @@ impl SessionManager {
             self.links.spy.claude_tab(id, &dir, proc_start);
             // The radar: an isolated session (`--worktree`) is in its own copy from its start.
             self.links.radar.claude_tab(id, isolated);
+            // Its own worktree's folder (E2E run 2): its transcript may be under that folder's name
+            // (the Spy, so the receipts), and its edits there are its own copy's (the radar).
+            self.links.spy.own_worktree(id, own.clone());
+            self.links.radar.own_worktree(id, own.as_deref());
         }
         self.links.set(id, view.clone());
         // A Resume is linked from the start: its conversation is spied on at once.

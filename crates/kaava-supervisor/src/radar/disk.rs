@@ -229,9 +229,9 @@ mod tests {
         ix.add_root(REPO, r"C:\Repo\.git");
         ix.add_root(r"C:\Repo\.claude\worktrees\kaava-s04", r"C:\Repo\.git");
         let mut f = HashMap::new();
-        f.insert(2, Facts { activity: Activity::Working, root: Some(0), isolated_since: None });
-        f.insert(3, Facts { activity: Activity::Working, root: Some(0), isolated_since: None });
-        f.insert(4, Facts { activity: Activity::Working, root: Some(1), isolated_since: None });
+        f.insert(2, Facts { activity: Activity::Working, root: Some(0), isolated_since: None, own_dir: None });
+        f.insert(3, Facts { activity: Activity::Working, root: Some(0), isolated_since: None, own_dir: None });
+        f.insert(4, Facts { activity: Activity::Working, root: Some(1), isolated_since: None, own_dir: None });
         (ix, f)
     }
 
