@@ -1318,6 +1318,11 @@ pub enum ServerMsg {
         more: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         kaava_plans: bool,
+        /// The Chief of Staff's skills found ([`crate::FEATURE_COS`]; its plan, §2.9): the names of
+        /// `grilling`, `to-spec`, `to-tickets`, `implement-spec`, `code-review` and `tdd` that the
+        /// project's `.claude/skills/` or the user's have (a folder with a `SKILL.md`), names only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<String>,
     },
     // ---- The radar's actions (docs/plans/2026-11-27-collision-radar.md, Task 6; actions.rs) ----
     /// The reply to [`ClientMsg::Interrupt`]: Esc was written into session `session_id`.

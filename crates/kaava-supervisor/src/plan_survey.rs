@@ -215,7 +215,36 @@ pub fn survey(folder: &Path, history: bool) -> Survey {
 pub fn reply(path: &str) -> kaava_ipc::ServerMsg {
     let folder = Path::new(path);
     let s = survey(folder, folder.is_dir() && history(folder));
-    kaava_ipc::ServerMsg::PlanSurvey { path: path.to_owned(), existing: s.existing, history: s.history, files: s.files, more: s.more, kaava_plans: s.kaava_plans }
+    let home = crate::agents::claude::claude_dir(None);
+    let skills = skills(folder, home.as_deref());
+    kaava_ipc::ServerMsg::PlanSurvey { path: path.to_owned(), existing: s.existing, history: s.history, files: s.files, more: s.more, kaava_plans: s.kaava_plans, skills }
+}
+
+/// The skills the Chief of Staff can offer to use (its plan, §2.9; R5: never installed, enabled or
+/// required).
+pub const SKILLS: [&str; 6] = ["grilling", "to-spec", "to-tickets", "implement-spec", "code-review", "tdd"];
+/// The most skill folders looked at per place.
+pub const SKILL_DIRS_MAX: usize = 256;
+
+/// Which of [`SKILLS`] the project (`<folder>/.claude/skills/`) or the user (`<home>/skills/`,
+/// Claude's own folder) has: a folder of that name, with or without a plugin's prefix (`x:name`,
+/// `x-name`, `x_name`), holding a `SKILL.md`. Names only: no skill's file is read, in [`SKILLS`]'s
+/// order.
+pub fn skills(folder: &Path, home: Option<&Path>) -> Vec<String> {
+    let mut found: Vec<&str> = Vec::new();
+    let places = [Some(folder.join(".claude").join("skills")), home.map(|h| h.join("skills"))];
+    for dir in places.into_iter().flatten() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten().take(SKILL_DIRS_MAX) {
+            let Ok(name) = e.file_name().into_string() else { continue };
+            let n = name.to_ascii_lowercase();
+            let Some(skill) = SKILLS.iter().find(|s| n == **s || [':', '-', '_'].iter().any(|sep| n.strip_suffix(**s).is_some_and(|p| p.ends_with(*sep) && p.len() > 1))) else { continue };
+            if e.path().join("SKILL.md").is_file() && !found.contains(skill) {
+                found.push(skill);
+            }
+        }
+    }
+    SKILLS.iter().filter(|s| found.contains(s)).map(|s| (*s).to_owned()).collect()
 }
 
 #[cfg(test)]
@@ -234,6 +263,17 @@ mod tests {
 
     fn paths(s: &Survey) -> Vec<&str> {
         s.files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    /// §2.9: the skills' names, from the project and the user's folder (a stand-in here), a plugin's
+    /// prefix allowed, a folder with no SKILL.md or another name left out; nothing read but names.
+    #[test]
+    fn the_skills_found_are_names_only() {
+        let p = folder(&[(".claude/skills/to-tickets/SKILL.md", "x"), (".claude/skills/tdd/notes.md", "no SKILL.md"), (".claude/skills/other/SKILL.md", "x"), (".claude/skills/mp-code-review/SKILL.md", "x")]);
+        let home = folder(&[("skills/engineering-grilling/SKILL.md", "x"), ("skills/to-tickets/SKILL.md", "x"), ("skills/x-tddx/SKILL.md", "x")]);
+        assert_eq!(skills(p.path(), Some(home.path())), ["grilling", "to-tickets", "code-review"]);
+        assert_eq!(skills(p.path(), None), ["to-tickets", "code-review"]);
+        assert!(skills(&p.path().join("none"), None).is_empty());
     }
 
     #[test]

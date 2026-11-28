@@ -50,6 +50,12 @@ def read_paths(base: str = "HEAD", base_branch: str = "main") -> list[tuple[str,
         ("blobs", ["cat-file", "--batch"]),
         ("commit-numstat", ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-commit-id", "--numstat", "-r",
                             "-M", "-z", "--root", base, "--"]),
+        # The Chief of Staff (docs/plans/2026-11-28-chief-of-staff-teams.md, §3.5): a ticket's
+        # branch merged (commits on a ref not in another), and the files changed between two
+        # commits (the context pack's freshness), plumbing.
+        ("ahead", ["rev-list", "--count", f"{base}..HEAD", "--"]),
+        ("tree-diff-names", ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-r",
+                             "-z", base, "HEAD", "--"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
@@ -70,6 +76,8 @@ S1_CALLS = {
     "CommitNumstat": ["commit-numstat"],
     "Status": ["status"],
     "Where": ["git-dirs"],
+    "Ahead": ["ahead"],
+    "TreeDiffNames": ["tree-diff-names"],
 }
 # A `Call` S1 cannot run as a plain read path, and what covers it instead.
 S1_EXEMPT = {

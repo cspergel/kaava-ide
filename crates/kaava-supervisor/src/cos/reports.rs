@@ -1,0 +1,420 @@
+//! A lead's report file (`<goal>/reports/<lead>.jsonl`; the Chief of Staff plan, §3.4), read from
+//! its last offset: only the bytes appended since (CS7), only whole lines. A file of
+//! [`TAIL_FROM`] or more, read for the first time, is read from its last [`TAIL_BYTES`]. A line
+//! that is not a JSON object with a `kind` is skipped and counted, never guessed. Lines are kept in
+//! memory only (the newest [`MAX_RECENT_REPORTS`]), with the few figures the Effect line needs.
+//!
+//! **Lateness** ([`state_of`]) is computed when a message is built, against the time given, never
+//! on a timer (CS5, CS10).
+
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
+
+use kaava_ipc::cos::{LeadReport, Leeway, MAX_OUTCOME_CHARS, MAX_RECENT_REPORTS, ReportKind, ReportLine, ReportState, Spawned, Spend};
+use serde_json::Value;
+
+/// A file this large, read for the first time, is read from its last [`TAIL_BYTES`] only.
+pub const TAIL_FROM: u64 = 4 << 20;
+pub const TAIL_BYTES: u64 = 256 << 10;
+/// The longest line read; a longer one is skipped and counted.
+pub const LINE_MAX: usize = 64 << 10;
+/// The most `decisions` and `spawned` entries kept from one line.
+pub const DECISIONS_MAX: usize = 8;
+pub const SPAWNED_MAX: usize = 16;
+
+/// One report file, as read so far.
+#[derive(Debug, Default, Clone)]
+pub struct Tail {
+    /// The bytes read up to (the next read starts here).
+    pub offset: u64,
+    /// A line not yet ended.
+    carry: Vec<u8>,
+    pub recent: VecDeque<ReportLine>,
+    pub bad_lines: u32,
+    pub last_at: Option<u64>,
+    pub running: Option<u32>,
+    pub out: Option<u32>,
+    pub final_seen: bool,
+    /// The newest line's kind and its `running` (whether work runs, as the lead last said).
+    pub last_kind: Option<ReportKind>,
+    /// Per ticket: its first `started` and its first `done` (Unix ms), for the Effect figures.
+    pub started: HashMap<String, u64>,
+    pub done: HashMap<String, u64>,
+    /// Tokens: the newest `spend.tokens` the lead gave, and the sum of `spawned` tokens.
+    pub spend_tokens: Option<u64>,
+    pub spend_est: bool,
+    pub spawned_tokens: u64,
+    pub spawned_unknown: bool,
+    /// Bytes read from the file over its life (CS7's counter).
+    pub bytes_read: u64,
+    /// The final line's time, once read.
+    pub final_at: Option<u64>,
+}
+
+impl Tail {
+    /// Reads what was appended to `path` since the last read. A file shorter than the offset
+    /// (replaced, cut) is read again from its start (or its tail), as a first read. A file that is
+    /// not there leaves the tail as it is and says so (`false`).
+    pub fn read(&mut self, path: &Path) -> bool {
+        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+        if len < self.offset {
+            *self = Tail { bytes_read: self.bytes_read, ..Tail::default() };
+        }
+        let mut skip_partial = false;
+        if self.offset == 0 && len >= TAIL_FROM {
+            self.offset = len - TAIL_BYTES;
+            skip_partial = true;
+        }
+        if len == self.offset {
+            return true;
+        }
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return true;
+        }
+        let mut buf = Vec::with_capacity((len - self.offset) as usize);
+        if f.take(len - self.offset).read_to_end(&mut buf).is_err() {
+            return true;
+        }
+        self.offset += buf.len() as u64;
+        self.bytes_read += buf.len() as u64;
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(&buf);
+        let mut start = 0;
+        if skip_partial {
+            // The tail starts inside a line: up to its end is not a whole line.
+            match memchr::memchr(b'\n', &data) {
+                Some(i) => start = i + 1,
+                None => return true,
+            }
+        }
+        while let Some(i) = memchr::memchr(b'\n', &data[start..]) {
+            let line = &data[start..start + i];
+            start += i + 1;
+            self.take_line(line);
+        }
+        let rest = &data[start..];
+        if rest.len() > LINE_MAX {
+            // A line that never ends within the cap: skipped, its rest ignored up to its end.
+            self.bad_lines += 1;
+        } else {
+            self.carry = rest.to_vec();
+        }
+        true
+    }
+
+    fn take_line(&mut self, raw: &[u8]) {
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        if raw.len() > LINE_MAX {
+            self.bad_lines += 1;
+            return;
+        }
+        let Some(line) = parse_line(raw) else {
+            self.bad_lines += 1;
+            return;
+        };
+        if let Some(at) = line.at {
+            self.last_at = Some(self.last_at.map_or(at, |l| l.max(at)));
+            if let Some(t) = &line.ticket {
+                match line.kind {
+                    ReportKind::Started => _ = self.started.entry(t.clone()).or_insert(at),
+                    ReportKind::Done => _ = self.done.entry(t.clone()).or_insert(at),
+                    _ => {}
+                }
+            }
+        }
+        if line.running.is_some() || line.out.is_some() {
+            self.running = line.running;
+            self.out = line.out;
+        }
+        if line.kind == ReportKind::Final {
+            self.final_seen = true;
+            self.final_at = line.at.or(self.final_at);
+        }
+        if let Some(s) = &line.spend
+            && let Some(t) = s.tokens
+        {
+            self.spend_tokens = Some(t);
+            self.spend_est = s.est;
+        }
+        for s in &line.spawned {
+            match s.tokens {
+                Some(t) => self.spawned_tokens = self.spawned_tokens.saturating_add(t),
+                None => self.spawned_unknown = true,
+            }
+        }
+        self.last_kind = Some(line.kind);
+        self.recent.push_back(line);
+        while self.recent.len() > MAX_RECENT_REPORTS {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Whether work runs, as the lead's newest line says: a `running` above 0, and no `final` since.
+    pub fn says_running(&self) -> bool {
+        self.last_kind != Some(ReportKind::Final) && self.running.is_some_and(|n| n > 0)
+    }
+
+    /// The lead's tokens: its own `spend` where it gave one, else the sum of its `spawned`; and
+    /// whether that is an estimate (said so, or a part unknown).
+    pub fn tokens(&self) -> (Option<u64>, bool) {
+        match self.spend_tokens {
+            Some(t) => (Some(t), self.spend_est),
+            None if self.spawned_tokens > 0 => (Some(self.spawned_tokens), self.spawned_unknown),
+            None => (None, true),
+        }
+    }
+}
+
+/// One line, or `None`: not a JSON object, or no `kind` string.
+pub fn parse_line(raw: &[u8]) -> Option<ReportLine> {
+    let v: Value = serde_json::from_slice(raw).ok()?;
+    let o = v.as_object()?;
+    let kind = kind_of(o.get("kind")?.as_str()?);
+    let text = |v: Option<&Value>, max: usize| -> Option<String> { v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(|s| cap(s, max)) };
+    let small = |v: Option<&Value>| text(v, 64).filter(|s| !s.contains(['\n', '\r']));
+    let count = |v: Option<&Value>| v.and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let spawned = o
+        .get("spawned")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_object)
+                .take(SPAWNED_MAX)
+                .map(|s| Spawned {
+                    role: small(s.get("role")),
+                    ticket: small(s.get("ticket")),
+                    model: small(s.get("model")),
+                    effort: small(s.get("effort")),
+                    outcome: small(s.get("outcome")),
+                    tries: count(s.get("tries")),
+                    tokens: s.get("tokens").and_then(Value::as_u64),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let spend = o.get("spend").and_then(Value::as_object).map(|s| Spend { tokens: s.get("tokens").and_then(Value::as_u64), est: s.get("est").and_then(Value::as_bool).unwrap_or(false) || s.get("tokens").and_then(Value::as_u64).is_none() });
+    Some(ReportLine {
+        at: o.get("at").and_then(Value::as_str).and_then(|s| crate::agents::clock::parse(s.trim())),
+        kind,
+        ticket: small(o.get("ticket")),
+        outcome: text(o.get("outcome"), MAX_OUTCOME_CHARS),
+        decisions: o.get("decisions").and_then(Value::as_array).map(|a| a.iter().filter_map(|d| text(Some(d), MAX_OUTCOME_CHARS)).take(DECISIONS_MAX).collect()).unwrap_or_default(),
+        running: count(o.get("running")),
+        out: count(o.get("out")),
+        spawned,
+        spend,
+        id: small(o.get("id")),
+        ack: o.get("ack").and_then(Value::as_bool).unwrap_or(false),
+        mismatch: false,
+    })
+}
+
+/// A kind word; any other is [`ReportKind::Other`].
+pub fn kind_of(s: &str) -> ReportKind {
+    serde_json::from_value(Value::String(s.trim().to_owned())).unwrap_or(ReportKind::Other)
+}
+
+fn cap(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_owned(),
+    }
+}
+
+/// A lead's tab, as Kaava knows it (from the session manager).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabState {
+    Working,
+    /// Idle or waiting for the user.
+    Idle,
+    Ended,
+}
+
+/// What a lead's report state is computed from (see [`state_of`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Facts {
+    /// Now (Unix ms): the message's build time.
+    pub now: u64,
+    /// The heartbeat, in minutes.
+    pub heartbeat_min: u32,
+    /// The lead's tab, when the client named one.
+    pub tab: Option<TabState>,
+    /// The plan has tickets of this lead `working` (or `needs_you`).
+    pub tickets_working: bool,
+}
+
+/// The report state (§2.4): `ended_no_final` only from the tab's state; `late` exactly at twice the
+/// heartbeat with no line while work runs (the tab Working, its tickets working, or its last line
+/// says so), never while nothing runs; `none` with no line yet.
+pub fn state_of(tail: Option<&Tail>, f: Facts) -> ReportState {
+    let final_seen = tail.is_some_and(|t| t.final_seen);
+    if matches!(f.tab, Some(TabState::Ended | TabState::Idle)) && f.tickets_working && !final_seen {
+        return ReportState::EndedNoFinal;
+    }
+    let Some(t) = tail.filter(|t| !t.recent.is_empty() || t.last_at.is_some()) else { return ReportState::NoReports };
+    let running = f.tab == Some(TabState::Working) || f.tickets_working || t.says_running();
+    let late_after = 2 * u64::from(f.heartbeat_min.max(kaava_ipc::cos::HEARTBEAT_MIN_MINUTES)) * 60_000;
+    match t.last_at {
+        Some(at) if running && f.now.saturating_sub(at) >= late_after => ReportState::Late,
+        // A line with no time, while work runs, can't be shown fresh by its time: it is late.
+        None if running => ReportState::Late,
+        _ => ReportState::Fresh,
+    }
+}
+
+/// The wire's report: the newest lines, each marked when its kind waits at `leeway` and it didn't.
+pub fn report(lead: &str, file: Option<String>, tail: Option<&Tail>, state: ReportState, leeway: Leeway) -> LeadReport {
+    let Some(t) = tail else {
+        return LeadReport { lead: lead.to_owned(), file, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0 };
+    };
+    let recent = t
+        .recent
+        .iter()
+        .map(|l| {
+            let mut l = l.clone();
+            l.mismatch = leeway.waits(l.kind) && !l.ack;
+            l
+        })
+        .collect();
+    LeadReport { lead: lead.to_owned(), file, last_at: t.last_at, state, running: t.running, out: t.out, final_seen: t.final_seen, recent, bad_lines: t.bad_lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const AT: &str = "2026-11-28T14:02:11Z";
+    const AT_MS: u64 = 1_795_874_531_000;
+
+    fn line(kind: &str, extra: &str) -> String {
+        format!(r#"{{"v":1,"at":"{AT}","lead":"kaava-supervisor-lead","kind":"{kind}"{extra}}}"#)
+    }
+
+    fn append(p: &Path, s: &str) {
+        std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap().write_all(s.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn the_plans_sample_line_reads_whole() {
+        let raw = r#"{"v":1,"at":"2026-11-28T14:02:11Z","lead":"kaava-supervisor-lead","kind":"done","ticket":"T02","outcome":"Merged a1b2c3d; 6 tests added, all pass.","decisions":["T07 needs a migration: OK?"],"running":2,"out":5,"spawned":[{"role":"implementer","ticket":"T02","model":"opus","effort":"medium","outcome":"pass","tries":1,"tokens":null}],"spend":{"tokens":null,"est":true}}"#;
+        let l = parse_line(raw.as_bytes()).unwrap();
+        assert_eq!((l.at, l.kind, l.ticket.as_deref(), l.running, l.out), (Some(AT_MS), ReportKind::Done, Some("T02"), Some(2), Some(5)));
+        assert_eq!(l.decisions, ["T07 needs a migration: OK?"]);
+        assert_eq!(l.spawned[0], Spawned { role: Some("implementer".into()), ticket: Some("T02".into()), model: Some("opus".into()), effort: Some("medium".into()), outcome: Some("pass".into()), tries: Some(1), tokens: None });
+        assert_eq!(l.spend, Some(Spend { tokens: None, est: true }));
+        assert!(!l.ack && !l.mismatch);
+    }
+
+    /// CS4: never a panic, nothing invented: a line that is no object or has no kind is none; an
+    /// unknown kind is `other`; a long outcome is capped; a bad time is no time.
+    #[test]
+    fn a_bad_line_is_none_and_an_odd_one_reads_as_what_it_says() {
+        for bad in ["", "[]", "{}", "{\"kind\": 3}", "not json", "{\"kind\": \"done\"", "\"done\""] {
+            assert!(parse_line(bad.as_bytes()).is_none(), "{bad}");
+        }
+        assert_eq!(parse_line(br#"{"kind":"celebrate"}"#).unwrap().kind, ReportKind::Other);
+        let long = format!(r#"{{"kind":"done","outcome":"{}","at":"yesterday"}}"#, "x".repeat(900));
+        let l = parse_line(long.as_bytes()).unwrap();
+        assert_eq!(l.outcome.unwrap().chars().count(), MAX_OUTCOME_CHARS + 1);
+        assert_eq!(l.at, None);
+        assert_eq!(parse_line(br#"{"kind":"done","running":-1,"out":"5"}"#).unwrap().running, None);
+    }
+
+    /// CS7: an append reads only the new bytes; a line not yet ended waits; a cut file is read again.
+    #[test]
+    fn an_append_reads_only_what_was_appended_and_whole_lines_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("lead.jsonl");
+        let mut t = Tail::default();
+        assert!(!t.read(&p), "no file yet");
+        let first = format!("{}\n", line("started", r#","ticket":"T02","running":1"#));
+        append(&p, &first);
+        assert!(t.read(&p));
+        assert_eq!((t.recent.len(), t.bytes_read), (1, first.len() as u64));
+        // Half a line: not read as a line yet.
+        let second = line("done", r#","ticket":"T02","running":0"#);
+        append(&p, &second[..20]);
+        t.read(&p);
+        assert_eq!(t.recent.len(), 1);
+        append(&p, &format!("{}\n", &second[20..]));
+        t.read(&p);
+        assert_eq!(t.recent.len(), 2);
+        assert_eq!(t.bytes_read, (first.len() + second.len() + 1) as u64, "each byte read once");
+        let before = t.bytes_read;
+        t.read(&p);
+        assert_eq!(t.bytes_read, before, "nothing appended, nothing read");
+        assert_eq!((t.started.get("T02"), t.done.get("T02")), (Some(&AT_MS), Some(&AT_MS)));
+        // Replaced by a shorter file: read again from its start.
+        std::fs::write(&p, format!("{}\nnot json\n", line("heartbeat", ""))).unwrap();
+        t.read(&p);
+        assert_eq!((t.recent.len(), t.bad_lines), (1, 1));
+    }
+
+    /// A file of 4 MiB or more is read from its last 256 KiB, the first partial line skipped.
+    #[test]
+    fn a_large_file_is_read_from_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("lead.jsonl");
+        let one = format!("{}\n", line("heartbeat", r#","running":1"#));
+        let n = (TAIL_FROM as usize / one.len()) + 1;
+        std::fs::write(&p, one.repeat(n)).unwrap();
+        let mut t = Tail::default();
+        t.read(&p);
+        assert!(t.bytes_read <= TAIL_BYTES, "{}", t.bytes_read);
+        assert_eq!(t.bad_lines, 0, "the cut line was skipped, not counted");
+        assert_eq!(t.recent.len(), MAX_RECENT_REPORTS);
+    }
+
+    fn tail_at(at: u64, running: u32) -> Tail {
+        let mut t = Tail::default();
+        t.take_line(format!(r#"{{"kind":"heartbeat","at":"{}","running":{running}}}"#, crate::agents::clock::iso(at)).as_bytes());
+        t
+    }
+
+    /// CS10: late exactly at 2N while work runs, never while nothing runs; ended only from the tab.
+    #[test]
+    fn lateness_is_exact_and_honest() {
+        let n = 10;
+        let at = 1_795_700_000_000;
+        let facts = |now, tab, working| Facts { now, heartbeat_min: n, tab, tickets_working: working };
+        let t = tail_at(at, 2);
+        let two_n = 2 * 10 * 60_000;
+        assert_eq!(state_of(Some(&t), facts(at + two_n - 1, None, false)), ReportState::Fresh);
+        assert_eq!(state_of(Some(&t), facts(at + two_n, None, false)), ReportState::Late, "its last line says 2 running");
+        let idle = tail_at(at, 0);
+        assert_eq!(state_of(Some(&idle), facts(at + 10 * two_n, None, false)), ReportState::Fresh, "nothing runs: never late");
+        assert_eq!(state_of(Some(&idle), facts(at + two_n, Some(TabState::Working), false)), ReportState::Late, "its tab works");
+        assert_eq!(state_of(Some(&idle), facts(at + two_n, None, true)), ReportState::Late, "its tickets work");
+        assert_eq!(state_of(None, facts(at, None, true)), ReportState::NoReports);
+        assert_eq!(state_of(None, facts(at, Some(TabState::Ended), true)), ReportState::EndedNoFinal);
+        assert_eq!(state_of(Some(&idle), facts(at, Some(TabState::Idle), false)), ReportState::Fresh, "idle with nothing working is no end");
+        let mut done = tail_at(at, 0);
+        done.take_line(br#"{"kind":"final"}"#);
+        assert_eq!(state_of(Some(&done), facts(at, Some(TabState::Ended), true)), ReportState::Fresh, "a final line was written");
+        // The heartbeat's floor: 5 minutes.
+        assert_eq!(state_of(Some(&t), Facts { now: at + 2 * 5 * 60_000, heartbeat_min: 1, tab: None, tickets_working: false }), ReportState::Late);
+        assert_eq!(state_of(Some(&t), Facts { now: at + 2 * 5 * 60_000 - 1, heartbeat_min: 1, tab: None, tickets_working: false }), ReportState::Fresh);
+    }
+
+    /// CS13: a line whose kind waits at the level and has no `ack` is a mismatch; one with `ack`
+    /// is no mismatch; a kind that doesn't wait is none.
+    #[test]
+    fn a_line_that_went_ahead_without_the_acknowledge_is_a_mismatch() {
+        let mut t = Tail::default();
+        for l in [r#"{"kind":"replan","id":"R12"}"#, r#"{"kind":"replan","id":"R13","ack":true}"#, r#"{"kind":"done"}"#, r#"{"kind":"budget","id":"R14"}"#] {
+            t.take_line(l.as_bytes());
+        }
+        let marks = |lv| report("l", None, Some(&t), ReportState::Fresh, lv).recent.iter().map(|l| l.mismatch).collect::<Vec<_>>();
+        assert_eq!(marks(Leeway::Ask), [true, false, false, true]);
+        assert_eq!(marks(Leeway::Plan), [false, false, false, true], "a replan goes ahead at Plan, then go");
+        assert_eq!(marks(Leeway::Goal), [false, false, false, true], "budget always waits");
+    }
+}

@@ -14,7 +14,9 @@
 //! - **Commit evidence** ([`commits_for`]): the subjects that name a task's id as a word
 //!   (`2.6` matches "fix 2.6:" and "(2.6)", never "12.6" or "2.61"), newest first, 20 at most.
 
-use kaava_ipc::plan::{BuildPlan, PLAN_SCHEMA, PlanCommit, PlanError, PlanPhase, PlanRevision, PlanTask, TaskCommits, TaskState};
+use kaava_ipc::plan::{
+    AreaWidth, BlockedTask, BuildPlan, DanglingAfter, PLAN_SCHEMA, PLAN_SCHEMA_V2, PlanCommit, PlanCos, PlanError, PlanFrontier, PlanPhase, PlanRevision, PlanTask, TaskCommits, TaskSize, TaskState, V2_AFTER_MAX, V2_CONTEXT_MAX, V2_TASKS_MAX,
+};
 use serde_json::Value;
 
 /// The plan files, in the order they are looked for, relative to the project's folder.
@@ -90,35 +92,228 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
     let v: Value = serde_json::from_str(text).map_err(|e| PlanError { line: Some(first_line + e.line() as u32), message: format!("the plan's JSON: {e}") })?;
     let Value::Object(o) = &v else { return Err(PlanError { line: Some(first_line + 1), message: "the plan is not a JSON object".into() }) };
     let _schema = o.get("schema").and_then(Value::as_str).filter(|s| *s == PLAN_SCHEMA);
+    // v2 (the Chief of Staff plan, §3.1): its own, smaller caps. Its fields are read in any plan
+    // (a superset: a v1 plan simply has none of them).
+    let v2 = o.get("schema").and_then(Value::as_str).is_some_and(|s| s.trim() == PLAN_SCHEMA_V2);
+    let (tasks_max, after_max) = if v2 { (V2_TASKS_MAX, V2_AFTER_MAX) } else { (TASKS_MAX, AFTER_MAX) };
     let mut dropped = 0u32;
     let list = |k: &str| o.get(k).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let mut phases: Vec<PlanPhase> = Vec::new();
     for p in list("phases") {
         match (id(p.get("id")), text_of(p.get("name"))) {
-            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: None }),
+            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: text_of(p.get("spec")) }),
             _ => dropped += 1,
         }
     }
     let mut tasks: Vec<PlanTask> = Vec::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for t in list("tasks") {
         let (Some(tid), Some(phase), Some(name)) = (id(t.get("id")), id(t.get("phase")), text_of(t.get("name"))) else {
             dropped += 1;
             continue;
         };
-        if tasks.len() >= TASKS_MAX || tasks.iter().any(|q| q.id == tid) {
+        if seen.contains(&tid) {
+            if !duplicates.contains(&tid) {
+                duplicates.push(tid);
+            }
             dropped += 1;
             continue;
         }
-        let after = t.get("after").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| id(Some(x))).take(AFTER_MAX).collect()).unwrap_or_default();
-        tasks.push(PlanTask { does: text_of(t.get("does")), fits: text_of(t.get("fits")), owner: id(t.get("owner")), after, ..PlanTask::new(tid, phase, name, state_of(t.get("state"))) });
+        if tasks.len() >= tasks_max {
+            dropped += 1;
+            continue;
+        }
+        seen.insert(tid.clone());
+        let ids = |k: &str, max: usize| -> Vec<String> { t.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| id(Some(x))).take(max).collect()).unwrap_or_default() };
+        let after = ids("after", after_max);
+        let context = ids("context", V2_CONTEXT_MAX);
+        tasks.push(PlanTask {
+            does: text_of(t.get("does")),
+            fits: text_of(t.get("fits")),
+            owner: id(t.get("owner")),
+            after,
+            area: id(t.get("area")),
+            size: size_of(t.get("size")),
+            ticket: text_of(t.get("ticket")),
+            branch: id(t.get("branch")),
+            context,
+            model: id(t.get("model")),
+            effort: id(t.get("effort")),
+            tries: t.get("tries").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            merged: id(t.get("merged")),
+            ..PlanTask::new(tid, phase, name, state_of(t.get("state")))
+        });
     }
+    let cos = o.get("cos").filter(|c| c.is_object()).map(|c| PlanCos { folder: text_of(c.get("folder")), integration: id(c.get("integration")) }).filter(|c| c.folder.is_some() || c.integration.is_some());
     let revisions = list("revisions")
         .iter()
         .filter(|r| r.is_object())
         .take(REVISIONS_MAX)
         .map(|r| PlanRevision { at: text_of(r.get("at")), by: text_of(r.get("by")), summary: text_of(r.get("summary")), reason: text_of(r.get("reason")) })
         .collect();
-    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, ..BuildPlan::default() })
+    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, v2, cos, duplicates })
+}
+
+/// A v2 task's size: `S`, `M` or `L` (any case); another word is unknown; none is none.
+fn size_of(v: Option<&Value>) -> Option<TaskSize> {
+    let s = v?.as_str()?.trim();
+    Some(match s {
+        "S" | "s" => TaskSize::S,
+        "M" | "m" => TaskSize::M,
+        "L" | "l" => TaskSize::L,
+        "" => return None,
+        _ => TaskSize::Unknown,
+    })
+}
+
+/// The graph's frontier (the Chief of Staff plan, §2.4; `plan`'s `frontier`), pure: none for a
+/// plan with no tasks.
+///
+/// - **Ready:** `not_started`, not in a cycle, and every `after` names a task that is `done`.
+/// - **Blocked:** `not_started` otherwise, with what it waits on: each `after` not `done` (a
+///   dangling one too, since nothing can ever finish it), in the task's own order.
+/// - **Cycles:** each strongly connected set of two or more tasks (or a task after itself), once,
+///   its tasks in plan order; never Ready.
+/// - **Areas:** per `area` (in the order they first appear; tasks with none last), its tasks and
+///   its widest level: the most of its tasks (outside cycles) at one depth of the graph, depth being
+///   the longest chain of `after` edges to existing tasks outside cycles.
+pub fn frontier(plan: &BuildPlan) -> Option<PlanFrontier> {
+    use std::collections::HashMap;
+    let tasks = &plan.tasks;
+    if tasks.is_empty() {
+        return None;
+    }
+    let index: HashMap<&str, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id.as_str(), i)).collect();
+    let edges: Vec<Vec<usize>> = tasks.iter().map(|t| t.after.iter().filter_map(|a| index.get(a.as_str()).copied()).collect()).collect();
+    let in_cycle = cycles_of(&edges);
+    let mut cyclic = vec![false; tasks.len()];
+    let mut cycles = Vec::new();
+    for c in &in_cycle {
+        for &i in c {
+            cyclic[i] = true;
+        }
+        cycles.push(c.iter().map(|&i| tasks[i].id.clone()).collect());
+    }
+    let mut f = PlanFrontier { cycles, duplicates: plan.duplicates.clone(), ..PlanFrontier::default() };
+    for (i, t) in tasks.iter().enumerate() {
+        for a in &t.after {
+            if !index.contains_key(a.as_str()) {
+                f.dangling.push(DanglingAfter { task: t.id.clone(), after: a.clone() });
+            }
+        }
+        if t.size == Some(TaskSize::L) {
+            f.large.push(t.id.clone());
+        }
+        if t.state != TaskState::NotStarted {
+            continue;
+        }
+        let waits: Vec<String> = t.after.iter().filter(|a| index.get(a.as_str()).is_none_or(|&j| tasks[j].state != TaskState::Done)).cloned().collect();
+        if waits.is_empty() && !cyclic[i] {
+            f.ready.push(t.id.clone());
+        } else {
+            f.blocked.push(BlockedTask { task: t.id.clone(), waits });
+        }
+    }
+    // Depths, outside cycles (an edge into a cycle is left out: the cycle is reported instead).
+    let mut depth: Vec<Option<u32>> = vec![None; tasks.len()];
+    fn depth_of(i: usize, edges: &[Vec<usize>], cyclic: &[bool], depth: &mut [Option<u32>]) -> u32 {
+        if let Some(d) = depth[i] {
+            return d;
+        }
+        // Iterative over a small explicit stack: a 200-task chain stays well within any stack.
+        let mut stack = vec![(i, 0usize)];
+        while let Some(&mut (n, ref mut k)) = stack.last_mut() {
+            let preds: Vec<usize> = edges[n].iter().copied().filter(|&j| !cyclic[j]).collect();
+            if *k < preds.len() {
+                let j = preds[*k];
+                *k += 1;
+                if depth[j].is_none() {
+                    stack.push((j, 0));
+                }
+                continue;
+            }
+            depth[n] = Some(preds.iter().map(|&j| depth[j].unwrap_or(0) + 1).max().unwrap_or(0));
+            stack.pop();
+        }
+        depth[i].unwrap_or(0)
+    }
+    let mut areas: Vec<(Option<String>, u32, HashMap<u32, u32>)> = Vec::new();
+    for (i, t) in tasks.iter().enumerate() {
+        let slot = match areas.iter().position(|(a, _, _)| *a == t.area) {
+            Some(p) => p,
+            None => {
+                areas.push((t.area.clone(), 0, HashMap::new()));
+                areas.len() - 1
+            }
+        };
+        areas[slot].1 += 1;
+        if !cyclic[i] {
+            let d = depth_of(i, &edges, &cyclic, &mut depth);
+            *areas[slot].2.entry(d).or_default() += 1;
+        }
+    }
+    // Tasks with no area last.
+    areas.sort_by_key(|(a, _, _)| a.is_none());
+    f.areas = areas.into_iter().map(|(area, n, levels)| AreaWidth { area, tasks: n, widest: levels.values().copied().max().unwrap_or(0) }).collect();
+    Some(f)
+}
+
+/// The strongly connected sets of two or more nodes (or one node with an edge to itself) of the
+/// graph `edges` (node → the nodes it is after), each in node order, the sets in the order of their
+/// first node. Tarjan's, iterative.
+fn cycles_of(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = edges.len();
+    let (mut index, mut low, mut on) = (vec![usize::MAX; n], vec![0usize; n], vec![false; n]);
+    let (mut next, mut stack, mut out) = (0usize, Vec::new(), Vec::new());
+    for root in 0..n {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        let mut call = vec![(root, 0usize)];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on[root] = true;
+        while let Some(&mut (v, ref mut k)) = call.last_mut() {
+            if *k < edges[v].len() {
+                let w = edges[v][*k];
+                *k += 1;
+                if index[w] == usize::MAX {
+                    index[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(w);
+                    on[w] = true;
+                    call.push((w, 0));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            call.pop();
+            if let Some(&(u, _)) = call.last() {
+                low[u] = low[u].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut set = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on[w] = false;
+                    set.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if set.len() > 1 || edges[v].contains(&v) {
+                    set.sort_unstable();
+                    out.push(set);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|s| s[0]);
+    out
 }
 
 /// A task's state word; anything else (or none) is unknown.
@@ -363,5 +558,104 @@ Some words, and a block in another language first:
                 assert!(p.tasks.len() <= 3);
             }
         }
+    }
+
+    // ---- Schema v2 and the frontier (the Chief of Staff plan, §3.1 and §2.4) ----
+
+    const V2: &str = include_str!("../../kaava-ipc/fixtures/plan_v2_sample.md");
+
+    fn ids(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    /// The v2 sample reads whole: its fields, the repeated id named and dropped, an odd state unknown.
+    #[test]
+    fn a_v2_plan_reads_its_fields() {
+        let p = parse_file(V2.as_bytes(), true).unwrap();
+        assert!(p.v2);
+        assert_eq!(p.cos, Some(PlanCos { folder: Some("docs/cos/offline-reading".into()), integration: Some("cos/offline-reading".into()) }));
+        assert_eq!(p.phases[0].spec.as_deref(), Some("docs/cos/offline-reading/spec.md"));
+        assert_eq!(p.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["T01", "T02", "T03", "T04", "T05", "T06", "T07"]);
+        assert_eq!((ids(&p.duplicates), p.dropped), (vec!["T03"], 1));
+        let t2 = &p.tasks[1];
+        assert_eq!((t2.area.as_deref(), t2.size, t2.branch.as_deref(), t2.model.as_deref(), t2.effort.as_deref(), t2.tries), (Some("supervisor"), Some(TaskSize::M), Some("worktree-agent-a2"), Some("opus"), Some("medium"), Some(1)));
+        assert_eq!(ids(&t2.context), ["interfaces#cache", "commands#tests"]);
+        assert_eq!(p.tasks[0].merged.as_deref(), Some("a1b2c3d"));
+        assert_eq!(p.tasks[6].state, TaskState::Unknown);
+        // A v1 plan has none of it.
+        let v1 = parse_file(SAMPLE.as_bytes(), true).unwrap();
+        assert!(!v1.v2 && v1.cos.is_none() && v1.tasks.iter().all(|t| t.area.is_none() && t.context.is_empty()));
+    }
+
+    /// C18 extended: v2's caps (200 tasks, 16 after, 8 context) hold for a v2 plan only.
+    #[test]
+    fn a_v2_plan_has_its_own_caps() {
+        let after: Vec<String> = (0..20).map(|i| format!("\"a{i}\"")).collect();
+        let tasks: Vec<String> = (0..250).map(|i| format!(r#"{{"id": "t{i}", "phase": "1", "name": "n", "after": [{}], "context": ["a","b","c","d","e","f","g","h","i","j"]}}"#, after.join(","))).collect();
+        let json = |schema: &str| format!(r#"{{"schema": "{schema}", "tasks": [{}]}}"#, tasks.join(","));
+        let p = parse_file(json("kaava.build-plan/2").as_bytes(), false).unwrap();
+        assert_eq!((p.tasks.len(), p.dropped, p.tasks[0].after.len(), p.tasks[0].context.len()), (200, 50, 16, 8));
+        let p = parse_file(json("kaava.build-plan/1").as_bytes(), false).unwrap();
+        assert_eq!((p.tasks.len(), p.tasks[0].after.len()), (250, 20));
+    }
+
+    /// §2.4: Ready, Blocked with what it waits on, a cycle reported once and never Ready, a dangling
+    /// `after` named, the repeated id named, widths per area, the L task named. Nothing invented.
+    #[test]
+    fn the_frontier_is_computed_honestly() {
+        let p = parse_file(V2.as_bytes(), true).unwrap();
+        let f = frontier(&p).unwrap();
+        assert_eq!(ids(&f.ready), ["T03"]);
+        assert_eq!(f.blocked, [BlockedTask { task: "T04".into(), waits: vec!["T02".into(), "T09".into()] }, BlockedTask { task: "T05".into(), waits: vec!["T06".into()] }, BlockedTask { task: "T06".into(), waits: vec!["T05".into()] }]);
+        assert_eq!(f.cycles, [vec!["T05".to_owned(), "T06".to_owned()]]);
+        assert_eq!(f.dangling, [DanglingAfter { task: "T04".into(), after: "T09".into() }]);
+        assert_eq!((ids(&f.duplicates), ids(&f.large)), (vec!["T03"], vec!["T04"]));
+        assert_eq!(
+            f.areas,
+            [AreaWidth { area: Some("supervisor".into()), tasks: 2, widest: 1 }, AreaWidth { area: Some("desktop".into()), tasks: 3, widest: 2 }, AreaWidth { area: None, tasks: 2, widest: 0 }]
+        );
+        assert_eq!(frontier(&BuildPlan::default()), None);
+        // A task after itself is a cycle; a cycle member that is done doesn't make its partner Ready.
+        let q = parse_file(br#"{"tasks": [{"id": "a", "phase": "1", "name": "n", "after": ["a"]}, {"id": "b", "phase": "1", "name": "n", "state": "done", "after": ["c"]}, {"id": "c", "phase": "1", "name": "n", "after": ["b"]}]}"#, false).unwrap();
+        let g = frontier(&q).unwrap();
+        assert!(g.ready.is_empty(), "{g:?}");
+        assert_eq!(g.cycles, [vec!["a".to_owned()], vec!["b".to_owned(), "c".to_owned()]]);
+    }
+
+    /// CS4's fuzz pass on the frontier: every cut and flipped byte of the v2 sample that parses
+    /// gives a frontier that never panics, names only tasks of the plan as Ready, and never a
+    /// cycle's task as Ready.
+    #[test]
+    fn a_damaged_v2_plan_never_panics_or_invents_a_ready_task() {
+        let check = |p: &BuildPlan| {
+            if let Some(f) = frontier(p) {
+                for r in &f.ready {
+                    assert!(p.tasks.iter().any(|t| &t.id == r && t.state == TaskState::NotStarted));
+                    assert!(!f.cycles.iter().flatten().any(|c| c == r));
+                }
+            }
+        };
+        let bytes = V2.as_bytes();
+        for cut in 0..bytes.len() {
+            if let Ok(p) = parse_file(&bytes[..cut], true) {
+                check(&p);
+            }
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..3000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let mut b = bytes.to_vec();
+            let i = (seed as usize) % b.len();
+            b[i] = (seed >> 32) as u8;
+            if let Ok(p) = parse_file(&b, true) {
+                check(&p);
+            }
+        }
+        // A long chain and a wide fan: no stack trouble, widths as drawn.
+        let chain: Vec<String> = (0..200).map(|i| if i == 0 { r#"{"id": "c0", "phase": "1", "name": "n"}"#.to_owned() } else { format!(r#"{{"id": "c{i}", "phase": "1", "name": "n", "after": ["c{}"]}}"#, i - 1) }).collect();
+        let p = parse_file(format!(r#"{{"schema": "kaava.build-plan/2", "tasks": [{}]}}"#, chain.join(",")).as_bytes(), false).unwrap();
+        assert_eq!(frontier(&p).unwrap().areas[0].widest, 1);
     }
 }

@@ -188,7 +188,7 @@ impl Watched {
             commits: self.commits.clone(),
             source: Some(self.source),
             changed,
-            frontier: None,
+            frontier: self.good.as_ref().and_then(|(p, _, _)| build_plan::frontier(p)).map(Box::new),
         }
     }
 

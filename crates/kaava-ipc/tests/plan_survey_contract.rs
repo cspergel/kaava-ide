@@ -37,8 +37,9 @@ fn server(name: &str) -> ServerMsg {
             ],
             more: 3,
             kaava_plans: true,
+            skills: vec!["to-tickets".into(), "tdd".into()],
         },
-        "plan_survey_new" => ServerMsg::PlanSurvey { path: r"C:\Work\New".into(), existing: false, history: false, files: vec![], more: 0, kaava_plans: false },
+        "plan_survey_new" => ServerMsg::PlanSurvey { path: r"C:\Work\New".into(), existing: false, history: false, files: vec![], more: 0, kaava_plans: false, skills: vec![] },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

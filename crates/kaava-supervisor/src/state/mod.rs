@@ -12,6 +12,7 @@
 //! behind every setting.
 
 pub mod agent_files;
+pub mod cos;
 pub mod db;
 pub mod expiry;
 pub mod guard;
