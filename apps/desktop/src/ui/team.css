@@ -1,0 +1,15 @@
+/* Team Builder (ui/TeamBuilder.tsx, its own chunk: added once through adopt-css, over Studio's sheet
+   styles, which it shares). The tree: team leads one level in, subagents one more. Tokens only (K11);
+   static, no animation. */
+.team .tb-tree, .team .tb-teams > ol { gap: var(--k-space-2); }
+.team .tb-teams > ol { margin-left: var(--k-space-5); }
+.team .tb-subs { margin-left: var(--k-space-5); gap: var(--k-space-1); }
+.team .tb-sub { display: flex; align-items: center; gap: var(--k-space-2); }
+.team .tb-sub[draggable="true"], .team .tb-team[draggable="true"] { cursor: grab; }
+.team .tb-team { border-left: 2px solid var(--k-border-accent); }
+.team label { display: inline-flex; align-items: center; gap: var(--k-space-1); color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.team input[type="number"] { width: 52px; }
+.team input[type="checkbox"] { height: auto; }
+.team .tb-checks { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--k-space-1); }
+.team .tb-checks .btn { margin-left: var(--k-space-2); }
+.team .tb-prompt summary { cursor: pointer; color: var(--k-text-muted); font-size: var(--k-fs-xs); }

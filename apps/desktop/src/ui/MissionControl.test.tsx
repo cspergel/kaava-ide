@@ -130,7 +130,10 @@ describe("Mission Control's runs and presets", () => {
     const { w, s } = await withRuns();
     const alpha = [...s.querySelectorAll('.mc-list li')].find((li) => li.querySelector('.mc-name')!.textContent === 'Alpha')!;
     // Three reviews is scoped to C:\Work\App: not Alpha's. The built-in follows.
-    expect([...alpha.querySelectorAll('.mc-run button')].map((b) => b.textContent)).toEqual(['▸ Fix an issue', 'Presets…']);
+    expect([...alpha.querySelectorAll('.mc-run button')].map((b) => b.textContent)).toEqual(['▸ Fix an issue', 'Presets…', 'Team…']);
+    byRole(alpha, 'button', 'Team…')[0].click();
+    expect([runsLink.team.value, runsLink.studio.value]).toEqual([{ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha' }, null]);
+    runsLink.team.value = null;
     byRole(alpha, 'button', '▸ Fix an issue')[0].click();
     expect(runsLink.studio.value).toEqual({ project: w.key('Alpha'), folder: 'C:\\Work\\Alpha', id: 'builtin:fix-issue', preview: true });
     byRole(alpha, 'button', 'Presets…')[0].click();

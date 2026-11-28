@@ -10,7 +10,7 @@
 //! for another (`str::replace` scans the step's text only); `{branch:<id>}` (an isolated step's
 //! worktree branch), put in once its tab is started. Nothing else.
 
-use kaava_ipc::playbooks::{Effort, MAX_GOAL, MAX_PLAYBOOK_BYTES, MAX_PLAYBOOK_NAME, MAX_RUN_NEW_TABS, MAX_STEP_RECIPIENTS, MAX_STEP_TEXT, MAX_STEPS, PLAYBOOK_SCHEMA, PlaybookStep, StepMode};
+use kaava_ipc::playbooks::{Effort, MAX_GOAL, MAX_TEAM_AGENTS, MAX_TEAM_LABEL, MAX_TEAM_LEADS, MAX_TEAM_SUBAGENTS, MAX_TEAM_TABS, TEAM_SCHEMA, TeamSpec, MAX_PLAYBOOK_BYTES, MAX_PLAYBOOK_NAME, MAX_RUN_NEW_TABS, MAX_STEP_RECIPIENTS, MAX_STEP_TEXT, MAX_STEPS, PLAYBOOK_SCHEMA, PlaybookStep, StepMode};
 use serde::Deserialize;
 
 /// The longest step id (its compose id is `run-<12>-<id>`: well inside the composer's 64).
@@ -60,6 +60,10 @@ pub struct Step {
     pub root: Option<String>,
     /// The launch profile its new tabs start with (absent: the project's default).
     pub profile: Option<String>,
+    /// Its new tabs' subagents' model and effort (`CLAUDE_CODE_SUBAGENT_MODEL`,
+    /// `CLAUDE_CODE_SUBAGENT_EFFORT`): new tabs only.
+    pub subagent_model: Option<String>,
+    pub subagent_effort: Option<Effort>,
 }
 
 /// A checked playbook.
@@ -69,6 +73,8 @@ pub struct Playbook {
     pub steps: Vec<Step>,
     /// The project folder a saved playbook is scoped to (absent: offered in every project).
     pub project: Option<String>,
+    /// The Team Builder tree it was made from (a saved team), checked whole as the steps are.
+    pub team: Option<TeamSpec>,
 }
 
 /// Why a playbook was refused: where (1-based), when it is the text, and what.
@@ -95,6 +101,8 @@ struct RawPlaybook {
     steps: Vec<RawStep>,
     #[serde(default)]
     project: Option<String>,
+    #[serde(default)]
+    team: Option<TeamSpec>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +121,10 @@ struct RawStep {
     profile: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    subagent_model: Option<String>,
+    #[serde(default)]
+    subagent_effort: Option<String>,
 }
 
 impl To {
@@ -146,7 +158,19 @@ pub fn wire_step(s: &Step) -> PlaybookStep {
         To::New { count, .. } => Some(count),
         _ => None,
     };
-    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone() }
+    PlaybookStep { id: s.id.clone(), to: s.to.word(), mode: s.mode, effort: s.effort, when: s.when.word(), text: s.text.clone(), count, root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort }
+}
+
+/// Claude Code's word for `e` (none for one this build doesn't know).
+pub fn effort_word(e: Effort) -> Option<&'static str> {
+    Some(match e {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh => "xhigh",
+        Effort::Max => "max",
+        Effort::Unknown => return None,
+    })
 }
 
 fn effort(word: &str) -> Option<Effort> {
@@ -154,6 +178,7 @@ fn effort(word: &str) -> Option<Effort> {
         "low" => Effort::Low,
         "medium" => Effort::Medium,
         "high" => Effort::High,
+        "xhigh" => Effort::Xhigh,
         "max" => Effort::Max,
         _ => return None,
     })
@@ -244,7 +269,7 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         if r.count.is_some() && !matches!(to, To::New { .. }) {
             return Err(ctx("count is only for new and new_isolated".into()));
         }
-        let Some(effort) = effort(&r.effort) else { return Err(ctx(format!("unknown effort {:?}: low, medium, high or max", r.effort))) };
+        let Some(effort) = effort(&r.effort) else { return Err(ctx(format!("unknown effort {:?}: low, medium, high, xhigh or max", r.effort))) };
         let when = match r.when.split_once(':') {
             None if r.when == "now" => When::Now,
             Some(("finished", ids)) => {
@@ -289,12 +314,99 @@ pub fn parse(text: &str) -> Result<Playbook, FormatError> {
         {
             return Err(ctx(format!("model is an alias or a model's name: 1 to {MAX_MODEL} of A-Z a-z 0-9 . _ - [ ]")));
         }
-        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, model: r.model, root: r.root, profile: r.profile });
+        if (r.subagent_model.is_some() || r.subagent_effort.is_some()) && !matches!(to, To::New { .. }) {
+            return Err(ctx("subagent_model and subagent_effort are for new tabs only".into()));
+        }
+        if let Some(m) = &r.subagent_model
+            && !model_ok(m)
+        {
+            return Err(ctx(format!("subagent_model is an alias or a model's name: 1 to {MAX_MODEL} of A-Z a-z 0-9 . _ - [ ]")));
+        }
+        let subagent_effort = match &r.subagent_effort {
+            None => None,
+            Some(w) => Some(self::effort(w).ok_or_else(|| ctx(format!("unknown subagent_effort {w:?}: low, medium, high, xhigh or max")))?),
+        };
+        steps.push(Step { id: r.id, to, mode: r.mode, effort, when, text: r.text, model: r.model, root: r.root, profile: r.profile, subagent_model: r.subagent_model, subagent_effort });
     }
     if new_tabs > MAX_RUN_NEW_TABS {
         return Err(bad(top("\"steps\""), format!("the steps start {new_tabs} new tabs; a run starts {MAX_RUN_NEW_TABS} at most")));
     }
-    Ok(Playbook { name, steps, project: raw.project })
+    if let Some(t) = &raw.team {
+        check_team(t).map_err(|m| bad(top("\"team\""), m))?;
+    }
+    Ok(Playbook { name, steps, project: raw.project, team: raw.team })
+}
+
+/// A team's checks (Team Builder's tree, whole or not at all): labels 1 to [`MAX_TEAM_LABEL`]
+/// characters with no control character; at most [`MAX_TEAM_LEADS`] team leads, [`MAX_TEAM_TABS`]
+/// of them in tabs of their own, a worktree only for one; [`MAX_TEAM_SUBAGENTS`] subagents a node;
+/// models as a step's; every effort one Claude Code takes; limits `1 <= parallel <= total <=`
+/// [`MAX_TEAM_AGENTS`].
+pub fn check_team(t: &TeamSpec) -> Result<(), String> {
+    let label = |what: &str, l: &str| -> Result<(), String> {
+        let n = l.trim().chars().count();
+        if n == 0 || n > MAX_TEAM_LABEL || l.chars().any(char::is_control) {
+            return Err(format!("{what}: a label is 1 to {MAX_TEAM_LABEL} characters, with no control character"));
+        }
+        Ok(())
+    };
+    let name = t.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_PLAYBOOK_NAME || name.chars().any(char::is_control) {
+        return Err(format!("the team's name must be 1 to {MAX_PLAYBOOK_NAME} characters, with no control character"));
+    }
+    if t.teams.len() > MAX_TEAM_LEADS {
+        return Err(format!("a team has {MAX_TEAM_LEADS} team leads at most, not {}", t.teams.len()));
+    }
+    let tabs = t.teams.iter().filter(|n| n.tab).count();
+    if tabs > MAX_TEAM_TABS {
+        return Err(format!("{MAX_TEAM_TABS} team leads at most in tabs of their own (a run starts {MAX_RUN_NEW_TABS} new tabs, the lead's one of them), not {tabs}"));
+    }
+    for (i, n) in std::iter::once(&t.lead).chain(&t.teams).enumerate() {
+        let what = if i == 0 { "the lead".to_owned() } else { format!("team lead {i}") };
+        label(&what, &n.label)?;
+        if n.subagents.len() > MAX_TEAM_SUBAGENTS {
+            return Err(format!("{what}: {MAX_TEAM_SUBAGENTS} subagents at most, not {}", n.subagents.len()));
+        }
+        for (k, s) in n.subagents.iter().enumerate() {
+            label(&format!("{what}, subagent {}", k + 1), s)?;
+        }
+        for m in [&n.model, &n.subagent_model].into_iter().flatten() {
+            if !model_ok(m) {
+                return Err(format!("{what}: a model is an alias or a model's name: 1 to {MAX_MODEL} of A-Z a-z 0-9 . _ - [ ]"));
+            }
+        }
+        if [n.effort, n.subagent_effort].contains(&Some(Effort::Unknown)) {
+            return Err(format!("{what}: an effort is low, medium, high, xhigh or max"));
+        }
+        if n.worktree && !n.tab && i > 0 {
+            return Err(format!("{what}: a worktree of its own needs a tab of its own"));
+        }
+    }
+    let l = t.limits;
+    if l.parallel == 0 || l.parallel > l.total || l.total > MAX_TEAM_AGENTS {
+        return Err(format!("the limits are 1 <= parallel <= total <= {MAX_TEAM_AGENTS}, not {} in parallel of {}", l.parallel, l.total));
+    }
+    Ok(())
+}
+
+/// A `kaava-team` block (Team Builder's Describe): `{"schema": "kaava.team/1", …TeamSpec}`, checked
+/// whole by [`check_team`]; serde's line and column for JSON and type errors.
+pub fn parse_team(text: &str) -> Result<TeamSpec, FormatError> {
+    #[derive(Deserialize)]
+    struct Raw {
+        schema: String,
+        #[serde(flatten)]
+        team: TeamSpec,
+    }
+    if text.len() > MAX_PLAYBOOK_BYTES {
+        return Err(FormatError { line: None, column: None, message: format!("the team is {} bytes; at most {MAX_PLAYBOOK_BYTES}", text.len()) });
+    }
+    let raw: Raw = serde_json::from_str(text).map_err(|e| FormatError { line: u32::try_from(e.line()).ok().filter(|&l| l > 0), column: u32::try_from(e.column()).ok().filter(|&c| c > 0), message: e.to_string() })?;
+    if raw.schema != TEAM_SCHEMA {
+        return Err(FormatError { line: line_of(text, "\"schema\"", 0).map(|(l, _)| l), column: None, message: format!("schema must be {TEAM_SCHEMA:?}, not {:?}", raw.schema) });
+    }
+    check_team(&raw.team).map_err(|message| FormatError { line: None, column: None, message })?;
+    Ok(raw.team)
 }
 
 /// Step text `text` with `{goal}` put in, once: the goal's own text is never read for another.
@@ -514,6 +626,84 @@ mod tests {
         assert!(goal_ok(&"g".repeat(MAX_GOAL)).is_ok());
         assert!(goal_ok(&"g".repeat(MAX_GOAL + 1)).is_err());
         assert!(goal_ok("a\u{1b}b").is_err());
+    }
+
+    /// Team Builder's fields: a new tab's subagents' model and effort (and `xhigh`), for new tabs
+    /// only; anything else about them refuses the playbook whole.
+    #[test]
+    fn a_new_tab_s_subagents_model_and_effort_parse_and_nothing_else_does() {
+        let lead = r#"{"id": "lead", "to": "new", "mode": "ask", "effort": "xhigh", "model": "opus", "subagent_model": "opus", "subagent_effort": "medium", "when": "now", "text": "Lead."}"#;
+        let p = parse(&one(lead)).unwrap();
+        let s = &p.steps[0];
+        assert_eq!((s.effort, s.subagent_model.as_deref(), s.subagent_effort), (Effort::Xhigh, Some("opus"), Some(Effort::Medium)));
+        assert_eq!(wire_step(s).subagent_effort, Some(Effort::Medium));
+        let e = parse(&one(&lead.replace("\"to\": \"new\"", "\"to\": \"lead\""))).unwrap_err();
+        assert!(e.message.contains("for new tabs only"), "{e}");
+        let e = parse(&one(&lead.replace("\"subagent_effort\": \"medium\"", "\"subagent_effort\": \"huge\""))).unwrap_err();
+        assert!(e.message.contains("unknown subagent_effort"), "{e}");
+        assert!(parse(&one(&lead.replace("\"subagent_model\": \"opus\"", "\"subagent_model\": \"opus --x\""))).is_err());
+        // An old playbook (no such fields) reads as before.
+        assert_eq!(parse(&one(PLAN)).unwrap().steps[0].subagent_model, None);
+    }
+
+    fn team(teams: usize, tabs: usize, subagents: usize, label: usize, total: u16, parallel: u16) -> TeamSpec {
+        use kaava_ipc::playbooks::{TeamLimits, TeamNode};
+        let node = |l: String, tab: bool| TeamNode { label: l, model: Some("opus".into()), effort: Some(Effort::Medium), subagent_model: Some("opus".into()), subagent_effort: Some(Effort::Low), subagents: (0..subagents).map(|k| format!("s{k}")).collect(), tab, worktree: tab };
+        TeamSpec { name: "T".into(), lead: node("L".repeat(label), true), teams: (0..teams).map(|k| node(format!("t{k}"), k < tabs)).collect(), limits: TeamLimits { total, parallel } }
+    }
+
+    /// The team's caps at their boundaries and one past each; a worktree needs a tab; efforts known.
+    #[test]
+    fn a_team_holds_every_cap_at_its_boundary_and_is_refused_one_past_it() {
+        assert_eq!(check_team(&team(MAX_TEAM_LEADS, MAX_TEAM_TABS, MAX_TEAM_SUBAGENTS, MAX_TEAM_LABEL, MAX_TEAM_AGENTS, MAX_TEAM_AGENTS)), Ok(()));
+        assert!(check_team(&team(MAX_TEAM_LEADS + 1, 0, 0, 1, 1, 1)).unwrap_err().contains("team leads at most"));
+        assert!(check_team(&team(MAX_TEAM_LEADS, MAX_TEAM_TABS + 1, 0, 1, 1, 1)).unwrap_err().contains("tabs of their own"));
+        assert!(check_team(&team(1, 0, MAX_TEAM_SUBAGENTS + 1, 1, 1, 1)).unwrap_err().contains("subagents at most"));
+        assert!(check_team(&team(0, 0, 0, MAX_TEAM_LABEL + 1, 1, 1)).unwrap_err().contains("a label is"));
+        assert!(check_team(&team(0, 0, 0, 0, 1, 1)).is_err(), "an empty label");
+        assert!(check_team(&team(0, 0, 0, 1, 3, 4)).unwrap_err().contains("parallel <= total"));
+        assert!(check_team(&team(0, 0, 0, 1, 3, 0)).is_err());
+        assert!(check_team(&team(0, 0, 0, 1, MAX_TEAM_AGENTS + 1, 1)).is_err());
+        assert_eq!(check_team(&team(0, 0, 0, 1, 3, 3)), Ok(()), "parallel = total");
+        let mut t = team(1, 0, 0, 1, 2, 1);
+        t.teams[0].worktree = true;
+        assert!(check_team(&t).unwrap_err().contains("needs a tab"));
+        let mut t = team(1, 1, 0, 1, 2, 1);
+        t.teams[0].subagent_effort = Some(Effort::Unknown);
+        assert!(check_team(&t).unwrap_err().contains("an effort is"));
+        let mut t = team(0, 0, 1, 1, 2, 1);
+        t.lead.subagents[0] = "a\u{7}b".into();
+        assert!(check_team(&t).is_err(), "a control character");
+    }
+
+    /// A `kaava-team` block: whole, or refused with its line (serde's) or its message.
+    #[test]
+    fn a_team_block_parses_whole_or_says_why() {
+        let good = r#"{"schema": "kaava.team/1", "name": "Mine", "lead": {"label": "Lead", "model": "opus", "effort": "high"}, "teams": [{"label": "Backend lead", "tab": true, "subagents": ["API"]}], "limits": {"total": 4, "parallel": 2}, "extra": 1}"#;
+        let t = parse_team(good).unwrap();
+        assert_eq!((t.lead.label.as_str(), t.teams[0].subagents.len(), t.limits.parallel), ("Lead", 1, 2));
+        let e = parse_team(&good.replace("kaava.team/1", "kaava.team/2")).unwrap_err();
+        assert!(e.message.contains("schema must be"), "{e}");
+        let e = parse_team("{\"schema\": \"kaava.team/1\",\n \"name\": \"T\"}").unwrap_err();
+        assert_eq!(e.line, Some(2), "{e}");
+        assert!(e.message.contains("missing field"), "{e}");
+        let e = parse_team(&good.replace("\"parallel\": 2", "\"parallel\": 9")).unwrap_err();
+        assert!(e.message.contains("parallel <= total"), "{e}");
+        // A saved team: the playbook carries it, checked whole with the steps.
+        let saved = format!(r#"{{"schema": "kaava.playbook/1", "name": "P", "team": {}, "steps": [{PLAN}]}}"#, good.replace(r#""schema": "kaava.team/1", "#, ""));
+        assert_eq!(parse(&saved).unwrap().team.unwrap().teams[0].label, "Backend lead");
+        assert!(parse(&saved.replace("\"parallel\": 2", "\"parallel\": 0")).unwrap_err().message.contains("limits"));
+    }
+
+    /// The Opus team preset, as Team Builder writes it (the shared fixture; `state/teams.test.ts`
+    /// holds the desktop to it): taken whole, its lead a new tab with Opus at high and its
+    /// subagents Opus at medium.
+    #[test]
+    fn the_opus_team_preset_as_the_desktop_writes_it_parses_whole() {
+        let p = parse(include_str!("../../../kaava-ipc/fixtures/team_preset.json")).unwrap();
+        let lead = &p.steps[0];
+        assert_eq!((lead.to.clone(), lead.model.as_deref(), lead.effort, lead.subagent_model.as_deref(), lead.subagent_effort), (To::New { count: 1, isolated: false }, Some("opus"), Effort::High, Some("opus"), Some(Effort::Medium)));
+        assert_eq!(p.team.unwrap().lead.label, "Lead");
     }
 
     /// A cut-and-flip pass over a built-in: never a panic, and whatever parses holds every cap.

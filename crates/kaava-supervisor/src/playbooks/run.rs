@@ -94,6 +94,11 @@ pub struct StepRun {
     /// The model it suits: its new tabs' `ANTHROPIC_MODEL`; a hint to a running tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Its new tabs' subagents' model and effort (Team Builder): their environment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_effort: Option<Effort>,
     #[serde(default)]
     pub tabs: Vec<Tab>,
     /// New tabs it starts (0: none): in `root`, with `profile`, isolated as `isolated` names them.
@@ -165,7 +170,7 @@ impl StepRun {
             To::New { count, .. } => (Target::Own, *count),
             To::Lead | To::Pick => (Target::Own, 0),
         };
-        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, model: None, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
+        Self { id: id.to_owned(), to: to.word(), target, mode, effort, when: when.into(), text, model: None, subagent_model: None, subagent_effort: None, tabs, new_tabs, root, profile, isolated, spawned: false, sent: Vec::new(), skipped: false, refused, ready_since: None }
     }
 }
 

@@ -29,7 +29,7 @@ import { runsLink, type PlannedStep, type PlaybookStep, type Recipient, type Stu
 import { actsAlone, modeWord } from '../state/permissionMode';
 import { addStep, depths, dropOn, EFFORTS, describeRequest, fixRequest, fromInfo, fromJson, MAX_STEPS, MODES, moveStep, removeStep, setStep, toChoices, toJson, whenChoices, type Draft } from '../state/playbookSteps';
 import { CARET, startRows, type Playbook } from '../state/playbooks';
-import { askReply, bind, deletePreset, dryRun, MODE_WORD, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
+import { askReply, bind, deletePreset, dryRun, MODE_WORD, openPreset, openTeam, presetsFor, refusalWords, savePreset, startRun, tabWord, whenWords } from '../state/runs';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
@@ -179,8 +179,9 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
     savePreset(id, 'draft' in r ? toJson({ ...r.draft, project: folder }) : json);
   };
   const presets: Array<[string, string, () => void]> = [
-    ...list.map((p): [string, string, () => void] => [p.id, `${p.name}${p.builtin ? ' (built-in)' : ''} · ${p.steps.length} step${p.steps.length === 1 ? '' : 's'}`, () => void (runsLink.studio.value = { ...open, id: p.id, preview: false })]),
+    ...list.map((p): [string, string, () => void] => [p.id, `${p.name}${p.builtin ? ' (built-in)' : p.team ? ' (team)' : ''} · ${p.steps.length} step${p.steps.length === 1 ? '' : 's'}`, () => openPreset(open.project, folder, p, false)]),
     ...startRows(store.plans.surveys.value.get(open.project)).rows.map((p): [string, string, () => void] => [`chip:${p.id}`, `${p.label} · 1 step`, () => load(chipDraft(p, folder))]),
+    ['team:opus', 'Opus lead + Opus team · Team Builder', () => openTeam(open.project, folder, 'opus')],
   ];
   const who = (r: Recipient): string => {
     if (r.new) return r.new.isolated ? `a new isolated session (${r.new.isolated.name})` : 'a new Claude tab';
@@ -274,6 +275,9 @@ function Sheet(props: Props & { open: StudioOpen }): JSX.Element {
       <header class="st-head">
         <h2>Strategy Studio</h2>
         <span class="st-note">{chosen ? chosen.name : draft.name}</span>
+        <button type="button" class="btn" title="Team Builder: a lead, team leads and their subagents" onClick={() => openTeam(open.project, folder)}>
+          Team…
+        </button>
         <button type="button" class="icon-btn" aria-label="Close Strategy Studio" onClick={() => close(props)}>
           <Icon name="x" />
         </button>

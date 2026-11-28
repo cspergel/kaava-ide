@@ -7,6 +7,9 @@
 //! `kaava-playbook` in its conversation's main-chain assistant text written at or after the send.
 //! The supervisor's one parser then checks it (`format::parse`); nothing runs until the user saves
 //! and starts it.
+//!
+//! Team Builder's Describe ("Decided 2026-11-27") reads a `kaava-team` block the same way
+//! ([`TEAM_FENCE`]), checked by `format::parse_team`.
 
 use kaava_ipc::playbooks::MAX_PLAYBOOK_BYTES;
 use serde_json::Value;
@@ -15,6 +18,8 @@ use crate::agents::{clock, transcript::Window};
 
 /// The fence that opens a playbook block in Claude's reply.
 pub const FENCE: &str = "```kaava-playbook";
+/// The fence that opens a team block (Team Builder's Describe).
+pub const TEAM_FENCE: &str = "```kaava-team";
 
 /// How far back a reply is looked for: the reply is at the transcript's end.
 pub const MAX_BACK: u64 = 8 << 20;
@@ -24,7 +29,12 @@ pub const MAX_BACK: u64 = 8 << 20;
 /// sidechain's (a subagent's) or another conversation's text never counts; a block not closed yet
 /// is not one.
 pub fn newest_block(w: &Window, id: &str, after: u64) -> Option<(String, u64)> {
-    let needle = memchr::memmem::Finder::new(b"kaava-playbook");
+    newest_block_of(w, id, after, FENCE)
+}
+
+/// [`newest_block`] for blocks that open with `fence` ([`FENCE`] or [`TEAM_FENCE`]).
+pub fn newest_block_of(w: &Window, id: &str, after: u64, fence: &str) -> Option<(String, u64)> {
+    let needle = memchr::memmem::Finder::new(&fence.as_bytes()[3..]);
     for line in w.records().rev() {
         if needle.find(line).is_none() {
             continue;
@@ -43,7 +53,7 @@ pub fn newest_block(w: &Window, id: &str, after: u64) -> Option<(String, u64)> {
             Some(Value::String(s)) => vec![s.as_str()],
             _ => Vec::new(),
         };
-        if let Some(b) = texts.iter().rev().find_map(|t| last_block(t)) {
+        if let Some(b) = texts.iter().rev().find_map(|t| last_block_of(t, fence)) {
             return Some((b, at));
         }
     }
@@ -53,10 +63,19 @@ pub fn newest_block(w: &Window, id: &str, after: u64) -> Option<(String, u64)> {
 /// The body of the last closed `kaava-playbook` block in `t` (the rest of its fence line is
 /// ignored), cut to one byte past the format's cap so the parser refuses it whole.
 pub fn last_block(t: &str) -> Option<String> {
+    last_block_of(t, FENCE)
+}
+
+/// [`last_block`] for blocks that open with `fence`. A fence line that goes on with more of a word
+/// (`kaava-teams`, `kaava-playbook2`) is another language's, not this one's.
+pub fn last_block_of(t: &str, fence: &str) -> Option<String> {
     let mut from = t.len();
-    while let Some(start) = t[..from].rfind(FENCE) {
+    while let Some(start) = t[..from].rfind(fence) {
         from = start;
-        let rest = &t[start + FENCE.len()..];
+        let rest = &t[start + fence.len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_') {
+            continue;
+        }
         let Some(nl) = rest.find('\n') else { continue };
         let body = &rest[nl + 1..];
         let end = if body.starts_with("```") { Some(0) } else { body.find("\n```").map(|e| e + 1) };
@@ -126,5 +145,41 @@ mod tests {
         let b = last_block(&big).unwrap();
         assert!(b.len() == MAX_PLAYBOOK_BYTES + 1 || b.len() == MAX_PLAYBOOK_BYTES, "{}", b.len());
         assert!(crate::playbooks::format::parse(&format!("{b}xx")).is_err());
+    }
+
+    /// Team Builder's Describe: a `kaava-team` block only (never a playbook's, nor a longer word's),
+    /// after the send, the main chain's.
+    #[test]
+    fn a_team_block_is_read_by_its_own_fence_only() {
+        let send = clock::parse("2026-11-27T14:00:30.000Z").unwrap();
+        let both = "```kaava-playbook
+P
+```
+```kaava-team
+T
+```
+```kaava-teams
+X
+```";
+        let w = window(&[reply(T0, "```kaava-team
+old
+```"), reply(T1, both)]);
+        assert_eq!(newest_block_of(&w, "c1", send, TEAM_FENCE), Some(("T".into(), clock::parse(T1).unwrap())));
+        assert_eq!(newest_block_of(&w, "c1", send, FENCE), Some(("P".into(), clock::parse(T1).unwrap())));
+        assert_eq!(last_block_of("```kaava-teams
+X
+```", TEAM_FENCE), None);
+        assert_eq!(last_block_of("```kaava-team json
+{}
+```", TEAM_FENCE), Some("{}".into()));
+        // Only a playbook block after the send: no team.
+        assert_eq!(newest_block_of(&window(&[reply(T1, "```kaava-playbook
+P
+```")]), "c1", send, TEAM_FENCE), None);
+        let mut side = reply(T1, "```kaava-team
+{}
+```");
+        side["isSidechain"] = true.into();
+        assert_eq!(newest_block_of(&window(&[side]), "c1", 0, TEAM_FENCE), None);
     }
 }

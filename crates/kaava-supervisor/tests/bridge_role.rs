@@ -105,7 +105,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = pc.spawn_shell().await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 113, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 114, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id);
@@ -129,7 +129,8 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // (`playbook_reply`, M2.5): one more, refused.
     // A project's model and effort and the approved settings write: four more, every one refused.
     // Pairing and the device list (Task 6): six more, every one refused (the desktop's alone).
-    assert_eq!((taken, refused), (23, 90));
+    // Team Builder's Describe reader (`team_reply`): one more, refused.
+    assert_eq!((taken, refused), (23, 91));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;

@@ -898,6 +898,10 @@ impl Conn {
                 self.store()?;
                 self.blocking(move |m| crate::playbooks::ops::reply(&m, session_id, after));
             }
+            ClientMsg::TeamReply { session_id, after } => {
+                self.store()?;
+                self.blocking(move |m| crate::playbooks::ops::team_reply(&m, session_id, after));
+            }
             ClientMsg::StartSession(req) => self.phone_start(move |m, l, now| crate::phone_start::start(m, l, req, now))?,
             ClientMsg::ResumeSession(req) => self.phone_start(move |m, l, now| crate::phone_start::resume(m, l, req, now))?,
             // Launch profiles and the key store (the adapters plan, §4; FEATURE_PROFILES): each on the

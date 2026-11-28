@@ -36,7 +36,7 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn step(id: &str, to: &str, mode: StepMode, effort: Effort, when: &str, text: &str) -> PlaybookStep {
-    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None, model: None }
+    PlaybookStep { id: id.into(), to: to.into(), mode, effort, when: when.into(), text: text.into(), count: None, root: None, profile: None, model: None, subagent_model: None, subagent_effort: None }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -54,6 +54,7 @@ fn server(name: &str) -> ServerMsg {
                     builtin: true,
                     updated: 0,
                     project: None,
+                    team: None,
                     steps: vec![
                         PlaybookStep { model: Some("opus".into()), ..step("repro", "lead", StepMode::Plan, Effort::High, "now", "Reproduce {goal} with a failing test, then stop.") },
                         step("fix", "step:repro", StepMode::Ask, Effort::Medium, "finished:repro", "Fix it; show the test passing."),
@@ -65,6 +66,7 @@ fn server(name: &str) -> ServerMsg {
                     builtin: false,
                     updated: 1_795_700_000_000,
                     project: Some(r"C:\Work\App".into()),
+                    team: None,
                     steps: vec![PlaybookStep { count: Some(3), root: Some("C:\\Work\\App\\web".into()), profile: Some("5d0e3c1b".into()), ..step("a", "new_isolated", StepMode::Review, Effort::Low, "now", "Review it.") }],
                 },
             ],
@@ -77,8 +79,8 @@ fn server(name: &str) -> ServerMsg {
             goal: "offline reading".into(),
             new_tabs: 1,
             steps: vec![
-                PlannedStep { id: "plan".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: Some(PermissionMode::Auto) }], mode: StepMode::Plan, effort: Effort::High, when: "now".into(), text: "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead.".into(), refused: None, model: Some("opus".into()) },
-                PlannedStep { id: "build".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: None }], mode: StepMode::Delegate, effort: Effort::Medium, when: "finished:plan".into(), text: "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current.".into(), refused: None, model: None },
+                PlannedStep { id: "plan".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: Some(PermissionMode::Auto) }], mode: StepMode::Plan, effort: Effort::High, when: "now".into(), text: "Plan offline reading as phases and tasks in docs/BUILD-PLAN.md, then wait for my go-ahead.".into(), refused: None, model: Some("opus".into()), subagent_model: None, subagent_effort: None, env: vec![] },
+                PlannedStep { id: "build".into(), to: vec![Recipient { session_id: Some(1), new: None, permission_mode: None }], mode: StepMode::Delegate, effort: Effort::Medium, when: "finished:plan".into(), text: "Start phase 1 with subagents, and keep docs/BUILD-PLAN.md current.".into(), refused: None, model: None, subagent_model: None, subagent_effort: None, env: vec![] },
                 PlannedStep {
                     id: "review".into(),
                     to: vec![Recipient { session_id: None, new: Some(NewTab { root: "C:\\Work\\App".into(), profile: None, isolated: Some(IsolatedName { name: "kaava-r03-review".into(), branch: "worktree-kaava-r03-review".into() }) }), permission_mode: None }],
@@ -88,6 +90,9 @@ fn server(name: &str) -> ServerMsg {
                     text: "Review the changes for offline reading for correctness, security and tests. Don't edit.".into(),
                     refused: Some(StepRefusal { reason: StepRefusalReason::Synced, detail: Some("not isolated: the repository is in a folder OneDrive syncs, which breaks worktrees".into()) }),
                     model: None,
+                    subagent_model: None,
+                    subagent_effort: None,
+                    env: vec![],
                 },
             ],
             shared_copy: vec![SharedCopy { steps: vec!["plan".into(), "review".into()], worktree: "c:\\work\\app".into() }],

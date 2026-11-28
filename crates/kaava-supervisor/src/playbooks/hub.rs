@@ -62,6 +62,9 @@ pub struct SpawnPlan {
     /// `CLAUDE_CODE_EFFORT_LEVEL`), never an argument.
     pub model: Option<String>,
     pub effort: Effort,
+    /// Its subagents' (`CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_EFFORT`).
+    pub subagent_model: Option<String>,
+    pub subagent_effort: Option<Effort>,
     pub count: u8,
     pub isolated: Vec<kaava_ipc::playbooks::IsolatedName>,
 }
@@ -381,7 +384,7 @@ impl RunHub {
         if s.spawned {
             return Err(RunRefusal::Spawned);
         }
-        Ok(SpawnPlan { root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), effort: s.effort, count: s.new_tabs, isolated: s.isolated.clone() })
+        Ok(SpawnPlan { root: s.root.clone(), profile: s.profile.clone(), model: s.model.clone(), effort: s.effort, subagent_model: s.subagent_model.clone(), subagent_effort: s.subagent_effort, count: s.new_tabs, isolated: s.isolated.clone() })
     }
 
     /// Step `step`'s new tabs started: `tabs` (their worktrees' names as made, for an isolated one).

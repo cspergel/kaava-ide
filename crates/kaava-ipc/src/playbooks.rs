@@ -64,6 +64,8 @@ pub enum Effort {
     Low,
     Medium,
     High,
+    /// Claude Code's `xhigh` (code.claude.com/docs/en/model-config: Opus 5.5 takes low to max).
+    Xhigh,
     Max,
     /// A value this build doesn't know (crate docs, "Forward compatibility"). Never sent.
     #[serde(other)]
@@ -92,6 +94,12 @@ pub struct PlaybookStep {
     /// its environment (`ANTHROPIC_MODEL`, as a launch profile sets one); to a running tab, a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Its new tabs' subagents' model and effort (Team Builder, "Decided 2026-11-27"): Claude
+    /// Code's `CLAUDE_CODE_SUBAGENT_MODEL` and `CLAUDE_CODE_SUBAGENT_EFFORT`, in the environment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_effort: Option<Effort>,
 }
 
 /// A playbook, as [`crate::ServerMsg::Playbooks`] lists it. `builtin`: one of the supervisor's own
@@ -106,6 +114,82 @@ pub struct PlaybookInfo {
     pub updated: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The team it was made from in Team Builder (a saved team: its tree, read back into the sheet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<Box<TeamSpec>>,
+}
+
+// ---- Teams (Team Builder, "Decided 2026-11-27 (the user): Team Builder and the Opus team preset") ----
+//
+// A team is a tree the user draws: the lead at its root, team leads under it (each labelled by the
+// user), and each one's subagents (labelled too), with a model and effort per node and two limits.
+// Kaava turns it into a playbook (a run of the M2 runner): the lead's new tab, each team lead's own
+// tab where the user chose one, and an interview prompt the user's Enter sends to the lead. Kaava
+// never turns on agent teams and never writes a subagent definition: a team lead without a tab of
+// its own is a subagent the lead starts, as the lead's instructions ask.
+
+/// The schema line of a `kaava-team` block (Describe).
+pub const TEAM_SCHEMA: &str = "kaava.team/1";
+/// The most team leads under the lead.
+pub const MAX_TEAM_LEADS: usize = 6;
+/// The most team leads in tabs of their own (with the lead's tab, a run's [`MAX_RUN_NEW_TABS`]).
+pub const MAX_TEAM_TABS: usize = MAX_RUN_NEW_TABS - 1;
+/// The most subagents a node lists.
+pub const MAX_TEAM_SUBAGENTS: usize = 8;
+/// The longest label, in characters.
+pub const MAX_TEAM_LABEL: usize = 40;
+/// The most agents a team may send out (its `total` limit).
+pub const MAX_TEAM_AGENTS: u16 = 99;
+
+/// One node of the tree: the lead, or a team lead. `model` and `effort` are its own tab's (or, for a
+/// team lead without a tab, what the lead is asked to start it with); `subagent_model` and
+/// `subagent_effort` its subagents' (one model and effort per team for now); `subagents` their labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamNode {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_effort: Option<Effort>,
+    #[serde(default)]
+    pub subagents: Vec<String>,
+    /// A team lead in a Claude tab of its own (the lead always is one).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tab: bool,
+    /// That tab in a worktree of its own (`claude --worktree <name>`, the radar's Isolate path).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub worktree: bool,
+}
+
+/// The team's limits: the most agents it sends out in all, and the most running at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamLimits {
+    pub total: u16,
+    pub parallel: u16,
+}
+
+/// A team as Team Builder draws it (and a `kaava-team` block holds, with `schema`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSpec {
+    pub name: String,
+    pub lead: TeamNode,
+    #[serde(default)]
+    pub teams: Vec<TeamNode>,
+    pub limits: TeamLimits,
+}
+
+/// One variable a new tab's model and effort set (`value`) or take out (`value` absent: Claude
+/// Code's `CLAUDE_CODE_EFFORT_LEVEL` would also put its subagents at that level), as the preview
+/// says it: exactly what the spawn applies, from one merge (`profiles::tab_vars`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvLine {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// A tab the user picked in the preview for a `pick` step.
@@ -200,6 +284,15 @@ pub struct PlannedStep {
     /// The model it suits ([`PlaybookStep::model`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Its subagents' ([`PlaybookStep::subagent_model`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_effort: Option<Effort>,
+    /// For a step that starts new tabs: the model and effort variables they start with, over the
+    /// user's environment and the profile's (the project's setting and the step's, merged).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<EnvLine>,
 }
 
 /// The shared-copy warning (MC15): steps that may run at once in tabs sharing one copy, at least

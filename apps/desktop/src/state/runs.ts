@@ -13,7 +13,7 @@
 //   showing it is not drawn again.
 // Only types from runs.ts: a value import of it from this chunk, which main loads, makes the build
 // split Preact's hooks out of the main bundle (k7.test.ts). The link is handed in (`bind`).
-import type { PlaybookInfo, PlaybookReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState } from '../runs';
+import type { PlaybookInfo, PlaybookReply, RunMsg, RunPlan, RunsLink, RunView, StepRefusal, StepState, TeamNode, TeamReply, TeamSpec } from '../runs';
 import { folderKey } from './projects';
 import type { Store } from './store';
 
@@ -48,16 +48,27 @@ export function checkRun(r: unknown): RunView | null {
   return { run_id: r.run_id, project: r.project, name: r.name, goal: r.goal, started_at: r.started_at, steps: steps as StepState[], ...(asks ? { asks: asks as RunView['asks'] } : {}) };
 }
 
+const optBool = (v: unknown): boolean => v === undefined || typeof v === 'boolean';
+const nodeOk = (n: unknown): n is TeamNode =>
+  isObj(n) && isStr(n.label) && optStr(n.model) && optStr(n.effort) && optStr(n.subagent_model) && optStr(n.subagent_effort) && Array.isArray(n.subagents) && n.subagents.every(isStr) && optBool(n.tab) && optBool(n.worktree);
+/** A team's tree, checked whole (null: not one); the supervisor's parser has checked its caps. */
+export function checkTeam(t: unknown): TeamSpec | null {
+  if (!isObj(t) || !isStr(t.name) || !nodeOk(t.lead) || !Array.isArray(t.teams) || !t.teams.every(nodeOk) || !isObj(t.limits) || !isNum(t.limits.total) || !isNum(t.limits.parallel)) return null;
+  return t as unknown as TeamSpec;
+}
+
 function checkInfo(p: unknown): PlaybookInfo | null {
   if (!isObj(p) || !isStr(p.id) || !isStr(p.name) || typeof p.builtin !== 'boolean' || !isNum(p.updated) || !optStr(p.project) || !Array.isArray(p.steps)) return null;
+  if (p.team !== undefined && !checkTeam(p.team)) return null;
   const ok = p.steps.every((s) => isObj(s) && stepOk(s) && isStr(s.to) && optNum(s.count) && optStr(s.root) && optStr(s.profile));
   return ok ? (p as unknown as PlaybookInfo) : null;
 }
 
 function checkPlan(m: Record<string, unknown>): RunPlan | null {
+  const envOk = (e: unknown): boolean => e === undefined || (Array.isArray(e) && e.every((l) => isObj(l) && isStr(l.name) && optStr(l.value)));
   const recipientOk = (r: unknown): boolean => isObj(r) && optNum(r.session_id) && (r.new === undefined || (isObj(r.new) && isStr(r.new.root))) && optStr(r.permission_mode);
   const ok = isStr(m.plan_id) && isStr(m.project) && isStr(m.name) && isStr(m.goal) && isNum(m.new_tabs) && Array.isArray(m.steps) &&
-    m.steps.every((s) => isObj(s) && stepOk(s) && Array.isArray(s.to) && s.to.every(recipientOk) && refusalOk(s.refused)) &&
+    m.steps.every((s) => isObj(s) && stepOk(s) && Array.isArray(s.to) && s.to.every(recipientOk) && refusalOk(s.refused) && envOk(s.env)) &&
     (m.shared_copy === undefined || (Array.isArray(m.shared_copy) && m.shared_copy.every((c) => isObj(c) && isStr(c.worktree) && Array.isArray(c.steps) && c.steps.every(isStr))));
   return ok ? (m as unknown as RunPlan) : null;
 }
@@ -124,7 +135,7 @@ export function take(raw: string): boolean {
       const a = afterStart;
       if (a && a.key === key && !before) {
         afterStart = null;
-        l.studio.value = null;
+        l.studio.value = l.team.value = null;
         sendStep(a.store, run, run.steps[0]);
       }
       const f = fillAfterSpawn;
@@ -144,6 +155,9 @@ export function take(raw: string): boolean {
       break;
     case 'playbook_reply':
       if (isNum(m.session_id) && optStr(m.text) && optNum(m.at) && optNum(m.line) && optNum(m.column) && optStr(m.message)) l.reply.value = m as unknown as PlaybookReply;
+      break;
+    case 'team_reply':
+      if (isNum(m.session_id) && optStr(m.text) && optNum(m.at) && optNum(m.line) && optNum(m.column) && optStr(m.message) && (m.team === undefined || checkTeam(m.team))) l.reply.value = m as unknown as TeamReply;
       break;
     case 'run_refused': {
       if (!isStr(m.reason) || !optStr(m.detail)) break;
@@ -315,6 +329,32 @@ export function savePreset(id: string | undefined, text: string): void {
 }
 
 export const deletePreset = (id: string): void => send({ type: 'playbook_delete', id });
+
+/** Team Builder's Describe: reads the `kaava-team` block tab `session` wrote since `after` (read-only). */
+export function askTeamReply(session: number, after: number): void {
+  runsLink.reply.value = { type: 'pending' };
+  send({ type: 'team_reply', session_id: session, after });
+}
+
+/**
+ * A preset's click: a saved team opens Team Builder (its tree), any other preset Studio (`preview`:
+ * to run it). Only one of the two sheets is open at a time.
+ */
+export function openPreset(project: string, folder: string, p: PlaybookInfo | undefined, preview: boolean): void {
+  if (p?.team) {
+    runsLink.studio.value = null;
+    runsLink.team.value = { project, folder, id: p.id };
+    return;
+  }
+  runsLink.team.value = null;
+  runsLink.studio.value = { project, folder, ...(p ? { id: p.id } : {}), preview };
+}
+
+/** Team Builder for a project: a new team, or the Opus preset. */
+export function openTeam(project: string, folder: string, preset?: 'opus'): void {
+  runsLink.studio.value = null;
+  runsLink.team.value = { project, folder, ...(preset ? { preset } : {}) };
+}
 
 /** Describe: reads the `kaava-playbook` block tab `session` wrote since `after` (read-only; nothing runs). */
 export function askReply(session: number, after: number): void {
