@@ -150,17 +150,18 @@ const WARNED = 'kaava.profiles.shellKey';
 
 function warnedShell(): boolean {
   try {
-    if (localStorage.getItem(WARNED)) return true;
+    return !!localStorage.getItem(WARNED);
   } catch {
-    /* a private window: ask every time */
+    return false; // a private window: ask every time
   }
-  const ok = typeof window.confirm === 'function' && window.confirm('This shell and everything it runs can read the profile’s key. Start it?');
+}
+/** Its yes, kept: not asked again. */
+function keepWarned(): void {
   try {
-    if (ok) localStorage.setItem(WARNED, '1');
+    localStorage.setItem(WARNED, '1');
   } catch {
     /* not kept */
   }
-  return ok;
 }
 
 /** A template made a profile draft: its documented values, its keys still to set. */
@@ -182,6 +183,8 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
   const [template, setTemplate] = useState<Template | null>(null);
   const [keys, setKeys] = useState<Record<number, string>>({});
   const [asking, setAsking] = useState<number | null>(null);
+  // The shell warning, asked here in the sheet (never window.confirm, which blocks the page): the profile it would start.
+  const [warn, setWarn] = useState<Profile | null>(null);
   useEffect(() => {
     send({ type: 'profiles' });
     send({ type: 'profile_templates' });
@@ -198,11 +201,29 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
   const folder = project !== null ? store.model.get(project)?.folder : undefined;
   const def = known.defaults.value.find((d) => d.project === folder)?.profile_id;
   const secrets = known.secrets.value;
-  const start = (p: Profile | null, program: 'claude' | 'shell'): void => {
-    if (program === 'shell' && p?.set.some((v) => v.secret_id !== undefined) && !warnedShell()) return;
+  const start = (p: Profile | null, program: 'claude' | 'shell', asked = false): void => {
+    if (!asked && program === 'shell' && p?.set.some((v) => v.secret_id !== undefined) && !warnedShell()) return setWarn(p);
     onClose('done');
     actions.spawn(program, false, undefined, p ? p.id : 'default');
   };
+  if (warn) {
+    // Esc is its Cancel (back to the list); the start runs on OK alone.
+    return (
+      <Popover key="shell-warning" anchor={anchor} align="end" role="dialog" label="Start the shell" class="menu profiles" trigger="customize" trap onClose={(r) => (r === 'escape' ? setWarn(null) : onClose(r))}>
+        <div class="menu-note" tabIndex={-1} data-autofocus data-shell-warning>
+          This shell and everything it runs can read the profile’s key. Start it?
+        </div>
+        <div class="pf-row">
+          <button type="button" class="btn btn-quiet" onClick={() => (keepWarned(), start(warn, 'shell', true))}>
+            OK
+          </button>
+          <button type="button" class="btn btn-ghost" onClick={() => setWarn(null)}>
+            Cancel
+          </button>
+        </div>
+      </Popover>
+    );
+  }
   if (draft) {
     const setVar = (i: number, v: ProfileVar | null): void => setDraft({ ...draft, set: v ? draft.set.map((x, j) => (j === i ? v : x)) : draft.set.filter((_, j) => j !== i) });
     return (

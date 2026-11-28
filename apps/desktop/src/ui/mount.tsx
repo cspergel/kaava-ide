@@ -332,6 +332,18 @@ function LazyQuit(props: Omit<ProfilesProps, 'anchor'> & { anchor: Rect | null; 
   return props.note ? <m.QuitNote store={props.store} /> : <m.QuitDialog {...props} />;
 }
 
+type AskProps = Parameters<typeof import('./Ask').AskDialog>[0];
+let askChunk: typeof import('./Ask') | null = null;
+/** A question in the page (ui/Ask.tsx, its chunk): one closed unanswered (another popover took its place) is a dismiss. */
+function LazyAsk(props: AskProps): JSX.Element | null {
+  const [m, setM] = useState(() => askChunk);
+  useEffect(() => {
+    if (!m) void import('./Ask').then((c) => setM(() => (askChunk = c)));
+    return () => props.ask.answer('dismiss', '');
+  }, []);
+  return m ? <m.AskDialog {...props} /> : null;
+}
+
 /**
  * The overlay layer: the toast, and the one open popover. Closing one with Esc (or its close
  * button) gives the keyboard back to the terminal; a click outside leaves focus where it went.
@@ -357,6 +369,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
+      {o?.kind === 'ask' && <LazyAsk ask={o.ask} anchor={o.anchor} onClose={close} key={`ask-${o.n}`} />}
       {o?.kind === 'quit' && <LazyQuit store={store} actions={actions} anchor={o.anchor} onClose={close} key="quit" />}
       {store.quitNote.value && <LazyQuit store={store} actions={actions} anchor={null} onClose={close} note key="quit-note" />}
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeSocket, startApp, stubApp } from './testing/fake-socket';
 import type { SessionInfo, TabRecord } from './protocol';
 import { savedLabel } from './ui/TerminalStrip';
+import { answer } from './testing/ask';
 
 /** Every Tauri command main.ts invoked. */
 const tauri = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -285,13 +286,13 @@ describe("saved screens: Clear, and “Don't save this tab's screen” (Task 9)"
     openCustomize();
     expect(document.querySelector('#overlays')!.textContent).toContain('kept for 30 days');
     expect(document.querySelector('#overlays')!.textContent).toContain('Kaava’s saved screens are encrypted. Claude Code keeps its own transcripts.');
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal('confirm', confirm);
     document.querySelector<HTMLButtonElement>('[data-clear-saved]')!.click();
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(await answer('cancel')).toBe('Clear every saved screen? The tabs stay; their last screens are deleted.');
     expect(ws.sent.some((m) => m.type === 'clear_saved'), 'cleared without a yes').toBe(false);
-    confirm.mockReturnValue(true);
+    openCustomize();
     document.querySelector<HTMLButtonElement>('[data-clear-saved]')!.click();
+    expect(ws.sent.some((m) => m.type === 'clear_saved'), 'cleared before an answer').toBe(false);
+    await answer('ok');
     expect(ws.sent.at(-1)).toEqual({ type: 'clear_saved' });
   });
 

@@ -1,0 +1,7 @@
+/* A question in the page (ui/Ask.tsx, its own chunk): the menu's own popover, its words, a field
+   when it asks for one, its choices. Tokens only. */
+.ask { width: 380px; }
+.ask .ask-text { padding: var(--k-space-3) var(--k-space-5) 0; color: var(--k-text-primary); outline: none; overflow-wrap: anywhere; }
+.ask .ask-text p { margin: 0 0 var(--k-space-3); }
+.ask .ask-field { margin: 0 var(--k-space-5); }
+.ask .ask-acts { display: flex; flex-wrap: wrap; gap: var(--k-space-3); padding: var(--k-space-3) var(--k-space-5); }
