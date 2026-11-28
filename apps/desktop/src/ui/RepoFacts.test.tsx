@@ -130,7 +130,10 @@ describe("the status bar's repository facts", () => {
     shown(w, clean({ op: 'merge', dirty: { changed: 4, staged: 1, modified: 2, untracked: 1, conflicted: 1 }, fetched_at: 1_764_100_000_000, checks: { tests: check({ session_id: 2, passed: 875, failed: 2, total: 877, state: 'failed' }) } }));
     const bar = render(<RepoFacts store={w.store} actions={w.actions} />);
     const overlays = render(<Overlays store={w.store} actions={w.actions} />);
-    bar.querySelector<HTMLButtonElement>('.sb.repo')!.click();
+    // Where the status bar is: the window's bottom (jsdom lays everything out at 0), so it opens above.
+    const repoButton = bar.querySelector<HTMLButtonElement>('.sb.repo')!;
+    repoButton.getBoundingClientRect = () => ({ top: innerHeight - 24, bottom: innerHeight, left: 40, right: 200, width: 160, height: 24, x: 40, y: innerHeight - 24, toJSON: () => ({}) });
+    repoButton.click();
     expect(w.store.overlay.value?.kind).toBe('repo');
     await expect.poll(() => overlays.querySelector('[role="dialog"][aria-label="Repository"]')).not.toBeNull();
     const pop = overlays.querySelector<HTMLElement>('.repo-pop')!;

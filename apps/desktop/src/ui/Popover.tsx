@@ -26,6 +26,9 @@ export interface PopoverProps {
   children: ComponentChildren;
 }
 
+/** The room (px) a popover keeps on the side it asked for before it opens on the roomier side. */
+export const MIN_ROOM = 240;
+
 const FOCUSABLE = '[data-autofocus], [role^="menuitem"], button:not([disabled]), input, [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -33,11 +36,18 @@ const FOCUSABLE = '[data-autofocus], [role^="menuitem"], button:not([disabled]),
  * at least 8 px from the window's edge (`--pop-x`). shell.css does the rest in CSS, so it follows a
  * resize: no taller than the room down to 8 px above the window's bottom, no wider than the room
  * to 8 px from the window's other edge. No anchor: the bottom-right corner, above the status bar
- * (where the toast is).
+ * (where the toast is). Either way it takes the side with room: see MIN_ROOM.
  */
 export function place(anchor: Rect | null, align: 'start' | 'end', vw: number, up = false, vh = 0): Record<string, string> {
   if (!anchor) return { right: '17px', bottom: 'calc(var(--k-size-statusbar) + 17px)' };
   const x = `${Math.max(8, align === 'end' ? vw - anchor.right : anchor.left)}px`;
+  // The side with room: the side asked for while it has MIN_ROOM, else whichever side has more
+  // (an upward sheet opened from a trigger near the top, as Customize → Usage…, hangs under it).
+  if (vh > 0) {
+    const above = anchor.top - 14;
+    const below = vh - anchor.bottom - 14;
+    if (up ? above < MIN_ROOM && below > above : below < MIN_ROOM && above > below) up = !up;
+  }
   // Above: its bottom 6 px over the trigger, no taller than the room up to 8 px under the window's top.
   if (up) return { bottom: `${vh - anchor.top + 6}px`, maxHeight: `${Math.max(0, anchor.top - 14)}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
   return { '--pop-y': `${anchor.bottom + 6}px`, '--pop-x': x, [align === 'end' ? 'right' : 'left']: x };
