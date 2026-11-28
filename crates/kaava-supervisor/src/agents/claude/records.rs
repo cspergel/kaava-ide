@@ -64,23 +64,30 @@ impl ClaudeRecords {
 
 impl RecordParser for ClaudeRecords {
     fn line(&mut self, file: &Path, line: &[u8], out: &mut Batch) -> Parsed {
-        let mut p = Parsed::default();
-        if crate::usage::record::wanted(line) {
-            p.usage = true;
-            if let Some(r) = crate::usage::record::parse(line) {
+        let mut p = Parsed { usage: crate::usage::record::wanted(line), ..Parsed::default() };
+        if !wanted(line) {
+            if p.usage
+                && let Some(r) = crate::usage::record::parse(line)
+            {
                 out.usage.push(r);
             }
-        }
-        if !wanted(line) {
             if let Some(m) = mode_record(line, &self.session) {
                 out.permission_mode = Some(m);
             }
             return p;
         }
         p.records = true;
+        // Parsed once: a call's line that also carries usage (every assistant record does) gives
+        // its usage from the same parse (U1, A1).
+        let Ok(r) = serde_json::from_slice::<Value>(line) else { return p };
+        if p.usage
+            && let Some(u) = crate::usage::record::from_value(&r)
+        {
+            out.usage.push(u);
+        }
         let spill = spill_dir(file);
         let mut sink = RunSink { open: &mut self.open_checks, out: &mut out.checks, spill: spill.as_deref() };
-        if let Some(mode) = parse_line(line, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd, Some(&mut sink)) {
+        if let Some(mode) = parse_value(&r, &self.session, &mut out.events, &mut out.edits, &mut out.prompts, &mut self.cwd, Some(&mut sink)) {
             out.permission_mode = Some(mode);
         }
         p
@@ -184,8 +191,14 @@ pub fn prompts(bytes: &[u8], session: &str) -> Vec<Prompt> {
 /// Returns the permission mode the record names, if it names one (a `permission-mode` record, or
 /// a user record of the lead's own; M2.9).
 #[allow(clippy::too_many_arguments)]
-fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, mut runs: Option<&mut RunSink<'_>>) -> Option<String> {
+fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, runs: Option<&mut RunSink<'_>>) -> Option<String> {
     let Ok(r) = serde_json::from_slice::<Value>(line) else { return None };
+    parse_value(&r, session, out, edits, prompts, cwd, runs)
+}
+
+/// [`parse_line`] of a line already parsed (`r`).
+#[allow(clippy::too_many_arguments)]
+fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<FileEdit>, prompts: &mut Vec<Prompt>, cwd: &mut Option<String>, mut runs: Option<&mut RunSink<'_>>) -> Option<String> {
     let before = out.len();
     if r.get("sessionId").and_then(Value::as_str).is_some_and(|s| s != session) {
         return None;
@@ -203,7 +216,7 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
     };
     match r.get("type").and_then(Value::as_str) {
         Some("assistant") => {
-            for c in blocks(&r) {
+            for c in blocks(r) {
                 if c.get("type").and_then(Value::as_str) != Some("tool_use") {
                     continue;
                 }
@@ -224,7 +237,7 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
         }
         Some("user") => {
             let mut any = false;
-            for c in blocks(&r) {
+            for c in blocks(r) {
                 if c.get("type").and_then(Value::as_str) != Some("tool_result") {
                     continue;
                 }
@@ -236,7 +249,7 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
                 let async_agent = agent_id.clone().filter(|_| status.as_deref() == Some("async_launched"));
                 let agent = agent_id.filter(|_| status.as_deref() != Some("async_launched")).map(|a| (a, status.clone()));
                 if let Some(s) = runs.as_deref_mut() {
-                    s.open.tool_result(&id, c, &r, at, s.spill, s.out);
+                    s.open.tool_result(&id, c, r, at, s.spill, s.out);
                 }
                 out.push(Event::ToolResult {
                     id,
@@ -248,7 +261,7 @@ fn parse_line(line: &[u8], session: &str, out: &mut Vec<Event>, edits: &mut Vec<
                     agent,
                 });
             }
-            if !any && let Some(s) = content_text(&r) {
+            if !any && let Some(s) = content_text(r) {
                 // The user's own prompt (not Claude's meta record: a command's caveat, a compact
                 // summary), for the composer's receipts.
                 if !sidechain && r.get("isMeta").and_then(Value::as_bool) != Some(true) && r.get("isCompactSummary").and_then(Value::as_bool) != Some(true) {

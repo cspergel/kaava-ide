@@ -84,6 +84,12 @@ pub struct Reader {
     /// Meta files read (opens): with the tails' reads, a test's counter.
     meta_reads: u64,
     searched: bool,
+    /// The lead's transcript was there at its last stat: so is its folder (no `is_dir` of it at each
+    /// read). A folder gone since is the shared watch's `GONE`, which reads the lead again.
+    lead_seen: bool,
+    /// Stats of the lead's transcript and of its folder (a test's counter: each a file open on
+    /// Windows).
+    stats: std::cell::Cell<u64>,
     /// Files the lead's and the children's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls
     /// named since the last [`Self::take_edits`]: the repo watcher's hint (repo safety §7, step 4).
     edits: Vec<String>,
@@ -145,6 +151,8 @@ impl Reader {
             spy: Spy::new(process_start),
             meta_reads: 0,
             searched: false,
+            lead_seen: false,
+            stats: std::cell::Cell::new(0),
             edits: Vec::new(),
             touches: Vec::new(),
             open_edits: std::collections::VecDeque::new(),
@@ -234,6 +242,19 @@ impl Reader {
         }
     }
 
+    /// The lead's transcript's size and write time now, if it is there (one stat; none before it
+    /// is found).
+    fn stat_lead(&self) -> Option<(u64, SystemTime)> {
+        let t = self.lead.as_ref()?;
+        self.stats.set(self.stats.get() + 1);
+        t.stamp()
+    }
+
+    /// Stats of the lead's transcript and of its folder so far (see the field).
+    pub fn stats(&self) -> u64 {
+        self.stats.get()
+    }
+
     /// Files opened so far (transcripts and meta files).
     pub fn reads(&self) -> u64 {
         self.meta_reads + self.lead.as_ref().map_or(0, |t| t.reads) + self.tails.values().map(|t| t.reads).sum::<u64>()
@@ -252,8 +273,16 @@ impl Reader {
             Some(t) => self.watch_set(t.path()).folder,
             None => self.cwd.as_deref().map(|c| self.claude.join("projects").join(folder::encode(c))),
         };
+        // The transcript's own folder holds it: seen at its last stat, it is there (see `lead_seen`).
+        let there = |p: &Path| {
+            if self.lead.is_some() && self.lead_seen {
+                return true;
+            }
+            self.stats.set(self.stats.get() + 1);
+            p.is_dir()
+        };
         match project {
-            Some(p) if p.is_dir() => vec![(p, Watch::Tree)],
+            Some(p) if there(&p) => vec![(p, Watch::Tree)],
             // Not made yet (the first prompt in this folder makes it): `projects/` for new folders.
             _ if self.lead.is_none() && self.claude.join("projects").is_dir() => vec![(self.claude.join("projects"), Watch::NewFolders)],
             _ => Vec::new(),
@@ -312,14 +341,19 @@ impl Reader {
     }
 
     fn refresh_lead(&mut self) {
-        if self.lead.as_ref().is_none_or(|t| !t.exists()) {
+        // One stat says both whether it is there and whether it changed (A1: each a file open on
+        // Windows, per read of every working tab).
+        let mut stamp = self.stat_lead();
+        if stamp.is_none() {
             if self.lead.is_some() {
                 self.searched = false; // moved: search by id
             }
             self.locate();
+            stamp = self.stat_lead();
         }
+        self.lead_seen = stamp.is_some();
         if let Some(t) = self.lead.as_mut()
-            && t.changed()
+            && t.differs(stamp)
             && let Ok(mut batch) = t.read()
         {
             Self::usage_of(&mut self.usage, t, &mut batch);
@@ -1257,6 +1291,38 @@ mod tests {
         assert!(out[2].starts_with(r"C:\work\App\src\x") && !out[2].ends_with('…'), "{}", out[2]);
         assert_eq!(out[3], r"C:\work\App\n.ipynb");
         assert_eq!(out.len(), 4, "{out:?}");
+    }
+
+    /// A1: a read of a working tab's lead stats its transcript once (was twice: is it there, did it
+    /// change), and its folder not at all while the transcript is seen in it; a transcript gone is
+    /// looked for again, and its folder looked at again.
+    #[test]
+    fn a_lead_read_stats_its_transcript_once_and_its_folder_not_at_all() {
+        use std::io::Write;
+        let claude = tempfile::tempdir().unwrap();
+        let cwd = r"C:\work\App";
+        let dir = claude.path().join("projects").join(folder::encode(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.jsonl");
+        let line = r#"{"type":"assistant","sessionId":"c","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#;
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let mut r = Reader::new(claude.path(), "c", Some(cwd.into()), None);
+        r.refresh_parts(true, false);
+        assert!(r.transcript().is_some(), "found");
+        let _ = r.folders();
+        let (base, reads) = (r.stats(), r.reads());
+        for n in 0..3 {
+            std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(format!("{line}\n").as_bytes()).unwrap();
+            r.refresh_parts(true, false);
+            assert_eq!(r.folders(), vec![(dir.clone(), Watch::Tree)]);
+            assert_eq!((r.stats() - base, r.reads() - reads), (n + 1, n + 1), "a read: one stat, one open");
+        }
+        // Gone (moved, deleted): looked for again, and the folder is looked at again.
+        std::fs::remove_file(&path).unwrap();
+        r.refresh_parts(true, false);
+        let before = r.stats();
+        let _ = r.folders();
+        assert_eq!(r.stats(), before + 1, "the folder is looked at once its transcript is not seen");
     }
 
     #[test]

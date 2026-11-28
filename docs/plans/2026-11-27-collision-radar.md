@@ -207,6 +207,8 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
   - Trace: `perf-trace-cpu\run-collide-perftest-bf1b317-r1.trace.json`.
 - **Not measured:** X4-X9 (their tests and benches).
 
+**Fixed since, 2026-11-28 (branch `worktree-agent-ac8921a7b9f1507dc`; X1 fixed, awaiting re-measure):** the radar sent a collision again whenever any field of it changed, and with each edit in the pool its agents' edit times did. A collision is now sent again only when what it says changes (`radar/mod.rs` `says_the_same`): its level, sessions, worktrees, counts, `dirty`, its files and each file's agents, and each agent's last edit to the minute (the banner, the rail and the queue show clock times, `14:05`). The files' order is not compared (a banner keeps the file it named first). The clients keep the copy they have; the radar keeps the latest edit for a dismissal. The model still runs at most twice a second on a change (not skipped for a time-only change: an edit can also clear, evict or end a pair). Test: `a_collision_that_says_the_same_is_not_sent_again` (three more edits in one minute send nothing; the next minute and a new shared file each send it once).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

@@ -143,7 +143,16 @@ pub fn wanted(line: &[u8]) -> bool {
 /// The usage `line` holds, if any (see the module docs). A line that is not JSON, or not of this
 /// shape, is nothing (never guessed).
 pub fn parse(line: &[u8]) -> Option<Record> {
-    let l: Line = serde_json::from_slice(line).ok()?;
+    of_line(serde_json::from_slice(line).ok()?)
+}
+
+/// [`parse`] of a line already parsed whole (`v`): the Spy parses a call's line for its events, and
+/// takes its usage from that parse, not from a second one of the same bytes (gates U1 and A1).
+pub fn from_value(v: &serde_json::Value) -> Option<Record> {
+    of_line(Line::deserialize(v).ok()?)
+}
+
+fn of_line(l: Line) -> Option<Record> {
     let session = l.session_id.filter(|s| !s.is_empty() && s.len() <= 128)?;
     match l.kind.as_deref()? {
         "derived-from" => {
@@ -232,6 +241,21 @@ mod tests {
         let r = records(&fixture("sdk-background-usage.jsonl"));
         let Record::Usage(u) = &r[0] else { unreachable!() };
         assert!(u.tokens.cache_write_5m > 0 && u.tokens.cache_write_1h == 0);
+    }
+
+    /// The Spy's one parse: a line's usage taken from its parsed value is what the line's own parse
+    /// gives, for every fixture's every line (usage, hits, forks, and the lines that are none).
+    #[test]
+    fn a_parsed_lines_usage_is_its_own_parse() {
+        let mut seen = 0;
+        for name in ["usage-split-records.jsonl", "limit-hit.jsonl", "sdk-background-usage.jsonl", "sdk-background-usage-2.0.77.jsonl", "forked.jsonl"] {
+            for line in fixture(name).split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+                let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+                assert_eq!(from_value(&v), parse(line), "{name}: {}", String::from_utf8_lossy(line));
+                seen += usize::from(parse(line).is_some());
+            }
+        }
+        assert!(seen >= 10, "the fixtures' records: {seen}");
     }
 
     #[test]

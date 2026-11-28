@@ -124,6 +124,7 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
     - **X1:** supervisor +0.15 against +0.1. Static banners are still re-sent with each edit: 16.8 `collision` messages a second.
     - **V1:** UI +0.51 against +0.0, not on the page's main thread; a profiled pair should tell.
     - **V6 (light):** cold p95 310 against 300 ms; "seen before" p95 267 against 50.
+  - **Fixed since, awaiting re-measure (branch `worktree-agent-ac8921a7b9f1507dc`, 2026-11-28):** X1 (a collision is sent again only when what it says changes), V6 (a card seen in the last minute drawn from the page's copy at once; the card's chunk fetched in idle time), U1 (the meter redrawn only when its words change; a usage line parsed once by the Spy), A1 (one stat per lead read, not three). Each plan's "Fixed since, 2026-11-28" says how.
   - **Still unmeasured** (no harness case yet):
     - C13 and C14 (need a playbook-run stand-in);
     - C17 and V7 (no probe);

@@ -583,6 +583,8 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
   - Trace: `perf-trace-cpu\run-spy-perftest-bf1b317-r1.trace.json`.
 - **Not measured this round:** A3-A7 and A10 (their tests); A8's grid (not built in the harness); R1-R10 (repo safety's own benches); K5; K11.
 
+**Fixed since, 2026-11-28 (branch `worktree-agent-ac8921a7b9f1507dc`; A1 cheap wins, awaiting re-measure):** no redesign. Each read of a working tab's lead made three file system calls before it read: is the transcript there, did it change, is its folder there (each a file open on Windows). Now it makes one: one stat answers the first two, and the folder isn't looked at while its transcript is seen in it. A folder gone since is the shared watch's `GONE`, which reads the lead again. Test: `a_lead_read_stats_its_transcript_once_and_its_folder_not_at_all`. A call's line that carries usage is also parsed once now, not twice (the forecaster plan, U1). The rail's half of A1 UI is unchanged here; the usage meter no longer redraws for nothing (U1).
+
 ---
 
 ## Size

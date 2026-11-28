@@ -284,6 +284,11 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 - **V6, likely cause:** the two 310 ms colds are each run's first card, with the review chunk loaded then. "Seen before" is still not the cached path in this load: a stand-in's transcript grows every second, and its length is in the cache key. The gate's own case (a 64 MiB transcript, the *large* fixture) is still not in the harness.
 - **Not measured:** V3, V4, V5 and V7-V11 (their benches and tests; V7 has no probe); V1 with a card open.
 
+**Fixed since, 2026-11-28 (branch `worktree-agent-ac8921a7b9f1507dc`; V6 fixed, awaiting re-measure):**
+- **The cause, corrected:** "seen before" never hit the supervisor's cache because RV11 drops it when the card collapses (`marks::Hub::close`), and `reviewlag` closes each card. The key's transcript length is right while a card is open: in this load the stand-ins' subagents write their files every second, so the review's diff really does change.
+- **A card seen in the last minute** (`REVIEW_KEEP_MS`, 60 s) draws its last review at once, from the page's memory (`review.ts` `keepReview`/`keptReview`). Then the supervisor's new one replaces it as it comes (`review_open` is sent as before). The supervisor's RV11 is unchanged; there is no timer, and an old copy is dropped when looked at. An Approve of the copy is Kaava's own mark as before (the phone's `seen_to` still refuses a stale one). Test: `review.main.test.ts`, "draws a card seen in the last minute…".
+- **The first card:** its chunk (`ReviewCard`, 5.81 KB, unchanged) is fetched in idle time once a card first offers its review (`ReviewSlot.tsx` `preloadCard`), so the click waits for the review only. Test: `ReviewSlot.test.tsx`.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

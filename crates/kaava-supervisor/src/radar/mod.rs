@@ -525,11 +525,20 @@ fn run_model(st: &mut State, now: u64) -> Vec<ServerMsg> {
     let o = model::collisions(&Inputs { index: &st.index, sessions: &facts, dismissed: &st.dismissed, now });
     let mut msgs = Vec::new();
     let mut shown: HashMap<String, Collision> = HashMap::with_capacity(o.shown.len());
+    let mut collided = std::collections::HashSet::new();
     for c in o.shown {
-        if st.sent.get(&c.id) != Some(&c) {
-            msgs.push(message(&c));
-        }
-        shown.insert(c.id.clone(), c);
+        collided.extend(c.files.iter().map(|f| fold(&f.path)));
+        // Gate X1: a collision that says what its last message said (only its edit times moved,
+        // within the minute its words show, or its files' order) is not sent again: the clients
+        // keep the copy they have, and so does `sent`, with the latest edit for a dismissal.
+        let wire = match st.sent.get(&c.id) {
+            Some(old) if says_the_same(old, &c) => Collision { latest: c.latest, ..old.clone() },
+            _ => {
+                msgs.push(message(&c));
+                c
+            }
+        };
+        shown.insert(wire.id.clone(), wire);
     }
     let hidden: HashMap<&str, Hidden> = o.hidden.iter().map(|(id, h)| (id.as_str(), *h)).collect();
     let mut gone: Vec<&String> = st.sent.keys().filter(|id| !shown.contains_key(*id)).collect();
@@ -545,9 +554,29 @@ fn run_model(st: &mut State, now: u64) -> Vec<ServerMsg> {
     }
     // A dismissal of a collision there is no more is forgotten.
     st.dismissed.retain(|id, _| shown.contains_key(id) || hidden.contains_key(id.as_str()));
-    st.collided = shown.values().flat_map(|c| c.files.iter().map(|f| fold(&f.path))).collect();
+    st.collided = collided;
     st.sent = shown;
     msgs
+}
+
+/// The resolution of the edit times a banner shows (a clock time, `14:05`).
+pub const SHOWN_EVERY: u64 = 60_000;
+
+/// Whether collision `b` says what `a`, its last message, said: the same evidence, sessions,
+/// worktrees, counts and files, each file's agents the same, and each one's last edit in the same
+/// minute (the banner, the rail and the queue show clock times to the minute). The files' order (the
+/// latest first) is not compared: a banner names the file it named first while it is still listed.
+fn says_the_same(a: &Collision, b: &Collision) -> bool {
+    let same_by = |x: &model::By, y: &model::By| x.session == y.session && x.child == y.child && x.at / SHOWN_EVERY == y.at / SHOWN_EVERY;
+    a.level == b.level
+        && a.sessions == b.sessions
+        && a.worktree == b.worktree
+        && a.other_worktree == b.other_worktree
+        && a.more == b.more
+        && a.since == b.since
+        && a.dirty == b.dirty
+        && a.files.len() == b.files.len()
+        && a.files.iter().all(|f| b.files.iter().find(|g| g.path == f.path).is_some_and(|g| g.by.len() == f.by.len() && f.by.iter().zip(&g.by).all(|(x, y)| same_by(x, y))))
 }
 
 /// The wire's level.
@@ -1107,6 +1136,51 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(*asked.lock().unwrap(), [r"C:\Repo"], "once, for its worktree");
         assert_eq!(radar.prompts(), 1);
+        radar.stop();
+    }
+
+    /// Gate X1: a banner that stands still is not sent again. Another edit of a collided file by
+    /// the same agents, in the minute its banner shows, runs the model and sends nothing; an edit
+    /// in the next minute (its clock time changes) and an edit of another shared file each send it
+    /// once. A dismissal still holds the latest edit, though it was not sent.
+    #[test]
+    fn a_collision_that_says_the_same_is_not_sent_again() {
+        let (radar, _, b) = world();
+        let collisions = |b: &Backlog| b.take_control().iter().filter(|t| t.contains("\"type\":\"collision\"")).count();
+        let ran = |radar: &Radar, after: u64| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while radar.counts().0 <= after {
+                assert!(Instant::now() < deadline, "the model never ran");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            settled(radar);
+        };
+        radar.touched(2, &edit(r"C:\Repo\a.rs", "t1", 1_000_000), 0);
+        radar.touched(3, &edit(r"C:\Repo\a.rs", "t2", 1_000_100), 0);
+        until(&b, |m| matches!(m, ServerMsg::Collision { .. }));
+        settled(&radar);
+        b.take_control();
+        // The same agents again, later in the same minute: the model runs, nothing is sent.
+        for (i, (s, at)) in [(2, 1_000_500), (3, 1_001_000), (2, 1_010_000)].into_iter().enumerate() {
+            let runs = radar.counts().0;
+            radar.touched(s, &edit(r"C:\Repo\a.rs", &format!("u{i}"), at), 0);
+            ran(&radar, runs);
+        }
+        assert_eq!(collisions(&b), 0, "a collision that says the same was sent again");
+        assert_eq!(radar.lock().sent.values().next().map(|c| c.latest), Some(1_010_000), "the latest edit, kept for a dismissal");
+        // The next minute: its clock time changes, so it is sent, once.
+        let runs = radar.counts().0;
+        radar.touched(3, &edit(r"C:\Repo\a.rs", "v1", 1_020_000), 0);
+        ran(&radar, runs);
+        assert_eq!(collisions(&b), 1, "a new clock time not sent once");
+        // Another file both edited: sent, once.
+        let runs = radar.counts().0;
+        radar.touched(2, &edit(r"C:\Repo\b.rs", "w1", 1_020_100), 0);
+        radar.touched(3, &edit(r"C:\Repo\b.rs", "w2", 1_020_200), 0);
+        ran(&radar, runs);
+        let sent = b.take_control();
+        let ms: Vec<ServerMsg> = sent.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
+        assert!(matches!(ms.as_slice(), [ServerMsg::Collision { files, .. }] if files.len() == 2), "{ms:?}");
         radar.stop();
     }
 

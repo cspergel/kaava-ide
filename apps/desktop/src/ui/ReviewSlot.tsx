@@ -20,13 +20,39 @@ export function reviewable(on: boolean, facts: SessionFacts, state: SessionState
 
 /** The card's review words in its second row: the Review chevron, or the calm Reviewed mark. */
 export function ReviewMarkWords({ on, facts, can, mark }: { on: boolean; facts: SessionFacts; can: boolean; mark: ReviewMark | undefined }): JSX.Element | null {
-  if (can) return <span class="where rv">Review ›</span>;
+  if (can) {
+    preloadCard();
+    return <span class="where rv">Review ›</span>;
+  }
   if (on && facts.program === 'claude' && isReviewed(mark)) return <span class="where rvd">✓ Reviewed {clockTime(mark!.reviewed_at!)}</span>;
   return null;
 }
 
 type CardComponent = typeof import('./ReviewCard').ReviewCard;
 let loaded: CardComponent | null = null;
+let preloading = false;
+
+/**
+ * The card's chunk, fetched in idle time once a card first offers its review (V6: the first card's
+ * click then waits for the supervisor's review only, not for the chunk too). Once; a failed fetch
+ * is tried again by the next offer, or by the slot's own import.
+ */
+export function preloadCard(): void {
+  // Idle time only (WebView2 has it): with no idle callback, the click loads it, as before.
+  if (loaded || preloading || typeof requestIdleCallback !== 'function') return;
+  preloading = true;
+  requestIdleCallback(
+    () =>
+      void import('./ReviewCard').then(
+        (m) => (loaded ??= m.ReviewCard),
+        () => (preloading = false),
+      ),
+    { timeout: 2000 },
+  );
+}
+
+/** Whether the card's chunk is loaded (tests). */
+export const cardLoaded = (): boolean => loaded !== null;
 
 export interface SlotProps {
   store: Store;

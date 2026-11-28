@@ -86,8 +86,18 @@ impl Tail {
 
     /// Whether the file's size or write time differs from its last read's (a `stat`, no open).
     pub fn changed(&self) -> bool {
-        let now = std::fs::metadata(&self.path).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        now.is_some() && now != self.seen
+        self.differs(self.stamp())
+    }
+
+    /// The file's size and write time now (one `stat`), or `None` if it is not there (or not a file).
+    pub fn stamp(&self) -> Option<(u64, SystemTime)> {
+        std::fs::metadata(&self.path).ok().filter(std::fs::Metadata::is_file).map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+    }
+
+    /// Whether `stamp` ([`Self::stamp`]) differs from the last read's: [`Self::changed`] with the
+    /// `stat` already made.
+    pub fn differs(&self, stamp: Option<(u64, SystemTime)>) -> bool {
+        stamp.is_some() && stamp != self.seen
     }
 
     /// The file's volume serial number and file index at its last read.

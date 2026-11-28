@@ -105,4 +105,39 @@ describe('the usage words', () => {
     take(s, { ...u, at: u.at + 1000 });
     expect(s.toast.value, 'an update of the same window raises nothing').toBeNull();
   });
+
+  it('draws the meter and the cards again only when their words change (U1)', () => {
+    const s = createUsageSignals(signal);
+    const u = state('usage_estimate_no_ceiling');
+    take(s, u);
+    const first = s.view.value!;
+    let renders = 0;
+    const stop = s.view.subscribe(() => renders++);
+    renders = 0; // subscribe calls once at once
+    // A second later: more tokens, the same words ("$18.40", "22 k tok/min", "310 k").
+    const more = (x: UsageState, n: number): UsageState => ({
+      ...x,
+      at: x.at + n * 1000,
+      five_hour: { ...x.five_hour, level_cost_eq: 18.4 + n * 0.001, level_tokens: x.five_hour.level_tokens + n * 50, tokens_per_min_15m: 22_000 + n * 10 },
+      sessions: x.sessions.map((c) => ({ ...c, tokens_window: c.tokens_window + n * 40, pace_15m: c.pace_15m > 0 ? c.pace_15m + n : 0 })),
+    });
+    for (let n = 1; n <= 3; n++) take(s, more(u, n));
+    expect(renders, 'the meter drawn again for words that did not change').toBe(0);
+    expect(s.view.value).toBe(first);
+    // The segment's words change (a cent more); the cards' do not: they keep their map.
+    take(s, more(u, 10));
+    expect(renders).toBe(1);
+    expect(s.view.value!.segment.text).toBe('5h ≈ $18.41 est. · 22 k tok/min');
+    expect(s.view.value!.cards).toBe(first.cards);
+    // A card's words change: a new map, the other card's object kept.
+    const v = s.view.value!;
+    const one = more(u, 10);
+    one.sessions[0].tokens_window = 400_000;
+    take(s, one);
+    expect(renders).toBe(2);
+    expect(s.view.value!.cards).not.toBe(v.cards);
+    expect(s.view.value!.cards.get(3)).toBe(v.cards.get(3));
+    expect(s.view.value!.segment).toBe(v.segment);
+    stop();
+  });
 });

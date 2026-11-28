@@ -108,9 +108,18 @@ function card(s: SessionUsage, u: UsageState, prev: CardWords | undefined): Card
   return prev && prev.line === next.line && prev.hit === next.hit ? prev : next;
 }
 
-/** The main bundle's words for `u` (see state/usage-signals.ts). */
+/**
+ * The main bundle's words for `u` (see state/usage-signals.ts): `prev` itself when every word is
+ * the same (gate U1: a `usage` a second while tokens flow, whose words change far less often, drew
+ * the status bar and the rail again each time), and each part `prev`'s while its words are.
+ */
 export function view(u: UsageState, prev: UsageView | null): UsageView {
-  return { segment: segment(u), cards: new Map(u.sessions.map((s) => [s.session_id, card(s, u, prev?.cards.get(s.session_id))])) };
+  const next = segment(u);
+  const p = prev?.segment;
+  const seg = p && p.text === next.text && p.label === next.label && p.attention === next.attention && p.source === next.source ? p : next;
+  const made = new Map(u.sessions.map((s) => [s.session_id, card(s, u, prev?.cards.get(s.session_id))]));
+  const cards = prev && prev.cards.size === made.size && [...made].every(([id, c]) => prev.cards.get(id) === c) ? prev.cards : made;
+  return prev && seg === prev.segment && cards === prev.cards ? prev : { segment: seg, cards };
 }
 
 /**
