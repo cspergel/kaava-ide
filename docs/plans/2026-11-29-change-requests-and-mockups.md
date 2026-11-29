@@ -545,9 +545,22 @@ The older "mockup tracking" idea started here, and the pieces exist:
 
 ## Questions for the user
 
-1. **Attached mockups go through Kaava's own inbox, never straight into your project.** Kaava copies each dropped, picked or pasted file into its data folder; the prompt gives the lead their paths and hashes; the lead copies them into `{root}/mockups/` with dated names. Kaava deletes its copy once it sees the lead's (same hash), or after 7 days, or on Clear all. **Recommended: yes.**
+**All six decided "yes" by the user (2026-11-29).** On a score, the user asked "why not a similarity score?"; the answer and the agreed direction are in "The similarity score" below.
+
+1. **Attached mockups go through Kaava's own inbox, never straight into your project.** Kaava copies each dropped, picked or pasted file into its data folder; the prompt gives the lead their paths and hashes; the lead copies them into `{root}/mockups/` with dated names. Kaava deletes its copy once it sees the lead's (same hash), or after 7 days, or on Clear all. **Recommended: yes.** **Decided 2026-11-29 (the user): yes.** **Decided 2026-11-29 (the user): yes.** **Decided 2026-11-29 (the user): yes.** **Decided 2026-11-29 (the user): yes.** **Decided 2026-11-29 (the user): yes.** **Decided 2026-11-29 (the user): yes.**
 2. **Mockups are committed with the goal's other files; shots are not.** `{root}/mockups/` and its `index.md` are committed by the agents (the mockups are part of the spec), with a warning before the send for a file over 5 MB. `{root}/shots/` is gitignored by the lead, as `reports/` is. **Recommended: yes.**
 3. **A spec revision keeps every old revision.** `spec.md` is always the current one, with `rev: N` in its front matter and a Revisions list; before each revision the lead freezes the old text as `spec-revs/rev-<N>.md`; Kaava flags a frozen file that changes. **Recommended: yes.**
 4. **Change plans wait by leeway:** at Ask, always; at Plan, then go, only when the plan cancels a ticket or reopens a merged one; at Goal-level, never (budget and outside-the-goal still wait). A look question (something Claude can't match in a mockup) waits at every level, stopping only that ticket. **Recommended: yes.**
 5. **Kaava's own capture is for this PC's own pages only.** Capture… opens a `localhost` URL or a file in the project in a hidden headless Edge, with every outside host blocked, after your OK per origin; captures stay sealed in Kaava's data unless you click Hand to the lead. For desktop apps and everything else, the implementers save screenshots into `{root}/shots/`. **Recommended: yes.**
 6. **The Spec reviewer also checks the look** (no new reviewer): it adds a verdict and notes per screen, shown as a Look row with a side-by-side compare. The first version has no similarity score; a computed hint (palette and structure counts, labelled "hint") may come later, off by default. **Recommended: yes.**
+
+## The similarity score (discussed 2026-11-29)
+
+**Why there is no raw pixel score in the first version:** a mockup and the built screen differ in ways that aren't defects: placeholder text against real data, a font that renders differently, a different window size, platform anti-aliasing. A pixel or SSIM figure such as "72 %" can't tell those from real misses, so the same number can mean "nearly perfect" or "wrong layout". A number that misleads invites agents to tune for the number rather than the design.
+
+**What can be meaningful, in order:**
+1. **A rubric score from the Spec reviewer:** layout, colour, type, spacing and components, each 1–5 with a one-line reason, shown per screen as "Look 4.2 / 5" and charted over the change history. It costs only the reviewer's existing turn. It is a judgement, so it is labelled as one.
+2. **A computed hint, off by default and labelled "hint":** the palette's distance to the design tokens, and for Kaava and web pages the DOM's structure (regions, their order and rough sizes) against regions marked on the mockup.
+3. **A pixel difference only for same-size, same-content pairs** (Kaava's own screens against its own references), as the existing `compare.py` already does.
+
+The rubric score (1) is the proposed addition to lane CM-B, about 0.5 agent hours, unless the user prefers to wait.
