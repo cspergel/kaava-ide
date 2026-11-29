@@ -159,6 +159,11 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::SpawnFacts { .. }
         // Agent teams (the controller plan, M3.1): a read of the PC's Claude folder, its alone.
         | M::AgentTeams { .. }
+        // Change requests and mockups (their plan, §5): the PC's alone; the relay forwards none.
+        | M::InboxStaged { .. }
+        | M::InboxState { .. }
+        | M::Image { .. }
+        | M::Captured { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -676,17 +681,36 @@ mod tests {
             branch: Some("SECRET-BRANCH".into()),
             context: vec!["SECRET-CONTEXT".into()],
             merged: Some("SECRET-MERGED".into()),
+            // The change-request fields (CM-A0) stay off the phone too.
+            changes: vec!["SECRET-CHANGE".into()],
+            mockups: vec!["SECRET-SCREEN".into()],
+            why: Some("SECRET-WHY".into()),
+            split_from: Some("SECRET-SPLIT".into()),
             ..PlanTask::new("1.1", "p1", "The engine", TaskState::Working)
         };
         let plan = BuildPlan {
             title: Some("Kaava".into()),
-            phases: vec![PlanPhase { id: "p1".into(), name: "Phase one".into(), goal: Some("SECRET-GOAL".into()), spec: Some("SECRET-SPEC".into()) }],
+            phases: vec![PlanPhase { id: "p1".into(), name: "Phase one".into(), goal: Some("SECRET-GOAL".into()), spec: Some("SECRET-SPEC".into()), spec_rev: Some(2) }],
             tasks: vec![task],
             revisions: vec![PlanRevision { at: None, by: None, summary: Some("SECRET-REV".into()), reason: None }],
             dropped: 1,
             v2: true,
             cos: Some(kaava_ipc::plan::PlanCos { folder: Some("SECRET-FOLDER".into()), integration: Some("SECRET-INTEGRATION".into()) }),
             duplicates: vec!["SECRET-DUP".into()],
+            changes: vec![kaava_ipc::plan::PlanChange {
+                id: "SECRET-C1".into(),
+                at: None,
+                kind: None,
+                summary: Some("SECRET-SUMMARY".into()),
+                rev: Some(2),
+                state: None,
+                reopened: vec![],
+                added: vec![],
+                cancelled: vec![],
+                resplit: vec![],
+                mockups: vec![],
+                record: Some("SECRET-RECORD".into()),
+            }],
         };
         let full = ServerMsg::Plan {
             path: r"C:\work\App".into(),

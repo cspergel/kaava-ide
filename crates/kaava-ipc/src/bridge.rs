@@ -231,7 +231,15 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::WatchAgentTeams
         | M::UnwatchAgentTeams
         // The Spy's batched states (SM1): the page's alone; the phone watches as `watch_spy`.
-        | M::WatchSpyBatched => Rule::Refused,
+        | M::WatchSpyBatched
+        // Change requests and mockups (their plan, §5): refused, every one, as every Chief of
+        // Staff message is; the relay forwards none of their replies.
+        | M::InboxStage { .. }
+        | M::InboxRemove { .. }
+        | M::ImageRead { .. }
+        | M::CaptureAllow { .. }
+        | M::Capture { .. }
+        | M::CaptureHand { .. } => Rule::Refused,
     }
 }
 

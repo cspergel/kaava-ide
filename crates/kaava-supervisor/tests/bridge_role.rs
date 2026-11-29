@@ -112,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 131, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 137, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -145,7 +145,9 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // Smart mode (its Part S): `spawn_facts`, refused.
     // Agent teams (the controller plan, M3.1): `watch_agent_teams` and `unwatch_agent_teams`, refused.
     // The Spy's batched states (SM1): `watch_spy_batched`, refused (the bridge watches as `watch_spy`).
-    assert_eq!((taken, refused), (26, 105));
+    // Change requests and mockups (their plan, §5): six more (the inbox, image reads, Capture),
+    // every one refused.
+    assert_eq!((taken, refused), (26, 111));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;

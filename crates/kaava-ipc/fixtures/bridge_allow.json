@@ -131,6 +131,12 @@
     { "rule": "refused",  "json": {"type": "spawn_facts", "session_id": 3} },
     { "rule": "refused",  "json": {"type": "watch_agent_teams"} },
     { "rule": "refused",  "json": {"type": "unwatch_agent_teams"} },
-    { "rule": "refused",  "json": {"type": "watch_spy_batched"} }
+    { "rule": "refused",  "json": {"type": "watch_spy_batched"} },
+    { "rule": "refused",  "json": {"type": "inbox_stage", "project": "C:\\Work\\App", "from": {"path": "C:\\Work\\Drop\\themes.png"}, "name": "themes.png"} },
+    { "rule": "refused",  "json": {"type": "inbox_remove", "id": "ib-1"} },
+    { "rule": "refused",  "json": {"type": "image_read", "project": "C:\\Work\\App", "path": "docs/cos/mockups/2026-11-29-themes.png"} },
+    { "rule": "refused",  "json": {"type": "capture_allow", "project": "C:\\Work\\App", "origin": "http://localhost:5173"} },
+    { "rule": "refused",  "json": {"type": "capture", "project": "C:\\Work\\App", "target": {"url": "http://localhost:5173/settings"}, "w": 1440, "h": 900} },
+    { "rule": "refused",  "json": {"type": "capture_hand", "id": "cap-1"} }
   ]
 }

@@ -31,7 +31,7 @@ fn client(name: &str) -> ClientMsg {
 fn full() -> BuildPlan {
     BuildPlan {
         title: Some("Offline reading".into()),
-        phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: Some("keep pages".into()), spec: None }, PlanPhase { id: "2".into(), name: "Reader".into(), goal: None, spec: None }],
+        phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: Some("keep pages".into()), spec: None, spec_rev: None }, PlanPhase { id: "2".into(), name: "Reader".into(), goal: None, spec: None, spec_rev: None }],
         tasks: vec![
             task("1.1", "1", "Schema", TaskState::Done),
             PlanTask { does: Some("keeps pages".into()), fits: Some("after the schema".into()), owner: Some("S02".into()), after: vec!["1.1".into()], ..task("1.2", "1", "Cache", TaskState::Working) },
@@ -78,7 +78,7 @@ fn server(name: &str) -> ServerMsg {
             frontier: None,
         },
         "plan_none" => ServerMsg::Plan { path: r"C:\Work\Empty".into(), file: None, plan: None, error: None, seen_at: None, versions: vec![], commits: vec![], source: None, changed: vec![], frontier: None },
-        "plan_version" => ServerMsg::PlanVersion { path: APP.into(), at: 1_795_600_000_000, plan: Some(Box::new(BuildPlan { phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: None, spec: None }], ..empty() })), rev: None },
+        "plan_version" => ServerMsg::PlanVersion { path: APP.into(), at: 1_795_600_000_000, plan: Some(Box::new(BuildPlan { phases: vec![PlanPhase { id: "1".into(), name: "Storage".into(), goal: None, spec: None, spec_rev: None }], ..empty() })), rev: None },
         "plan_version_gone" => ServerMsg::PlanVersion { path: APP.into(), at: 1, plan: None, rev: None },
         other => panic!("fixture entry {other:?} has no expected value"),
     }

@@ -246,6 +246,9 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         effect: i.effect.clone(),
         root: None,
         known_goals: vec![],
+        mockups: vec![],
+        mockups_error: None,
+        shots: vec![],
     };
     if !state.found {
         return (state, Vec::new());
@@ -283,7 +286,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         let dir = root.join(slug);
         let tasks = goal_tasks(i.plan, &rel);
         let plan_ids: HashSet<&str> = i.plan.map(|p| p.tasks.iter().map(|t| t.id.as_str()).collect()).unwrap_or_default();
-        let mut goal = CosGoal { slug: slug.clone(), spec: dir.join("spec.md").is_file().then(|| format!("{rel}/spec.md")), contracts: dir.join("contracts.md").is_file(), tickets: vec![], missing: vec![], reports: vec![], reviews: CosReviews::default() };
+        let mut goal = CosGoal { slug: slug.clone(), spec: dir.join("spec.md").is_file().then(|| format!("{rel}/spec.md")), contracts: dir.join("contracts.md").is_file(), tickets: vec![], missing: vec![], reports: vec![], reviews: CosReviews::default(), ..CosGoal::default() };
         // Tickets.
         for n in names(&dir.join("tickets"), ".md").into_iter().take(TICKETS_MAX) {
             let file = format!("{rel}/tickets/{n}");
@@ -317,12 +320,12 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             let at = meta.modified().ok().map(crate::agents::clock::ms);
             let text = log::small_text(&p, FILE_MAX);
             Some(match text.map(|t| blocks::review(&t, axis)) {
-                Some(Ok((findings, more, summary))) => CosReview { file, at, findings, more, summary, error: None },
-                Some(Err(e)) => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(e) },
-                None => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(kaava_ipc::cos::BlockError { line: None, message: "larger than 64 KiB: not read".into() }) },
+                Some(Ok((findings, more, summary))) => CosReview { file, at, findings, more, summary, error: None, scores: vec![] },
+                Some(Err(e)) => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(e), scores: vec![] },
+                None => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(kaava_ipc::cos::BlockError { line: None, message: "larger than 64 KiB: not read".into() }), scores: vec![] },
             })
         };
-        goal.reviews = CosReviews { standards: review("standards"), spec: review("spec") };
+        goal.reviews = CosReviews { standards: review("standards"), spec: review("spec"), look: vec![] };
         // Reports.
         let mut leads: Vec<(String, Option<String>, Option<PathBuf>)> = names(&dir.join("reports"), ".jsonl").into_iter().take(REPORT_FILES_MAX).map(|n| (stem(&n).to_owned(), Some(format!("{rel}/reports/{n}")), Some(dir.join("reports").join(&n)))).collect();
         let this_goal = plan_goal.as_deref().is_some_and(|f| f.trim_end_matches('/').eq_ignore_ascii_case(&rel)) || (plan_goal.is_none() && goal_dirs.len() == 1);

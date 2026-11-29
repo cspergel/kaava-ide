@@ -1172,6 +1172,13 @@ impl Conn {
                     Ok(if cos.refresh(&project) { vec![] } else { vec![cos.once(&project)] })
                 })?;
             }
+            // Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md,
+            // §5): the contract is in (CM-A0); the supervisor doesn't list FEATURE_MOCKUPS until
+            // the inbox, the image reads and Capture are built (CM-A4 to CM-A6), and says so.
+            m @ (ClientMsg::InboxStage { .. } | ClientMsg::InboxRemove { .. } | ClientMsg::ImageRead { .. } | ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
+                let kind = serde_json::to_value(&m).ok().and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_default();
+                bail!("{kind}: not built in this supervisor yet ({} is not listed)", kaava_ipc::FEATURE_MOCKUPS);
+            }
             // Smart mode's drill-down (Part S): a tab's Agent calls, read once, on this request.
             ClientMsg::SpawnFacts { session_id } => self.blocking(move |m| m.spawn_facts(session_id)),
             ClientMsg::List => {

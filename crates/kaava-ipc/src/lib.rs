@@ -142,7 +142,10 @@ pub mod phone_push;
 pub use phone_push::{DevicePush, FEATURE_PHONE_PUSH, PhonePush, PhonePushRefusal, PhonePushState, PushOp, PushPayload, PushSubscription, push_host_ok};
 // The Chief of Staff (its own block: docs/plans/2026-11-28-chief-of-staff-teams.md, §5).
 pub mod cos;
-pub use cos::{FEATURE_COS, FEATURE_COS_WORKTREE, FEATURE_SMART};
+pub use cos::{FEATURE_COS, FEATURE_COS_CHANGES, FEATURE_COS_WORKTREE, FEATURE_SMART};
+// Change requests and mockups (their own block: docs/plans/2026-11-29-change-requests-and-mockups.md, §5).
+pub mod mockups;
+pub use mockups::FEATURE_MOCKUPS;
 pub mod phone_serve;
 pub use phone_serve::{FEATURE_PHONE_SERVE, ServeFailure, ServeState, serve_command, tailnet_host};
 // Claude Code's agent teams, read-only, when the user runs them (the controller plan, M3.1).

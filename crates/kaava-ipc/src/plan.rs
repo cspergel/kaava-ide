@@ -15,6 +15,13 @@
 //! `context`, `model`, `effort`, `tries` and `merged`; a phase `spec`; the plan `cos` (its folder
 //! and integration branch). Each is optional and absent when empty. `plan` gains `frontier`
 //! ([`PlanFrontier`]), computed by the supervisor so every client agrees.
+//!
+//! **Change requests** (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.1;
+//! [`crate::cos::FEATURE_COS_CHANGES`]): still `kaava.build-plan/2`, every addition optional. A task
+//! may be [`TaskState::Reopened`] or [`TaskState::Cancelled`] (an older build reads either as
+//! unknown) and gains `rev`, `changes`, `split_from`, `split_into`, `mockups`, `kind` and `why`; a
+//! phase `spec_rev`; the plan `changes` ([`PlanChange`]); the frontier `cancelled` and
+//! `waits_on_cancelled`.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +39,13 @@ pub const PLAN_SCHEMA_V2: &str = "kaava.build-plan/2";
 pub const V2_TASKS_MAX: usize = 200;
 pub const V2_AFTER_MAX: usize = 16;
 pub const V2_CONTEXT_MAX: usize = 8;
+/// The change-request plan's caps (§3.1): a task's `mockups`, a `why` (characters), the plan's
+/// `changes`, each change's lists, and a change's `summary` (characters).
+pub const V2_TASK_MOCKUPS_MAX: usize = 8;
+pub const V2_WHY_MAX: usize = 400;
+pub const V2_CHANGES_MAX: usize = 50;
+pub const V2_CHANGE_IDS_MAX: usize = 64;
+pub const V2_SUMMARY_MAX: usize = 400;
 /// The most projects one connection watches at once.
 pub const MAX_WATCHED_PLANS: usize = 32;
 
@@ -45,6 +59,13 @@ pub enum TaskState {
     InReview,
     Done,
     Failed,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) Started, in review or merged work that a change
+    /// request changes: like `not_started` for the frontier (Ready when every `after` is `done`),
+    /// never Merged; its old `merged` stays as evidence.
+    Reopened,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) No longer wanted (or re-split): never Ready, never
+    /// counted as done, in neither the phase's done nor its total.
+    Cancelled,
     /// A word the schema does not name (shown as "unknown", never guessed).
     /// Also any value this build doesn't know (a newer supervisor's): the message carrying it
     /// still parses (crate docs, "Forward compatibility").
@@ -61,6 +82,102 @@ pub struct PlanPhase {
     /// v2: the spec this phase builds (`docs/cos/<slug>/spec.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) The spec's current revision, as the plan says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_rev: Option<u32>,
+}
+
+/// A v2 task's kind (the change-request plan, §3.1): a build ticket (what an absent `kind` means)
+/// or a look-only design pass (§2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Build,
+    /// Make the named screens match their mockups; no behaviour changes.
+    DesignPass,
+    /// A kind the schema does not name (forward-compatible).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A change request's kind, as the lead wrote it (only the prompt's wording differs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Feature,
+    Design,
+    ScopeCut,
+    Other,
+    /// A word the schema does not name (forward-compatible).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a change request stands. The plan's own entry says `replanning`, `applied` or
+/// `declined`; the `cos` message's [`crate::cos::ChangeEntry`] may also say `waiting` (its
+/// `change_plan` waits for the user). `sent` is the client's own (the composer's receipt, before
+/// the lead has written anything): the supervisor never sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeState {
+    Sent,
+    Replanning,
+    Waiting,
+    Applied,
+    Declined,
+    /// A word the schema does not name (forward-compatible).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A re-split ticket: `from` cancelled, `into` its new tickets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resplit {
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub into: Vec<String>,
+}
+
+/// One entry of the plan's `changes` (§3.1): the machine record of change request `id` (`C<n>`).
+/// At most [`V2_CHANGES_MAX`] entries, each list at most [`V2_CHANGE_IDS_MAX`] ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanChange {
+    pub id: String,
+    /// As written (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ChangeKind>,
+    /// At most [`V2_SUMMARY_MAX`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The spec revision it produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ChangeState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reopened: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resplit: Vec<Resplit>,
+    /// The mockup files it brought, as the lead wrote them (`mockups/2026-11-29-themes.png`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<String>,
+    /// The lead's human record (`<goal folder>/changes/C1.md`), relative to the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+}
+
+/// A task whose `after` names a cancelled task: Blocked on it until the lead rewrites the edge
+/// ("waits on cancelled T07"). Kaava never drops the edge itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitsOnCancelled {
+    pub id: String,
+    pub on: String,
 }
 
 /// A v2 task's size (§3.1): S is under an hour of one agent's work, M one context window, L should
@@ -130,6 +247,12 @@ pub struct PlanFrontier {
     /// L-sized tasks (the shaper flags them: to be split).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub large: Vec<String>,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) Cancelled tasks, in plan order: never Ready, never done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled: Vec<String>,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) Each `after` edge onto a cancelled task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_on_cancelled: Vec<WaitsOnCancelled>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +294,26 @@ pub struct PlanTask {
     /// The merge commit into the integration branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
+    // ---- change requests (the change-request plan, §3.1; FEATURE_COS_CHANGES): each absent when empty ----
+    /// The spec revision the ticket was last written for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    /// The change requests that touched it (`C1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_into: Vec<String>,
+    /// The screens whose mockups decide its look (at most [`V2_TASK_MOCKUPS_MAX`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<String>,
+    /// Absent: a build ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
+    /// Why it was cancelled (at most [`V2_WHY_MAX`] characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 impl PlanTask {
@@ -194,6 +337,13 @@ impl PlanTask {
             effort: None,
             tries: None,
             merged: None,
+            rev: None,
+            changes: Vec::new(),
+            split_from: None,
+            split_into: Vec::new(),
+            mockups: Vec::new(),
+            kind: None,
+            why: None,
         }
     }
 }
@@ -231,6 +381,9 @@ pub struct BuildPlan {
     /// Task ids that were repeated (the later ones were dropped and counted).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duplicates: Vec<String>,
+    /// ([`crate::cos::FEATURE_COS_CHANGES`]) The change requests, as the lead recorded them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<PlanChange>,
 }
 
 fn is_zero(n: &u32) -> bool {
