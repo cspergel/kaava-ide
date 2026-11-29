@@ -356,7 +356,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             if st == ReportState::Late {
                 late.push(lead.clone());
             }
-            goal.reports.push(reports::report(&lead, file, tail.as_ref(), st, leeway));
+            goal.reports.push(reports::report(&lead, file, tail.as_ref(), st, leeway, i.plan));
         }
         // A finished run (a `final` line): its numbers, recorded once (§2.10's Effect).
         let tails: Vec<&Tail> = goal.reports.iter().filter_map(|r| r.file.as_ref()).filter_map(|f| cache.tails.get(&i.project.join(f.replace('/', "\\")))).collect();

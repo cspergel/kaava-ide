@@ -55,6 +55,8 @@ pub enum Kind {
     RemoteLink = 9,
     /// A playbook run: its goal and step texts (the controller plan, M2.2; MC19; playbooks/store.rs).
     Run = 10,
+    /// A capture of this PC's own page (the change-request plan, §3.7; mockups/capture.rs).
+    Capture = 11,
 }
 
 /// A sealed record and the id of the key it is sealed under.

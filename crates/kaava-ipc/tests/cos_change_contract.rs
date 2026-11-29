@@ -418,9 +418,58 @@ fn unknown_words_read_as_unknown_or_are_refused() {
     assert_eq!(serde_json::to_value([LookVerdict::Matches, LookVerdict::Close, LookVerdict::Differs, LookVerdict::NoShot]).unwrap(), json!(["matches", "close", "differs", "no_shot"]));
     let kinds = [MockupFileKind::Png, MockupFileKind::Jpeg, MockupFileKind::Webp, MockupFileKind::Gif, MockupFileKind::Svg, MockupFileKind::Html];
     assert_eq!(serde_json::to_value(kinds).unwrap(), json!(["png", "jpeg", "webp", "gif", "svg", "html"]));
-    // Which kinds wait is CM-A7's (`Leeway::waits_line`): none of the new kinds waits by kind yet.
-    for l in [kaava_ipc::cos::Leeway::Ask, kaava_ipc::cos::Leeway::Plan, kaava_ipc::cos::Leeway::Goal] {
-        assert!(![K::ChangePlan, K::ChangeNotified, K::Rescout, K::ChangeApplied, K::LookQuestion, K::Feasibility].iter().any(|k| l.waits(*k)), "{l:?}");
+    // Which kinds wait (CM-A7, §2.4's table): by kind, `change_plan` at Ask only, `look_question` at
+    // every level; the others never.
+    use kaava_ipc::cos::Leeway as L;
+    let new = [K::ChangePlan, K::ChangeNotified, K::Rescout, K::ChangeApplied, K::LookQuestion, K::Feasibility];
+    let waits = |l: L| new.iter().copied().filter(|k| l.waits(*k)).collect::<Vec<_>>();
+    assert_eq!((waits(L::Ask), waits(L::Plan), waits(L::Goal)), (vec![K::ChangePlan, K::LookQuestion], vec![K::LookQuestion], vec![K::LookQuestion]));
+}
+
+/// CM11: a `change_plan` waits exactly at §2.4's levels: at Ask always; at Plan, then go, when it
+/// cancels a ticket or reopens a merged (`done`, or with a `merged` commit) one; at Goal-level
+/// never. Re-splits, additions and reopening a not-yet-merged ticket go ahead.
+#[test]
+fn a_change_plan_waits_by_the_leeway_and_what_it_says() {
+    use kaava_ipc::{
+        cos::{Leeway as L, ReportKind as K, ReportLine},
+        plan::{BuildPlan, PlanTask, TaskState},
+    };
+    let line = |reopened: &[&str], cancelled: &[&str], added: &[&str]| ReportLine {
+        kind: K::ChangePlan,
+        reopened: reopened.iter().map(|s| (*s).to_owned()).collect(),
+        cancelled: cancelled.iter().map(|s| (*s).to_owned()).collect(),
+        added: added.iter().map(|s| (*s).to_owned()).collect(),
+        ..ReportLine::default()
+    };
+    let plan = BuildPlan {
+        tasks: vec![
+            PlanTask::new("T01", "S1", "done", TaskState::Done),
+            PlanTask { merged: Some("abc".into()), ..PlanTask::new("T02", "S1", "reopened, merged before", TaskState::Reopened) },
+            PlanTask::new("T03", "S1", "working", TaskState::Working),
+        ],
+        ..BuildPlan::default()
+    };
+    let p = Some(&plan);
+    let cases: [(ReportLine, [bool; 3]); 6] = [
+        (line(&[], &["T03"], &[]), [true, true, false]),
+        (line(&["T01"], &[], &[]), [true, true, false]),
+        (line(&["T02"], &[], &[]), [true, true, false]),
+        (line(&["T03"], &[], &["T09"]), [true, false, false]),
+        (line(&[], &[], &["T09"]), [true, false, false]),
+        (line(&["T99"], &[], &[]), [true, false, false]),
+    ];
+    for (l, want) in &cases {
+        let got = [L::Ask, L::Plan, L::Goal].map(|lv| lv.waits_line(l, p));
+        assert_eq!(&got, want, "{:?} {:?} {:?}", l.reopened, l.cancelled, l.added);
+    }
+    // With no plan, a reopened ticket's state isn't known: only cancellations decide at Plan.
+    assert!(!L::Plan.waits_line(&line(&["T01"], &[], &[]), None) && L::Plan.waits_line(&line(&[], &["T03"], &[]), None));
+    // A look question waits everywhere; a feasibility line nowhere; an old kind as before.
+    let k = |kind| ReportLine { kind, ..ReportLine::default() };
+    for lv in [L::Ask, L::Plan, L::Goal] {
+        assert!(lv.waits_line(&k(K::LookQuestion), p) && !lv.waits_line(&k(K::Feasibility), p) && !lv.waits_line(&k(K::ChangeApplied), p));
+        assert_eq!(lv.waits_line(&k(K::Scope), p), lv.waits(K::Scope));
     }
 }
 
