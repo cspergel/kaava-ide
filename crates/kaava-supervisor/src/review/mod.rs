@@ -205,6 +205,8 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _low = crate::session::BelowNormal::enter();
     let facts = manager.review_facts(id).ok_or_else(|| anyhow!("no session {id}"))?;
+    // A card closed while this builds drops what it would cache (RV11).
+    let epoch = hub.epoch(id);
     let store = manager.store().cloned();
     let cp = hub.checkpoint(id).or_else(|| {
         let (s, k) = (store.as_ref()?, facts.key.clone()?);
@@ -297,6 +299,6 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let r = assemble::assemble(&inputs);
     // What an Approve's `seen_to` names: this review covered the transcript at this length.
     hub.note_seen(id, r.window.to_at, tnow.len);
-    hub.cache(id, key, r.clone());
+    hub.cache(id, epoch, key, r.clone());
     Ok(asked(r))
 }

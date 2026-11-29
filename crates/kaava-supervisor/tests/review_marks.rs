@@ -169,6 +169,58 @@ fn a_review_of_a_real_session_follows_its_repository() {
     m.kill_all();
 }
 
+/// V6's cached reopens (git spawns 4, 0, 4, 0): a card closed while its review still built (the
+/// page draws its kept copy at once and the probe closes it) must not have that review cached
+/// after the close, or the next open finds it and the one after builds again. RV11: each open
+/// after a close reads git afresh; an open card's unchanged review is the cached one.
+#[test]
+fn a_review_built_past_its_cards_close_is_not_cached() {
+    let _git = GIT.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = Repo::new(&[("a.rs", b"fn a() {}
+")]);
+    let dir = tempfile::tempdir().unwrap();
+    common::bundled_conpty();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let m = SessionManager::new(1 << 20).with_store(Arc::clone(&store)).unwrap();
+    let spec = SpawnSpec { program: "cmd.exe".into(), args: vec!["/c".into(), "ping -n 30 127.0.0.1 >nul".into()], cwd: repo.path.clone(), cols: 80, rows: 24, env: None, restored: None };
+    let id = m.spawn(Program::Shell, spec).unwrap().session_id;
+    let hub = marks::Hub::default();
+    // A base (the checkpoint's), so the review reads git.
+    review::approve(&m, &hub, id, AT, None).unwrap();
+    repo.write("b.rs", b"x
+");
+    let none = review::sources::NoTouches;
+    /// Closes the card while the review builds (its touches are asked mid-build).
+    struct ClosesTheCard<'a>(&'a marks::Hub, Arc<kaava_supervisor::backlog::Backlog>);
+    impl review::sources::Touches for ClosesTheCard<'_> {
+        fn touched_files(&self, s: SessionId) -> Vec<kaava_ipc::TouchedFile> {
+            self.0.close(&self.1, s);
+            Vec::new()
+        }
+    }
+    let card = Arc::new(kaava_supervisor::backlog::Backlog::new(1 << 20, 1 << 19));
+    for round in 0..3 {
+        hub.open(&card, id);
+        let spawns = git::spawns();
+        review::review(&m, &hub, &ClosesTheCard(&hub, Arc::clone(&card)), id, AT + 10 + round).unwrap();
+        assert!(git::spawns() > spawns, "open {round}: the review after a close came from the cache");
+        assert!(hub.last(id).is_none(), "open {round}: a review built past its card's close was cached");
+    }
+    // An open card: built once, then the cached one (no git) while nothing changes.
+    hub.open(&card, id);
+    let first = review::review(&m, &hub, &none, id, AT + 20).unwrap();
+    let spawns = git::spawns();
+    let again = review::review(&m, &hub, &none, id, AT + 21).unwrap();
+    assert_eq!((again, git::spawns()), (first, spawns), "an open card's unchanged review was built again");
+    // Closed and opened: built again (RV11).
+    hub.close(&card, id);
+    hub.open(&card, id);
+    let spawns = git::spawns();
+    review::review(&m, &hub, &none, id, AT + 22).unwrap();
+    assert!(git::spawns() > spawns, "a reopen after a close came from the cache");
+    m.kill_all();
+}
+
 /// Approve on a session Kaava does not know, or with nothing saved, is refused (never a mark of
 /// nothing).
 #[test]
