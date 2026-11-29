@@ -189,6 +189,8 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_PLAYBOOKS])
         // A project folder's planning files (planning presets for an existing project).
         .chain([kaava_ipc::FEATURE_PLAN_SURVEY])
+        // Agent teams, read-only, when the user runs them (the controller plan, M3.1).
+        .chain([kaava_ipc::FEATURE_AGENT_TEAMS])
         // The Chief of Staff (its plan, §5): its settings and dismissals are rows in `state.db`.
         .chain([kaava_ipc::FEATURE_COS, kaava_ipc::FEATURE_COS_WORKTREE])
         // Smart mode (the Chief of Staff plan, Part S): its ledger is rows in `state.db` too.
@@ -300,6 +302,8 @@ struct Shared {
     plans: Arc<crate::plan_watch::PlanHub>,
     /// The Chief of Staff folders watched ([`kaava_ipc::FEATURE_COS`]; its plan, §5).
     cos: Arc<crate::cos::watch::CosHub>,
+    /// Agent teams, read-only, when the user runs them ([`kaava_ipc::FEATURE_AGENT_TEAMS`]; M3.1).
+    teams: Arc<crate::agents::claude::teams::TeamsHub>,
     /// Project binders ([`kaava_ipc::FEATURE_BINDERS`]; their plan, Task 4): only with `state.db`.
     binders: Option<Arc<crate::binders::hub::Hub>>,
     /// Push channels ([`kaava_ipc::FEATURE_PUSH`]; the phone companion plan, Part 1): only with
@@ -546,6 +550,14 @@ pub async fn serve_with(
             r.plan(key, msg);
         }
     }));
+    // Agent teams (the controller plan, M3.1): Claude's folder and the linked tabs, asked at each read.
+    let teams = {
+        let m = Arc::downgrade(&manager);
+        crate::agents::claude::teams::TeamsHub::new(
+            Arc::new(|| crate::agents::claude::claude_dir(None)),
+            Arc::new(move || m.upgrade().map(|m| m.agent_sessions().into_iter().filter_map(|id| Some((id, m.link_of(id)?.conversation_id?))).collect()).unwrap_or_default()),
+        )
+    };
     let binders = binders_hub(&manager, &repos);
     if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
         *hook.lock().unwrap() = Some(Arc::clone(hub));
@@ -599,7 +611,7 @@ pub async fn serve_with(
     if toasts.is_some() {
         features.push(kaava_ipc::FEATURE_OS_NOTIFY.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -739,6 +751,8 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
     conn.shared.starts.forget(&conn.backlog);
+    // Agent teams: the last watcher gone, its watches stop.
+    conn.shared.teams.unwatch(&conn.backlog);
     if let Some(t) = &conn.shared.toasts {
         t.forget(&conn.backlog);
     }
@@ -1491,6 +1505,9 @@ impl Conn {
             // this one; a version is opened on the state thread.
             ClientMsg::WatchPlan { path } => self.shared.plans.watch(&path, &self.backlog)?,
             ClientMsg::UnwatchPlan { path } => self.shared.plans.unwatch(&path, &self.backlog),
+            // Agent teams (FEATURE_AGENT_TEAMS; agents/claude/teams.rs): read on the hub's thread.
+            ClientMsg::WatchAgentTeams => self.shared.teams.watch(&self.backlog),
+            ClientMsg::UnwatchAgentTeams => self.shared.teams.unwatch(&self.backlog),
             ClientMsg::PlanVersion { path, at, rev } => {
                 let (plans, backlog) = (Arc::clone(&self.shared.plans), Arc::clone(&self.backlog));
                 tokio::task::spawn_blocking(move || _ = backlog.send(plans.version(&path, at, rev)));
@@ -2075,9 +2092,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2086,8 +2103,8 @@ mod tests {
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos", "cos_worktree", "smart"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "cos", "cos_worktree", "smart"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "smart"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "smart"]);
     }
 
     #[test]

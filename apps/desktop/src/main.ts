@@ -77,6 +77,8 @@ import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
 import { FEATURE_PROFILES, FEATURE_PROJECT_MODEL, modelLink, profilesLink } from './profiles';
 // Playbooks and their runs (FEATURE_PLAYBOOKS; the controller plan, M2.4-M2.5): the `runs` chunk's link.
 import { connectRuns, runsLink } from './runs';
+// Agent teams, read-only (the controller plan, M3.1): the lazy state/agentTeams.ts's link.
+import { connectTeams, teamsLink } from './agentTeams';
 import { pushLink } from './push';
 import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 
@@ -2043,6 +2045,7 @@ function onServer(m: ServerMsg): void {
       store.plans.connect(send, features); // the Build Map (the controller plan, M1.6)
       store.cos.connect(send, features); // the Chief of Staff's views
       connectRuns((m) => send(m as unknown as ClientMsg), features);
+      connectTeams((m) => send(m as unknown as ClientMsg), features);
       syncRepos(); // the tabs a reconnect kept
       link = 'open';
       peekHub.reset(features.includes(FEATURE_PEEK));
@@ -2332,6 +2335,7 @@ async function connect(via: Via): Promise<void> {
   store.plans.connect(null, []);
   store.cos.connect(null, []);
   connectRuns(null, []);
+  connectTeams(null, []);
   watching = false;
   watchingLinks = false;
   watchingSpy = false;
@@ -2349,7 +2353,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2374,6 +2378,7 @@ async function connect(via: Via): Promise<void> {
     store.plans.connect(null, []);
     store.cos.connect(null, []);
     connectRuns(null, []);
+  connectTeams(null, []);
     apply(policy.closed());
   });
 }

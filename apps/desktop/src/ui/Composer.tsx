@@ -16,7 +16,9 @@ import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chipColour } from '../state/chips';
 import { claudeTabs, type Group, type Mode } from '../state/compose';
-import { GROUP_LABEL, MODE_LABEL, MODES, receiptWords } from '../state/composeLogic';
+import { GROUP_LABEL, MODE_LABEL, MODES, RELAY_NOTE, receiptWords } from '../state/composeLogic';
+import { teamsLink } from '../agentTeams';
+import { teamsOf, useTeams, viaText } from '../state/agentTeams';
 import { actsAlone, MODE_TITLE, modeWord } from '../state/permissionMode';
 import type { Actions, Rect, Store } from '../state/store';
 import { Icon } from './icons';
@@ -61,6 +63,7 @@ export function ToPicker({ store, anchor, onClose }: { store: Store; anchor: Rec
           <span class="hint">{store.status.value.sessions.get(f.id)?.word ?? ''}</span>
         </button>
       ))}
+      {teamsLink.on && <Teammates store={store} tabs={tabs.map((f) => f.id)} pick={pick} />}
       {tabs.length > 0 && <div class="menu-sep" />}
       {(['all', 'idle', 'working'] as Group[]).map((g) => {
         const n = c.groupOf(g).length;
@@ -73,6 +76,36 @@ export function ToPicker({ store, anchor, onClose }: { store: Store; anchor: Rec
         );
       })}
     </Popover>
+  );
+}
+
+/**
+ * An agent team's teammates (M3.1, MC6), when the user runs agent teams: each "via" its lead's tab,
+ * never a recipient. A pick puts the lead in To and "Message @<name>: " before the words; the
+ * user's Enter sends it to the lead. Watched only while the picker is open.
+ */
+function Teammates({ store, tabs, pick }: { store: Store; tabs: number[]; pick: (act: () => void) => void }): JSX.Element | null {
+  const c = store.composer;
+  const teams = teamsOf(useTeams(store), tabs);
+  const rows = teams.flatMap((t) => t.members.map((m) => ({ lead: t.session_id!, name: m.name, team: t.name })));
+  if (rows.length === 0) return null;
+  const via = (lead: number, name: string): void => {
+    if (c.mode.peek() === 'relay') c.setMode('ask');
+    c.to.value = [lead];
+    c.group.value = null;
+    c.confirming.value = false;
+    c.text.value = viaText(c.text.peek(), name);
+  };
+  return (
+    <>
+      <div class="menu-sep" />
+      {rows.map((r) => (
+        <button type="button" role="menuitem" class="menu-row" key={`${r.team}/${r.name}`} data-teammate={r.name} title={`A teammate of ${r.team}: the message goes to its lead, which passes it on`} onClick={() => pick(() => via(r.lead, r.name))}>
+          <span class="lbl">@{r.name}</span>
+          <span class="hint">via {who(store, r.lead).title}</span>
+        </button>
+      ))}
+    </>
   );
 }
 
@@ -210,6 +243,11 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
             </p>
           ) : (
             blocked !== null && c.text.value.trim() !== '' && <p class="cmp-note">{blocked}</p>
+          )}
+          {c.mode.value === 'relay' && (
+            <p class="cmp-note" data-relay>
+              {RELAY_NOTE}
+            </p>
           )}
           {c.mode.value === 'plan' &&
             c.to.value

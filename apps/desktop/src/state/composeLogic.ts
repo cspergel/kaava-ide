@@ -8,8 +8,14 @@ import { composeMsg, MAX_RECIPIENTS, type ReceiptReason } from '../compose';
 import { claudeTabs, newId, giveComposeLogic, type ComposeCore, type ComposeLogic, type Group, type Mode, type Receipt, type Sources } from './compose';
 import type { SessionState } from './status';
 
-export const MODES: readonly Mode[] = ['ask', 'plan', 'delegate', 'review'];
-export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan first', delegate: 'Delegate', review: 'Review' };
+export const MODES: readonly Mode[] = ['ask', 'plan', 'delegate', 'review', 'relay'];
+export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', plan: 'Plan first', delegate: 'Delegate', review: 'Review', relay: 'Relay' };
+
+/**
+ * The session name Relay's template leaves for the user (a placeholder: Send is refused until it is
+ * replaced).
+ */
+export const RELAY_NAME = '‹session name›';
 
 /** Each Mode's words, before and after the user's (MC4; the user's to change). */
 export const TEMPLATES: Record<Mode, { before: string; after: string }> = {
@@ -17,7 +23,13 @@ export const TEMPLATES: Record<Mode, { before: string; after: string }> = {
   plan: { before: 'Plan this first and wait for my go-ahead before editing: ', after: '' },
   delegate: { before: 'Split this into tasks and use subagents; keep `docs/BUILD-PLAN.md` current: ', after: '' },
   review: { before: 'Review ', after: " for correctness, security and tests; don't edit." },
+  // M3.4: for a session Kaava didn't start. The one tab it goes to passes it on with Claude's own
+  // cross-session messaging; Kaava never posts to that session's inbox itself.
+  relay: { before: `Use cross-session messaging to tell @${RELAY_NAME}: `, after: '' },
 };
+
+/** Relay's note under the field. */
+export const RELAY_NOTE = "For a session Kaava didn't start: this tab passes it on with Claude's cross-session messaging (Claude Code 2.1.234 or later). Kaava only types to this tab.";
 
 /** `text` with Mode `from`'s template swapped for `to`'s (see state/compose.ts's notes). */
 export function applyMode(text: string, from: Mode, to: Mode): string {
@@ -70,6 +82,7 @@ const logic: ComposeLogic = {
     if (!c.ready.value) return 'The supervisor can’t take messages';
     if (c.awaitingTab.value) return 'The new Claude tab is starting…';
     if (c.to.value.length === 0) return 'Pick who it goes to';
+    if (c.mode.value === 'relay' && c.to.value.length > 1) return 'A relay goes through one tab';
     if (applyMode(c.text.value, c.mode.value, 'ask').trim().length === 0) return 'Nothing to send yet';
     const left = PLACEHOLDER.exec(c.text.value);
     if (left) return `Replace ${left[0]} with your words first`;
@@ -78,6 +91,9 @@ const logic: ComposeLogic = {
   setMode({ c }, m) {
     c.text.value = applyMode(c.text.peek(), c.mode.peek(), m);
     c.mode.value = m;
+    // Relay: the session name selected, so typing replaces it.
+    const at = m === 'relay' ? c.text.peek().indexOf(RELAY_NAME) : -1;
+    if (at >= 0) c.caret.value = [at, at + RELAY_NAME.length];
   },
   add({ c, src }, session) {
     if (c.to.peek().includes(session) || c.to.peek().length >= MAX_RECIPIENTS) return;

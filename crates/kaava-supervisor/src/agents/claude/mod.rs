@@ -49,6 +49,8 @@ pub mod resume;
 pub mod spy;
 pub mod spy_watch;
 pub mod tail;
+// Agent teams, when the user runs them: read-only (the controller plan, M3.1).
+pub mod teams;
 pub mod watch;
 pub mod worktree;
 

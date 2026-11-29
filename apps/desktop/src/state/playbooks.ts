@@ -12,7 +12,8 @@ import type { Mode } from './compose';
 export interface Playbook {
   id: 'build' | 'fix' | 'refactor' | 'plan' | 'review' | PresetId;
   label: string;
-  mode: Mode;
+  /** A Start chip's Mode (never Relay: that one is the user's to pick, M3.4). */
+  mode: Exclude<Mode, 'relay'>;
   /** The field's text: `▌` marks where the user's words go; it becomes the placeholder. */
   text: string;
   /**
@@ -117,7 +118,7 @@ function notes(s: Found | undefined): string {
   return xs.length > 0 ? ` (Kaava found ${and(xs)})` : '';
 }
 
-const preset = (id: PresetId, label: string, mode: Mode, effort: Playbook['effort'], text: string): Playbook => ({ id, label, mode, effort, text });
+const preset = (id: PresetId, label: string, mode: Playbook['mode'], effort: Playbook['effort'], text: string): Playbook => ({ id, label, mode, effort, text });
 
 /** Each preset, its text for what was found. */
 export function presetOf(id: PresetId, s?: Found): Playbook {

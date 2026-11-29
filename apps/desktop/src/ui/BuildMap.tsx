@@ -39,6 +39,8 @@ import type { Ui } from './CosBoard';
 
 /** The Chief of Staff's part of the board (FEATURE_COS; its chunk, ui/CosBoard.tsx), once loaded. */
 let cosBoard: typeof import('./CosBoard') | undefined;
+/** An agent team's task list (M3.1; its chunk, ui/TeamTasks.tsx), once loaded. */
+let teamTasks: typeof import('./TeamTasks') | undefined;
 
 export interface Props {
   store: Store;
@@ -214,6 +216,10 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   const cosOn = feats.includes('cos') && msg?.plan?.cos !== undefined;
   useEffect(() => void (cosOn && !cosBoard && import('./CosBoard').then((m) => loaded(+!!(cosBoard = m)))), [cosOn]);
   const K = cosOn && plan ? cosBoard : undefined;
+  // Agent teams' task lists, a second source (M3.1): only while the supervisor reads them.
+  const teamsOn = feats.includes('agent_teams');
+  useEffect(() => void (teamsOn && !teamTasks && import('./TeamTasks').then((m) => loaded(+!!(teamTasks = m)))), [teamsOn]);
+  const T = teamsOn ? teamTasks : undefined;
   const cp = { store, actions, project, folder: info?.folder ?? null, cosPlan: msg?.plan?.cos ?? {}, runs: runsLink, raw: msg?.plan ?? {}, frontier: msg?.frontier, past: !!here, ui, setUi };
   const note = history ? [history.skipped > 0 && `${history.skipped} older version${history.skipped === 1 ? '' : 's'} in git could not be read`, history.more && 'git history: the latest 50 commits'].filter(Boolean).join(' · ') : undefined;
   return (
@@ -226,6 +232,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
           <Icon name="x" />
         </button>
       </header>
+      {T && <T.TeamTasks store={store} project={project} />}
       {msg === undefined ? (
         <p class="note">Reading the plan…</p>
       ) : !plan ? (

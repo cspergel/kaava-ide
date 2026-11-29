@@ -56,6 +56,8 @@ describe('K7: the built bundle', () => {
     ['src/state/teamShape.ts', 'the team shaped from the graph (§2.3b)'],
     ['src/ui/TeamControls.tsx', "a running team's Interrupt… and Stop… (M3.2)"],
     ['src/state/teamControls.ts', "team controls' members and reach (M3.2)"],
+    ['src/ui/TeamTasks.tsx', "an agent team's task list on the Build Map (M3.1)"],
+    ['src/state/agentTeams.ts', "agent teams' reader and teammates via the lead (M3.1)"],
     ['src/ui/StartPresets.tsx', "Start's presets (M2.4)"],
     ['src/ui/PlanPresets.tsx', 'the planning presets (planning presets for an existing project)'],
     ['src/state/playbooks.ts', "the chips' and the presets' words"],

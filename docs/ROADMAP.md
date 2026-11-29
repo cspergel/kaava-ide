@@ -104,6 +104,9 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - the Start chips;
   - the plan file reader for `docs/BUILD-PLAN.md`;
   - the Build Map board with its header chip, and Mission Control.
+- **Master controller, M2** (built 2026-11-27, before H-M1; each task's "As built" in the plan): multi-step playbooks where every step is a click (the plan preview, the run strip, Strategy Studio and Team Builder); isolated steps through the radar's Isolate; the Build Map's timeline from the plan file's history; task evidence and the stale mark; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Its **[H-M1]** points keep their provisional answers until H-M1.
+- **Master controller, M3** (built): M3.2 team controls (Interrupt…, Stop…), M3.3 Mission Control across projects, **M3.1** an agent team's task list as a second Build Map source ("can lag") and teammates "via the lead" in To, and **M3.4** the composer's Relay Mode (cross-session messaging through one tab). M3.1 reads Claude's team files read-only, against an **assumed** format until a recording (H-M3.1) confirms it.
+- **Chief of Staff teams** (`docs/plans/2026-11-28-chief-of-staff-teams.md`): the base flow (lanes CS-A, CS-B, CS-C and the joint lane) and **Smart mode** (SM-A, SM-B) are built. Its hands-on and measuring series are still to do.
 
 ## What remains
 - **The hands-on rounds,** each with real Claude and the user's OK:
@@ -137,9 +140,8 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
     `ui-perf.ps1` now takes `%TEMP%\kaava-measure.lock` and stops when it's held. `-ProfiledPair` (two bins) adds each run's CPU per thread, the WebView2 GPU and compositor threads included, for V1 UI's +0.51. The test- and bench-based gates run with their plans' own suites.
 - **Review cards: the local OS notification** (Task 9): built in the supervisor (decided 2026-11-28, option B). Waits on its hand checks: the Start-menu shortcut made by the user's click, a real toast, a click with the window open and with it closed.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
-- **Master controller, M2** (detailed 2026-11-27, before H-M1; the points that wait on H-M1 are marked in the plan): multi-step playbooks on the composer, where every step is a click (the plan preview, a one-line run strip, a compact Strategy Studio with Steps · Text); "new isolated session" steps through the radar's Isolate; the Build Map's timeline with the plan file's history; richer task evidence; Kaava's own `docs/plans/*.md` as a plan source; the permission mode shown, never switched. Gates C11–C20, about 12.5 agent hours in three lanes. Its 16 questions are for the user.
-- **Master controller, M3,** as scoped in its plan.
-- **Chief of Staff teams** (planned 2026-11-28, `docs/plans/2026-11-28-chief-of-staff-teams.md`, after Matt Pocock's MIT chief-of-staff skills): goal → grilling interview → spec and tickets as a graph in `docs/BUILD-PLAN.md` → a team shaped from the graph → a run on the Build Map from the leads' reports, with a dated log, a context pack, two-axis review, retro offers and a leeway dial. About 21 agent hours in three lanes, then Smart mode (leads route models themselves) about 10. Its 10 questions are for the user.
+- **Master controller, after H-M1:** M2's **[H-M1]** points (the built-ins' words, what "finished" means, the stale minutes, the run strip's place) and its "Not built (after H-M1)" list in the plan. **H-M3.1:** one recorded agent-team run (the user turns agent teams on; Kaava never does), so M3.1's reader is checked against real files.
+- **Chief of Staff and Smart mode:** their hands-on and measuring series (their plan, §6 and Part S).
 - **Project binders** (see Phase 1's "R: project model").
 - **Multi-provider adapters** (the next section).
 - **Launch prep:** parked.

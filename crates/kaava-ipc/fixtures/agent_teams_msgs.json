@@ -1,0 +1,21 @@
+{
+  "about": "Agent teams (the controller plan, M3.1; crates/kaava-ipc/src/agent_teams.rs). The team files' format behind these is assumed, to confirm by recording.",
+  "client": [
+    { "name": "watch_agent_teams", "json": { "type": "watch_agent_teams" } },
+    { "name": "unwatch_agent_teams", "json": { "type": "unwatch_agent_teams" } }
+  ],
+  "server": [
+    { "name": "agent_teams", "json": { "type": "agent_teams", "teams": [
+      { "name": "kaava-demo", "session_id": 3, "members": [{ "name": "researcher", "agent_type": "general-purpose" }, { "name": "api-worker" }],
+        "tasks": [
+          { "id": "1", "subject": "Survey the cache options", "status": "completed", "owner": "researcher" },
+          { "id": "2", "subject": "Build the offline API", "status": "in_progress", "owner": "api-worker", "blocked_by": ["1"] },
+          { "id": "3", "status": "pending", "blocked_by": ["2"] },
+          { "id": "5", "status": "unknown" }
+        ],
+        "dropped": 1, "bad": [{ "file": "tasks/kaava-demo/4.json", "why": "not JSON: line 2, column 0" }], "read_at": 1795700000000 },
+      { "name": "session-abcdef12", "read_at": 1795700000000 }
+    ] } },
+    { "name": "agent_teams_none", "json": { "type": "agent_teams" } }
+  ]
+}

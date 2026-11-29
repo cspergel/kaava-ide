@@ -17,7 +17,7 @@ import { composeMsg, FEATURE_COMPOSE, MAX_RECIPIENTS, type ComposeClientMsg, typ
 import type { SessionFacts } from './store';
 import type { SessionView } from './status';
 
-export type Mode = 'ask' | 'plan' | 'delegate' | 'review';
+export type Mode = 'ask' | 'plan' | 'delegate' | 'review' | 'relay';
 // The Modes' words and templates, the groups' and the receipts' words, and the field's own logic
 // (Mode, To, Send) are state/composeLogic.ts's: only the lazy chunks use them (K7).
 
