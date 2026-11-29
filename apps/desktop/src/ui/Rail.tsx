@@ -10,7 +10,8 @@
 // `Store.children`, which the Spy writes (the Spy plan, Task 5: read-only, from Claude Code's own
 // files): each a row with its state's glyph and word, its name, its last tool call, its tool-call
 // count and the clock time it started (never a ticking duration, D3). Finished ones fold after the
-// third into `N done`, lost ones into one line; nested ones indent a step. The terminal's card gains
+// third into `N done`, lost ones into one line, unfinished ones past the fifth into `+ N more`
+// (SM1: 40 a lead); nested ones indent a step. The terminal's card gains
 // one line: its own tool call now, and `Subagents 2 of 3 done` (a count, never a bar). A row's click
 // shows its terminal and opens its detail (SpyDetail, its own chunk) over the rail only.
 // A Done or ended agent card expands into its review instead (the review cards plan, RV1): see
@@ -111,24 +112,40 @@ function SpyRow({ kid, word }: { kid: ChildAgent; word: string | undefined }): J
 
 /** How many finished children stay listed before the rest fold into "N done". */
 export const DONE_SHOWN = 3;
+/** How many of a terminal's unfinished children are listed before the rest fold into "+ N more" (SM1's K6: 40 a lead). */
+export const LISTED_MAX = 5;
 
 /** A terminal's children: working, failed and unknown ones listed; done ones after the third folded; lost ones in one line. */
 function Kids({ facts, kids, lead, open }: { facts: SessionFacts; kids: readonly ChildAgent[]; lead: SpyLead | undefined; open: KidProps['open'] }): JSX.Element | null {
   const [doneOpen, setDoneOpen] = useState(false);
   const [lostOpen, setLostOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const done = kids.filter((k) => k.state === 'done');
   const lost = kids.filter((k) => k.state === 'lost');
   // The oldest finished fold: the newest DONE_SHOWN stay.
   const folded = new Set(doneOpen ? [] : done.slice(0, Math.max(0, done.length - DONE_SHOWN)).map((k) => k.id));
   const listed = kids.filter((k) => k.state !== 'lost' && !folded.has(k.id));
+  // Past LISTED_MAX unfinished ones, the rest fold into "+ N more" (the card's line counts them
+  // all); the done ones kept above stay, in their places.
+  const active = listed.filter((k) => k.state !== 'done');
+  const more = active.length - LISTED_MAX;
+  const over = new Set(more > 0 && !moreOpen ? active.slice(LISTED_MAX).map((k) => k.id) : []);
+  const shown = over.size ? listed.filter((k) => !over.has(k.id)) : listed;
   const doneHidden = folded.size + (lead?.folded.done ?? 0);
   const lostCount = lost.length + (lead?.folded.lost ?? 0);
   if (kids.length === 0 && lostCount === 0 && doneHidden === 0) return null;
   return (
     <ul class="kids" aria-label={`Agents of terminal ${facts.chip}`}>
-      {listed.map((k) => (
+      {shown.map((k) => (
         <KidRow key={k.id} kid={k} open={open} />
       ))}
+      {more > 0 && (
+        <li class="fold">
+          <button type="button" class="menu-row" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+            {moreOpen ? 'Fewer' : `+ ${more} more`}
+          </button>
+        </li>
+      )}
       {(doneHidden > 0 || (doneOpen && done.length > DONE_SHOWN)) && (
         <li class="fold">
           <button type="button" class="menu-row" aria-expanded={doneOpen} onClick={() => setDoneOpen(!doneOpen)}>
