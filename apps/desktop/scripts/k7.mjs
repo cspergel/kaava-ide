@@ -23,7 +23,8 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 /** The budgets, in bytes (gzip level 9, except the CSS: its size as built). */
 export const BUDGETS = {
   /** The bundle-trim lane's line (2026-11-26): 173.4 KB at 0b4b474, 187 before the trim. */
-  mainJs: 190_000,
+  /** Raised to 200 KB by the user (2026-11-29), at 186.98 KB. */
+  mainJs: 200_000,
   /** K7's absolute CSS budget. */
   mainCss: 50_000,
   /** Each lazy chunk measured alone: its plan's cap. */
