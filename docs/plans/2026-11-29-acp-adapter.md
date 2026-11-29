@@ -435,3 +435,15 @@ As the adapters plan (§5): scratch state (`KAAVA_TEST=1`), `$env:CARGO_TARGET_D
 9. **What the "Needs you" push shows on the lock screen.** Recommended: the session and the tool ("App · S03 needs you · Bash"), with the command shown only inside the Kaava app. The review plan's rule says a push never carries a command. The alternative, the command's first line on the lock screen, would be an opt-in level. *Recommended: the tool on the lock screen, the command in the app.*
 10. **The push carries the session's Remote Control link,** encrypted with the rest and never shown, so one tap opens it even when the PC can't be reached. *Recommended: yes.*
 11. **Claude's own "Push when actions required"** may also notify you for the same dialog. Should Kaava skip its Needs-you push for a Claude session that has a Remote Control link? *Recommended: no, keep Kaava's,* since it names the project and chip across the whole workspace, with a per-phone switch "Skip Needs you when Remote Control will tell me", off by default.
+
+## Decided 2026-11-29 (the user)
+
+- **Questions 1, 2, 4–8:** accepted as recommended. ACP is for agents other than Claude and Codex, which keep their terminal tabs. Only the user's click answers a permission. ACP agents get no file access and no terminals from Kaava. Kaava ships a built-in agent list plus a custom command, and its own small client. It supports v1 only. OpenCode and Gemini CLI are recorded first.
+- **Question 3, (c):** the phone may answer an ACP permission request with Allow once, Reject, and the agent's own "always" options.
+  - It sits behind its own phone setting, off by default.
+  - Every answer is a confirmed tap.
+  - An "always" answer also names, on its confirm step, what it allows from then on.
+- **Questions 9–11, as recommended:**
+  - The lock screen shows the session and tool ("App · S03 needs you · Bash"); the command shows only inside the app.
+  - The push carries the Remote Control link, encrypted and never shown.
+  - Kaava's push stays on, with a per-phone switch (off by default) to skip it when Claude's own push covers the same dialog.
