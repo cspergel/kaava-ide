@@ -183,6 +183,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::SecretSaved { .. }
         | M::ProfileTemplates { .. }
         | M::ProfileFolderMade { .. }
+        // Shell profiles' suggestions: the PC's Windows Terminal settings, never forwarded.
+        | M::ShellSuggestions { .. }
         // A project's model and effort, and the approved settings write: the PC's alone.
         | M::ProjectModels { .. }
         | M::ProjectModelRefused { .. }
@@ -549,6 +551,17 @@ mod tests {
             assert_eq!(r.from_phone(refused, true), not_allowed(), "{refused}");
         }
         assert_eq!(r.from_phone(&act("a1", BasedKind::State, 0, ClientMsg::Input { session_id: 2, data: "x".into() }), true), act_refused("a1", ActRefusal::NotAllowed));
+    }
+
+    /// A shell profile's command (kaava_ipc::shell): never from the phone, as a plain message or
+    /// inside `act`, and its suggestions (the PC's Windows Terminal settings) neither.
+    #[test]
+    fn a_spawn_with_a_command_never_goes_on_from_the_phone() {
+        let mut r = relay();
+        let spawn = ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None, command: Some(Box::new(kaava_ipc::ShellCommand { exe: "cmd.exe".into(), args: vec!["/c".into(), "echo hi".into()] })) };
+        assert_eq!(r.from_phone(&json(&spawn), true), not_allowed());
+        assert_eq!(r.from_phone(&act("a9", BasedKind::State, 0, spawn), true), act_refused("a9", ActRefusal::NotAllowed));
+        assert_eq!(r.from_phone(r#"{"type":"shell_suggestions"}"#, true), not_allowed());
     }
 
     #[test]

@@ -17,8 +17,8 @@ fn placement() -> WindowPlacement {
 fn expected(name: &str) -> ClientMsg {
     match name {
         "hello" => ClientMsg::Hello { token: "t0k".into(), role: None },
-        "spawn" => ClientMsg::Spawn { program: Program::Claude, cwd: Some("C:\\work".into()), cols: 120, rows: 40, profile: None },
-        "spawn_no_cwd" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None },
+        "spawn" => ClientMsg::Spawn { program: Program::Claude, cwd: Some("C:\\work".into()), cols: 120, rows: 40, profile: None, command: None },
+        "spawn_no_cwd" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None, command: None },
         "list" => ClientMsg::List,
         "attach" => ClientMsg::Attach { session_id: 3 },
         "detach" => ClientMsg::Detach { session_id: 3 },

@@ -5,6 +5,7 @@
 // ui/ModelChip.tsx); its picker is its own chunk (ui/ProjectModel.tsx).
 import { signal } from '@preact/signals';
 import { folderKey } from './state/projects';
+import { FEATURE_SHELL_COMMAND, type ShellCommand } from './protocol';
 
 /** In `welcome.features`: the supervisor keeps launch profiles and the key store. */
 export const FEATURE_PROFILES = 'profiles';
@@ -15,11 +16,24 @@ export type ProfileMsg = Record<string, unknown> & { type: string };
 export const profilesLink: {
   /** The supervisor lists FEATURE_PROFILES (set at each welcome). */
   on: boolean;
+  /** The supervisor lists FEATURE_SHELL_COMMAND: shell profiles' commands and suggestions (set at each welcome). */
+  shell?: boolean;
   /** Sends a profiles message (set by main.ts). */
   send: ((m: ProfileMsg) => void) | null;
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: ((raw: string) => boolean) | null;
 } = { on: false, send: null, take: null };
+
+/**
+ * A shell profile's command for a `spawn`, or null when it may not be sent: the supervisor doesn't
+ * list FEATURE_SHELL_COMMAND (an older one would start PowerShell instead, so nothing is sent),
+ * it is not connected, the tab is not a shell (a Claude tab starts as Claude Code, exactly as
+ * typed), or the command has no program. A copy: program and arguments, each kept as it is.
+ */
+export function shellSpawn(features: readonly string[], connected: boolean, kind: string, c: ShellCommand): ShellCommand | null {
+  if (!connected || kind !== 'shell' || !features.includes(FEATURE_SHELL_COMMAND) || !c.exe.trim()) return null;
+  return { exe: c.exe, args: [...c.args] };
+}
 
 /** In `welcome.features`: a project's model and effort for its new Claude tabs (ui/ProjectModel.tsx). */
 export const FEATURE_PROJECT_MODEL = 'project_model';

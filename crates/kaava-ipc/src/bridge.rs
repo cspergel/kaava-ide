@@ -111,8 +111,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::Focus { .. }
         | M::Pause { .. }
         | M::Resume { .. }
-        // Lifecycle.
-        | M::Spawn { .. }
+        // Lifecycle. A spawn with a shell profile's `command` above all (kaava_ipc::shell): the phone
+        // never chooses a program for the PC to run.
+        | M::Spawn { command: Some(_), .. }
+        | M::Spawn { command: None, .. }
         | M::Kill { .. }
         | M::Shutdown
         | M::ResumeCheck { .. }
@@ -167,6 +169,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SecretDelete { .. }
         | M::ProfileTemplates
         | M::ProfileFolder { .. }
+        // Shell profiles' suggestions (a read of the PC's Windows Terminal settings): the PC's alone.
+        | M::ShellSuggestions
         // A project's model and effort, and the approved write to its Claude settings: the PC's
         // alone (an approval is the user's, at the PC).
         | M::ProjectModels { .. }

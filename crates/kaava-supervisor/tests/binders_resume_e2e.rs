@@ -186,7 +186,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     // its own branch): no marker of its own, so the resumed tab's comes from the folder's files,
     // with the branch they name.
     let fix = repo.worktree("fix");
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(fix.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(fix.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session: plain } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     assert_eq!(plain.worktree, None, "a plain tab carries no marker");
     c.attach(plain.session_id).await;

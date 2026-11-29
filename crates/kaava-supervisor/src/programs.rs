@@ -128,6 +128,61 @@ pub fn spawn_spec_profiled(
     }
 }
 
+/// A shell profile's program, found for a tab (`kaava_ipc::shell`; approved 2026-11-29): the
+/// command's own checks, then an absolute path that must be a file, or a bare name looked for on
+/// the tab's PATH (with no extension, as `.exe`, then `.com`). Only a program (`.exe`, `.com`): a
+/// batch file runs through `cmd.exe`, which parses its arguments again, so it is refused (`cmd.exe
+/// /c` it instead). **Never Claude Code**: a program named `claude` is refused, since a Claude tab
+/// starts by its own path (`program: claude`), exactly as typed, and nothing else may start it.
+pub fn resolve_command(env: &EnvVars, c: &kaava_ipc::ShellCommand) -> Result<PathBuf, String> {
+    kaava_ipc::shell::check(c).map_err(|r| r.to_string())?;
+    let exe = if kaava_ipc::shell::is_absolute(&c.exe) {
+        let p = PathBuf::from(&c.exe);
+        if !p.is_file() {
+            return Err(format!("{} is not a file", c.exe));
+        }
+        p
+    } else {
+        let path_var = environment::get(env, "PATH").unwrap_or_default();
+        let names = if Path::new(&c.exe).extension().is_some() { vec![c.exe.clone()] } else { vec![format!("{}.exe", c.exe), format!("{}.com", c.exe)] };
+        names.iter().find_map(|n| find_on_path(&path_var, n)).ok_or_else(|| format!("{} is not found on PATH", c.exe))?
+    };
+    let lower = |s: Option<&OsStr>| s.map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if lower(exe.file_stem()) == "claude" {
+        return Err("Claude Code starts as a Claude tab, never as a shell command".into());
+    }
+    match lower(exe.extension()).as_str() {
+        "exe" | "com" => Ok(exe),
+        "bat" | "cmd" => Err(format!("{} is a batch file, which cmd.exe parses again: run it with cmd.exe /c instead", c.exe)),
+        _ => Err(format!("{} is not a program (.exe)", c.exe)),
+    }
+}
+
+/// A shell tab that runs `command` (`kaava_ipc::shell`): exactly a shell tab's spec (the user's
+/// environment with the profile applied, in `cwd`), then its program found in that environment
+/// ([`resolve_command`]) and its arguments as given, one each: ConPTY's command line quotes each as
+/// the MSVC runtime parses it, and nothing joins or splits them.
+pub fn command_spec_profiled(
+    command: &kaava_ipc::ShellCommand,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    profile: Option<&kaava_ipc::Profile>,
+    secrets: &dyn environment::Unseal,
+) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
+    kaava_ipc::shell::check(command).map_err(|r| r.to_string())?;
+    let (mut spec, keys) = spawn_spec_profiled(Program::Shell, cwd, cols, rows, profile, secrets)?;
+    let empty = EnvVars::new();
+    spec.program = resolve_command(spec.env.as_ref().unwrap_or(&empty), command)?;
+    spec.args = command.args.clone();
+    Ok((spec, keys))
+}
+
+/// What a shell tab that runs `exe` is called: its file name without the extension (`cmd`, `wsl`).
+pub fn command_label(exe: &Path) -> String {
+    exe.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Shell".into())
+}
+
 /// [`spawn_spec_profiled`] for a tab of `agent` (the adapters plan, §4 `spawn_agent`): the program
 /// its adapter resolves from the user's own environment, no argument, then the profile applied,
 /// exactly as for Claude.
@@ -504,7 +559,7 @@ mod tests {
         assert_eq!(plain.args, ["-NoLogo"]);
         let user = plain.env.clone().unwrap();
         let removed = user.iter().find(|(k, _)| !k.eq_ignore_ascii_case("PATH")).map(|(k, _)| k.to_string_lossy().into_owned()).unwrap();
-        let p = Profile { id: "p".into(), name: "AWS".into(), agent: "shell".into(), set: vec![ProfileVar::plain("KAAVATEST_PROFILE_ADDED", "yes")], unset: vec![removed.clone()], used_by: 0, overridden: vec![] };
+        let p = Profile { id: "p".into(), name: "AWS".into(), agent: "shell".into(), set: vec![ProfileVar::plain("KAAVATEST_PROFILE_ADDED", "yes")], unset: vec![removed.clone()], used_by: 0, overridden: vec![], shell: None };
         let (spec, keys) = spawn_spec_profiled(Program::Shell, cwd.clone(), 80, 24, Some(&p), &environment::NoSecrets).unwrap();
         assert!(keys.is_empty());
         assert_eq!((&spec.program, &spec.args, &spec.cwd), (&plain.program, &plain.args, &plain.cwd));
@@ -515,5 +570,54 @@ mod tests {
         // With no profile it is exactly `spawn_spec`'s.
         let (none, _) = spawn_spec_profiled(Program::Shell, cwd, 80, 24, None, &environment::NoSecrets).unwrap();
         assert_eq!(none.env, plain.env);
+    }
+
+    /// A shell profile's program (`kaava_ipc::shell`): found as given or on the tab's PATH (`.exe`,
+    /// then `.com`, for a name without one), and refused when it is Claude Code (any case, by path
+    /// or on PATH), a batch file, not a program, missing, or relative.
+    #[test]
+    fn a_commands_program_is_found_and_claude_and_batch_files_are_refused() {
+        use kaava_ipc::ShellCommand;
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, other) = (dir.path().join("bin"), dir.path().join("other"));
+        for f in ["tool.exe", "old.com", "Claude.EXE", "run.cmd", "run.bat", "notes.txt"] {
+            touch(&bin.join(f));
+        }
+        touch(&other.join("tool.exe"));
+        let env = env_of(&[("PATH", &path_of(&[&bin, &other]))]);
+        let found = |exe: &str| resolve_command(&env, &ShellCommand::new(exe, &[]));
+        assert_eq!(found("tool").unwrap(), bin.join("tool.exe"), "the first PATH folder's, as .exe");
+        assert_eq!(found("tool.exe").unwrap(), bin.join("tool.exe"));
+        assert_eq!(found("old").unwrap(), bin.join("old.com"));
+        let abs = other.join("tool.exe");
+        assert_eq!(found(&abs.to_string_lossy()).unwrap(), abs, "an absolute path as it is");
+        for claude in ["claude", "claude.exe", "CLAUDE"] {
+            assert!(found(claude).unwrap_err().contains("Claude tab"), "{claude}");
+        }
+        assert!(found(&bin.join("Claude.EXE").to_string_lossy()).unwrap_err().contains("Claude tab"));
+        assert!(found("run.cmd").unwrap_err().contains("batch file"));
+        assert!(found(&bin.join("run.bat").to_string_lossy()).unwrap_err().contains("batch file"));
+        assert!(found("notes.txt").unwrap_err().contains("not a program"));
+        assert!(found("missing").unwrap_err().contains("not found on PATH"));
+        assert!(found(&bin.join("missing.exe").to_string_lossy()).unwrap_err().contains("not a file"));
+        assert!(found(r"bin\tool.exe").is_err(), "relative");
+        assert!(found(&bin.to_string_lossy()).is_err(), "a folder");
+    }
+
+    /// The command's spec is a shell tab's spec (the user's environment, the folder) with its
+    /// program found there and its arguments exactly as given, one each: none joined, split or
+    /// changed, whatever spaces, quotes or backslashes they hold.
+    #[test]
+    fn a_command_spec_keeps_each_argument_as_given() {
+        use kaava_ipc::ShellCommand;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Some(dir.path().display().to_string());
+        let args = ["/c", "echo \"hi there\"", r"C:\Program Files\", "", r"a\\b"];
+        let (spec, _) = command_spec_profiled(&ShellCommand::new("cmd.exe", &args), cwd.clone(), 80, 24, None, &environment::NoSecrets).unwrap();
+        assert_eq!(spec.args, args);
+        assert!(spec.program.is_absolute() && spec.program.file_name().unwrap().eq_ignore_ascii_case("cmd.exe"), "{}", spec.program.display());
+        let plain = user_spawn_spec(Program::Shell, cwd, 80, 24).unwrap();
+        assert_eq!((&spec.cwd, &spec.env), (&plain.cwd, &plain.env));
+        assert_eq!(command_label(&spec.program).to_ascii_lowercase(), "cmd");
     }
 }

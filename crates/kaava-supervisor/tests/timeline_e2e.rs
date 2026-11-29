@@ -113,7 +113,7 @@ async fn a_shown_timeline_gets_its_frames_and_git_points_live_and_lists_them() {
     let (child, ep) = w.start();
     let mut c = connect(&ep).await;
     c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     c.attach(id).await;
@@ -219,7 +219,7 @@ async fn the_switches_are_set_and_read_and_a_live_tab_switched_off_writes_no_fra
     let mut c = connect(&ep).await;
     c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
     assert_eq!(keeps(&mut c, &work, None).await, (true, false, 0, 7), "the defaults, nothing stored");
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     c.attach(id).await;

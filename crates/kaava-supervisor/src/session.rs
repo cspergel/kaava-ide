@@ -1276,6 +1276,9 @@ enum Pty {
 
 struct Session {
     info: SessionInfo,
+    /// It runs (or ran) a shell profile's command (`kaava_ipc::shell`), not PowerShell: a restored
+    /// one is never continued (`reopen` would start PowerShell under its screen).
+    ran_command: bool,
     scrollback: Scrollback,
     subscribers: HashMap<u64, Subscriber>,
     pty: Pty,
@@ -1429,6 +1432,7 @@ impl Session {
             held: None,
             redact: None,
             killed: false,
+            ran_command: false,
         }
     }
 
@@ -2617,6 +2621,7 @@ impl SessionManager {
                     self.links.remote.restore(id, url.clone());
                 }
                 let mut s = Session::restored(info, r.cols, r.rows);
+                s.ran_command = r.ran_command;
                 s.store = Some(Arc::clone(&store));
                 map.insert(id, s);
             }
@@ -2870,6 +2875,9 @@ impl SessionManager {
             if s.info.program != Program::Shell || s.info.agent.is_some() {
                 bail!("only a shell is continued; session {id} is not one");
             }
+            if s.ran_command {
+                bail!("session {id} ran its shell profile's own program: start a new tab with that profile instead");
+            }
             (s.info.key.clone().ok_or_else(|| anyhow!("session {id} has no key"))?, r.saved_at.unwrap_or(0) as i64, s.restored_size, s.info.save_screen, s.info.cwd.clone(), s.info.clone())
         };
         let k = key.clone();
@@ -3034,6 +3042,23 @@ impl SessionManager {
     /// the redactor while the tab runs.
     pub fn spawn_with(&self, program: Program, spec: SpawnSpec, launch: crate::profiles::Launch) -> Result<SessionInfo> {
         self.spawn_linked(program, spec, None, None, None, launch)
+    }
+
+    /// A shell tab that runs a shell profile's command (`spec` from `programs::command_spec_profiled`;
+    /// `kaava_ipc::shell`): a shell tab, named for its program (`S03 · cmd`), whose row says it ran
+    /// a command ([`records::SHELL_COMMAND`]) so that it is never continued as PowerShell.
+    pub fn spawn_command(&self, spec: SpawnSpec, launch: crate::profiles::Launch) -> Result<SessionInfo> {
+        let label = crate::programs::command_label(&spec.program);
+        let mut info = self.spawn_with(Program::Shell, spec, launch)?;
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&info.session_id) {
+            s.ran_command = true;
+            s.info.title = format!("S{:02} · {label}", info.session_id);
+            info.title = s.info.title.clone();
+        }
+        if let (Some(store), Some(key)) = (&self.store, info.key.clone()) {
+            store.submit(move |db| log_failure("a shell command's tab", records::session_agent(db, &key, records::SHELL_COMMAND)));
+        }
+        Ok(info)
     }
 
     /// The profile a new tab starts with: `choice` (an id, or "Your environment"), else its
@@ -6791,6 +6816,43 @@ mod tests {
         let spec = pty::SpawnSpec { program: "cmd.exe".into(), args: vec![], cwd: std::env::temp_dir(), cols: 80, rows: 24, env: None, restored: None };
         let refused = format!("{:#}", m.reopen(s.session_id, spec).unwrap_err());
         assert!(refused.contains("only a shell is continued"), "{refused}");
+    }
+
+    /// A shell tab that ran a shell profile's command (`kaava_ipc::shell`) comes back as a shell
+    /// tab, but is never continued: `reopen` would start PowerShell under cmd's (or WSL's) screen.
+    /// A plain shell beside it still is.
+    #[test]
+    fn a_shell_tab_that_ran_a_command_comes_back_and_is_never_continued_as_powershell() {
+        use crate::state::{Store, records};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        store
+            .exec(move |db| {
+                let mut tabs = Vec::new();
+                for (i, (u, command)) in [("00000000-0000-4000-8000-0000000000d1", true), ("00000000-0000-4000-8000-0000000000d2", false)].into_iter().enumerate() {
+                    let new = records::NewSession { uuid: u.into(), run_id: "an-earlier-run".into(), program: Program::Shell, cwd: cwd.clone(), cols: 80, rows: 24, cmdline: "cmd.exe".into() };
+                    records::session_spawned(db, &new)?;
+                    if command {
+                        records::session_agent(db, u, records::SHELL_COMMAND)?;
+                    }
+                    records::session_exited(db, u, Some(0))?;
+                    tabs.push(kaava_ipc::TabRecord { position: i as u32, session_key: u.into(), project: None });
+                }
+                records::save_layout(db, "desktop", &tabs, &serde_json::json!({}))
+            })
+            .unwrap();
+        let m = SessionManager::new(1 << 20).with_store(store).unwrap();
+        let listed = m.list_with_restored();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.iter().all(|s| s.program == Program::Shell && s.agent.is_none()), "{listed:?}");
+        let spec = || pty::SpawnSpec { program: "cmd.exe".into(), args: vec![], cwd: std::env::temp_dir(), cols: 80, rows: 24, env: None, restored: None };
+        let refused = format!("{:#}", m.reopen(listed[0].session_id, spec()).unwrap_err());
+        assert!(refused.contains("its shell profile's own program"), "{refused}");
+        // The plain shell gets past that check (whatever else it meets: no saved screen here).
+        let other = m.reopen(listed[1].session_id, spec()).err().map(|e| format!("{e:#}")).unwrap_or_default();
+        assert!(!other.contains("its shell profile's own program"), "{other}");
+        m.kill_all();
     }
 
     /// Review fix 7: the server can tell which attaches need the state thread first, and once one is

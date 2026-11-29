@@ -122,11 +122,11 @@ async fn save(c: &mut Client, p: Profile) -> String {
 }
 
 fn profile(name: &str, agent: &str, set: Vec<ProfileVar>, unset: &[&str]) -> Profile {
-    Profile { id: String::new(), name: name.into(), agent: agent.into(), set, unset: unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![] }
+    Profile { id: String::new(), name: name.into(), agent: agent.into(), set, unset: unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![], shell: None }
 }
 
 async fn spawn(c: &mut Client, program: Program, cwd: &Path, profile: Option<&str>) -> SessionInfo {
-    c.send(&ClientMsg::Spawn { program, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 120, rows: 30, profile: profile.map(str::to_owned) }).await;
+    c.send(&ClientMsg::Spawn { program, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 120, rows: 30, profile: profile.map(str::to_owned), command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await else { panic!("not spawned") };
     c.attach(session.session_id).await;
     session

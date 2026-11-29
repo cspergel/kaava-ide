@@ -197,6 +197,9 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_COS_CHANGES])
         // Smart mode (the Chief of Staff plan, Part S): its ledger is rows in `state.db` too.
         .chain([kaava_ipc::FEATURE_SMART])
+        // Shell profiles' command in a shell `spawn`, and their suggestions (kaava_ipc::shell):
+        // with or without `state.db` (a profile kept there is its own feature's).
+        .chain([kaava_ipc::FEATURE_SHELL_COMMAND])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -922,7 +925,16 @@ impl Conn {
             // AP-B hook (lane AP-A's A5, `SpawnAgent { agent, profile, cwd, cols, rows }`): its `agent`
             // picks the adapter; its `profile` goes through `choose_profile` and
             // `spawn_spec_profiled` exactly as here, and `spawn_with` takes the `Launch`.
-            ClientMsg::Spawn { program, cwd, cols, rows, profile } => {
+            ClientMsg::Spawn { program, cwd, cols, rows, profile, command } => {
+                // A shell profile's command (FEATURE_SHELL_COMMAND): a shell tab's only. A Claude tab
+                // always starts by its own path, exactly as typed: a command beside it is refused,
+                // never run, and never made a Claude tab's arguments.
+                if command.is_some() && program != kaava_ipc::Program::Shell {
+                    bail!("a command is for a shell tab only: a Claude tab starts as Claude Code, exactly as typed");
+                }
+                if let Some(c) = &command {
+                    kaava_ipc::shell::check(c).map_err(|r| anyhow!("{r}"))?;
+                }
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 // Building the environment and starting the process block for a while; run them off
                 // the runtime and keep reading this client's messages (its keystrokes) meanwhile.
@@ -932,6 +944,11 @@ impl Conn {
                         // Its launch profile (the adapters plan, AP7): the one named, else its
                         // project's default; it changes the environment only.
                         let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
+                        // A shell profile's program, found in the tab's environment, its arguments one each.
+                        if let Some(command) = command {
+                            let (spec, keys) = programs::command_spec_profiled(&command, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                            return manager.spawn_command(spec, crate::profiles::Launch::new(chosen.as_ref(), keys));
+                        }
                         // A new Claude tab's project model and effort, over the profile's (env only).
                         let model = if program == kaava_ipc::Program::Claude { manager.project_model_vars(cwd.as_deref()) } else { Vec::new() };
                         let (mut spec, keys) = programs::spawn_spec_profiled(program, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
@@ -1118,6 +1135,12 @@ impl Conn {
             ClientMsg::ProjectProfile { project, profile_id } => self.profiles_reply(move |store, used| crate::profiles::project(store, project, profile_id, used))?,
             ClientMsg::SecretSet { name, value } => self.profiles_reply(move |store, used| crate::profiles::secret_set(store, name, value, used))?,
             ClientMsg::SecretDelete { id } => self.profiles_reply(move |store, used| crate::profiles::secret_delete(store, id, used))?,
+            // Shell profiles Kaava suggests (FEATURE_SHELL_COMMAND): Windows Terminal's settings,
+            // read only, and the shells installed; file checks only, off the runtime.
+            ClientMsg::ShellSuggestions => {
+                let backlog = Arc::clone(&self.backlog);
+                tokio::task::spawn_blocking(move || backlog.send(ServerMsg::ShellSuggestions { list: crate::shell_profiles::suggestions() }));
+            }
             ClientMsg::ProfileTemplates => {
                 let _ = self.backlog.send(ServerMsg::ProfileTemplates { templates: crate::profiles_templates::wire() });
             }
@@ -2199,9 +2222,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2211,8 +2234,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command"]);
     }
 
     #[test]

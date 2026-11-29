@@ -109,7 +109,7 @@ fn start(state: &Path, fake: &Path, claude: &Path) -> (Child, Endpoint) {
 }
 
 async fn spawn(c: &mut Client, cwd: &Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 120, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 120, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await else { panic!("not spawned") };
     c.attach(session.session_id).await;
     c.output_until(session.session_id, "fake-claude ready ").await;

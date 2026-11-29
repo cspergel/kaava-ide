@@ -57,7 +57,7 @@ fn assert_all_exited(tree: &[Proc], what: &str) {
 
 /// Spawns a shell session over `c`, attaches, and waits until it runs commands.
 async fn shell_session(c: &mut Client) -> kaava_ipc::SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     c.attach(id).await;

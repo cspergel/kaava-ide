@@ -40,6 +40,8 @@ pub mod plan_watch;
 pub mod programs;
 // Launch profile templates (the adapters plan, Task B5).
 pub mod profiles_templates;
+// Shell profiles Kaava suggests: Windows Terminal's settings (read only) and the shells installed.
+pub mod shell_profiles;
 // Launch profiles at work (the adapters plan, Task B3).
 pub mod profiles;
 // A project's model and effort for its new Claude tabs (the adapters plan, "Decided 2026-11-27").

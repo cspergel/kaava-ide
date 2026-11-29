@@ -184,9 +184,23 @@ export interface StateMsg {
   settings: Record<string, string>;
 }
 
+/**
+ * A shell profile's command (FEATURE_SHELL_COMMAND, crates/kaava-ipc/src/shell.rs): the program a
+ * shell tab runs instead of PowerShell, and its arguments, each passed as one. Sent only in a shell
+ * `spawn`, only to a supervisor whose `welcome` lists the feature, and only from a profile the user
+ * clicked.
+ */
+export interface ShellCommand {
+  exe: string;
+  args: string[];
+}
+
+/** In `welcome.features`: `command` in a shell `spawn`, and `shell_suggestions`. */
+export const FEATURE_SHELL_COMMAND = 'shell_command';
+
 export type ClientMsg =
   | { type: 'hello'; token: string }
-  | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number; profile?: string }
+  | { type: 'spawn'; program: Program; cwd: string | null; cols: number; rows: number; profile?: string; command?: ShellCommand }
   // Agent CLIs beside Claude (FEATURE_AGENTS).
   | { type: 'agents' }
   | { type: 'spawn_agent'; agent: string; cwd: string | null; cols: number; rows: number }
@@ -420,7 +434,16 @@ const REFUSALS: readonly string[] = ['not_linked', 'no_transcript', 'live_here',
 
 export const msg = {
   hello: (token: string): ClientMsg => ({ type: 'hello', token }),
-  spawn: (program: Program, cwd: string | null, cols: number, rows: number, profile?: string): ClientMsg => ({ type: 'spawn', program, cwd, cols, rows, ...(profile ? { profile } : {}) }),
+  spawn: (program: Program, cwd: string | null, cols: number, rows: number, profile?: string, command?: ShellCommand): ClientMsg => ({
+    type: 'spawn',
+    program,
+    cwd,
+    cols,
+    rows,
+    ...(profile ? { profile } : {}),
+    // A shell profile's program and its arguments, one each (never a string to split): a shell tab's only.
+    ...(command && program === 'shell' ? { command: { exe: command.exe, args: [...command.args] } } : {}),
+  }),
   spawnAgent: (agent: string, cwd: string | null, cols: number, rows: number): ClientMsg => ({ type: 'spawn_agent', agent, cwd, cols, rows }),
   list: (): ClientMsg => ({ type: 'list' }),
   attach: (session_id: SessionId): ClientMsg => ({ type: 'attach', session_id }),

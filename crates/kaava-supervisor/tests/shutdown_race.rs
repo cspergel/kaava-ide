@@ -105,7 +105,7 @@ fn kill_all_ends_and_waits_for_a_session_that_is_still_starting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_spawn_racing_shutdown_never_outlives_serve() {
     let _serial = LOCK.lock().await;
-    let spawn = ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None };
+    let spawn = ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None, command: None };
     for (spawn_first, delay_ms) in [(true, 0), (true, 0), (true, 5), (true, 20), (true, 50), (true, 100), (true, 200), (false, 0), (false, 50)] {
         let what = if spawn_first { format!("spawn {delay_ms} ms before shutdown") } else { format!("spawn {delay_ms} ms after shutdown") };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

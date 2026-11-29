@@ -254,6 +254,13 @@ pub fn validate(p: &kaava_ipc::Profile, key_exists: &dyn Fn(i64) -> bool) -> Res
     if !matches!(p.agent.as_str(), "claude" | "codex" | "qwen" | "opencode" | "shell") {
         return Err((R::BadName, format!("unknown agent {:?}", p.agent)));
     }
+    // A shell profile's command, folder, icon and colour (kaava_ipc::shell): a shell profile's only.
+    if let Some(shell) = &p.shell {
+        if p.agent != "shell" {
+            return Err((R::BadValue, "only a profile for any tab (shell) runs a command".into()));
+        }
+        kaava_ipc::shell::check_spec(shell).map_err(|m| (R::BadValue, m))?;
+    }
     if p.set.len() + p.unset.len() > limits::MAX_PROFILE_VARS {
         return Err((R::TooMany, format!("a profile sets and removes at most {} variables", limits::MAX_PROFILE_VARS)));
     }
@@ -341,7 +348,7 @@ mod tests {
     use kaava_ipc::{Profile, ProfileRefusal, ProfileVar};
 
     fn profile(set: Vec<ProfileVar>, unset: &[&str]) -> Profile {
-        Profile { id: "p1".into(), name: "OpenRouter".into(), agent: "claude".into(), set, unset: unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![] }
+        Profile { id: "p1".into(), name: "OpenRouter".into(), agent: "claude".into(), set, unset: unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![], shell: None }
     }
 
     fn user() -> EnvVars {

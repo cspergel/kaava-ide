@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, clientFeaturesMsg, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_SHELL_COMMAND, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, clientFeaturesMsg, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement, type ShellCommand } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { chromeKey, stepTab, type AppAction } from './appkeys';
@@ -74,7 +74,7 @@ import { GridLayer, PeekLayer } from './ui/PeekLayer';
 import { rectOf } from './ui/Popover';
 // Project binders (FEATURE_BINDERS; the binders plan): the chunk's handles.
 import { FEATURE_BINDERS, bindersChunk, loadBinders } from './binders/lazy';
-import { FEATURE_PROFILES, FEATURE_PROJECT_MODEL, modelLink, profilesLink } from './profiles';
+import { FEATURE_PROFILES, FEATURE_PROJECT_MODEL, modelLink, profilesLink, shellSpawn } from './profiles';
 // Playbooks and their runs (FEATURE_PLAYBOOKS; the controller plan, M2.4-M2.5): the `runs` chunk's link.
 import { connectRuns, runsLink } from './runs';
 // Agent teams, read-only (the controller plan, M3.1): the lazy state/agentTeams.ts's link.
@@ -1584,11 +1584,22 @@ function sendFocus(): void {
  * A new session in the current project's folder (none: the supervisor's default, the profile
  * folder); `isolated`: "New isolated session" (`spawnIsolated`).
  */
-function spawn(kind: string, isolated = false, folder?: string, profile?: string): void {
+function spawn(kind: string, isolated = false, folder?: string, profile?: string, command?: ShellCommand): void {
   const project = store.current.peek();
   const cwd = folder ?? (project !== null ? store.model.get(project)?.folder : null) ?? '';
   if (isolated) {
     spawnIsolated(cwd);
+    return;
+  }
+  // A shell profile's command (FEATURE_SHELL_COMMAND): offered only while connected to a supervisor
+  // that lists the feature, so never queued, and never sent to one without it (it would start
+  // PowerShell instead); a Claude tab never takes one.
+  if (command) {
+    const go = shellSpawn(features, link === 'open', kind, command);
+    if (!go) return;
+    const { cols, rows } = measure();
+    if (cwd) store.recent.value = pushRecent(storage, cwd);
+    send(msg.spawn('shell', cwd || null, cols, rows, profile, go));
     return;
   }
   // Another agent CLI (FEATURE_AGENTS): offered only while connected, so never queued.
@@ -2028,6 +2039,7 @@ function onServer(m: ServerMsg): void {
         if (reads) send(reads);
       }
       profilesLink.on = features.includes(FEATURE_PROFILES);
+      profilesLink.shell = features.includes(FEATURE_SHELL_COMMAND);
       modelLink.on = features.includes(FEATURE_PROJECT_MODEL);
       // The chips' words (each project's model and effort): every project with a setting.
       if (modelLink.on) send({ type: 'project_models' } as unknown as ClientMsg);

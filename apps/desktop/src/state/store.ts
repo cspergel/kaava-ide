@@ -9,7 +9,7 @@
 // trailing; one timer, armed only while something changes), and not at all for an event that only
 // turned a title's spinner glyph (`titleOf`). Output frames never touch the store.
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
-import type { BriefInfo, Conversation, OsShortcut, Program, RestoreMode } from '../protocol';
+import type { BriefInfo, Conversation, OsShortcut, Program, RestoreMode, ShellCommand } from '../protocol';
 import type { ToolNow } from '../spy';
 import type { RepoState } from '../repo';
 import type { ReviewMark } from '../review';
@@ -135,7 +135,8 @@ export interface Actions {
    */
   /** `profile`: a launch profile's id, or `default` (Your environment); absent: the project's default. */
   /** `program`: a supervisor program, or another agent's id (`spawn_agent`). */
-  spawn(program: string, isolated?: boolean, folder?: string, profile?: string): void;
+  /** `command` (FEATURE_SHELL_COMMAND): a shell profile's program and arguments, for a `shell` tab; never sent to a supervisor without the feature. */
+  spawn(program: string, isolated?: boolean, folder?: string, profile?: string, command?: ShellCommand): void;
   /** Kills a live session (the user's own act: it raises no alert). */
   kill(session: SessionId): void;
   /** Closes a tab (killing its session first if it is live). */

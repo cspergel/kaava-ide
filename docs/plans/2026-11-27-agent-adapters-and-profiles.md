@@ -256,6 +256,13 @@ Measured in Task A0 (the baseline: main at this plan's branch point) and again i
 - `Profile { id, name, agent, set: [{ name, value? , secret_id? }], unset: [name], used_by: u32 }`.
 - `ClientMsg::SecretSet { name, value }` → `ServerMsg::SecretInfo { id, name, set_at, used_at? }`; `SecretDelete { id }`; `Secrets` → the infos. **No variant carries a value to the client** (P12's schema test).
 
+**`FEATURE_SHELL_COMMAND = "shell_command"`** (shell profiles; approved 2026-11-29, kaava-native M7 question 4; `crates/kaava-ipc/src/shell.rs`, fixtures `shell_msgs.json`):
+- `Spawn` gains `command?: { exe, args: [string] }`, with `program: "shell"` only: the tab runs that program instead of PowerShell. A program and an argument list, never one string; ConPTY's command line quotes each argument as the MSVC runtime parses it. Absent: exactly as before, and a client sends it only to a supervisor that lists the feature (an older one would start PowerShell).
+- The supervisor refuses (`error`, nothing started): a command beside `program: "claude"`; a program that is Claude Code (by path or on PATH: **refused, not turned into a Claude tab**, which starts only by its own path, exactly as typed); an empty program, a control character, more than 64 arguments or one over 2 KiB; a program that is neither an absolute path to a file nor a bare name found on the tab's PATH (`.exe`, then `.com`); a batch file (`cmd.exe` parses its arguments again: `cmd.exe /c` it instead). The tab is a shell named for its program (`S03 · cmd`); its row's program is `shell_command`, so a restored one is never continued as PowerShell.
+- `Profile` gains `shell?: { command, cwd?, icon?, color? }` (a profile of `agent: "shell"` only; migration 0025). The client sends its command in the `spawn` the user clicks: a profile's id alone never starts a command (Start from phone included).
+- `ClientMsg::ShellSuggestions` → `ServerMsg::ShellSuggestions { list: [{ name, source: windows_terminal | detected, command, cwd?, icon?, color? }] }`: Windows Terminal's profiles from its `settings.json` (read only; its `commandline` split once by Windows' rules), then `cmd.exe`, PowerShell, `wsl.exe` and Git Bash found installed. No other app's config is written, no registry touched.
+- The bridge refuses both (as it refuses every `spawn`): the phone never chooses a program for the PC.
+
 Every message gets fixtures, contract tests both ways, and the v1-client test.
 
 ---

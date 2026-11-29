@@ -27,6 +27,7 @@ fn deepseek(id: &str) -> Profile {
         unset: vec!["ANTHROPIC_API_KEY".into()],
         used_by: 0,
         overridden: vec![],
+        shell: None,
     }
 }
 
@@ -41,8 +42,8 @@ fn client(name: &str) -> ClientMsg {
         "secret_delete" => ClientMsg::SecretDelete { id: 3 },
         "profile_templates" => ClientMsg::ProfileTemplates,
         "profile_folder" => ClientMsg::ProfileFolder { profile_id: DS.into(), template_id: "codex-deepseek".into() },
-        "spawn_profiled" => ClientMsg::Spawn { program: Program::Claude, cwd: Some(SHOP.into()), cols: 120, rows: 30, profile: Some(DS.into()) },
-        "spawn_your_environment" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: Some(YOUR_ENVIRONMENT.into()) },
+        "spawn_profiled" => ClientMsg::Spawn { program: Program::Claude, cwd: Some(SHOP.into()), cols: 120, rows: 30, profile: Some(DS.into()), command: None },
+        "spawn_your_environment" => ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: Some(YOUR_ENVIRONMENT.into()), command: None },
         "spawn_isolated_profiled" => ClientMsg::SpawnIsolated { cwd: SHOP.into(), name: None, cols: 120, rows: 30, profile: Some(DS.into()) },
         "resume_with_profile" => ClientMsg::ResumeAgent { session_id: 4, mode: ResumeMode::Resume, folder: None, profile: Some(YOUR_ENVIRONMENT.into()), conversation: None },
         other => panic!("fixture entry {other:?} has no expected value"),
@@ -54,7 +55,7 @@ fn server(name: &str) -> ServerMsg {
         "profiles" => ServerMsg::Profiles {
             profiles: vec![
                 Profile { set: deepseek("").set[..2].to_vec(), used_by: 2, overridden: vec!["ANTHROPIC_BASE_URL".into()], ..deepseek(DS) },
-                Profile { id: BR.into(), name: "Bedrock".into(), agent: "claude".into(), set: vec![ProfileVar::plain("CLAUDE_CODE_USE_BEDROCK", "1")], unset: vec![], used_by: 0, overridden: vec![] },
+                Profile { id: BR.into(), name: "Bedrock".into(), agent: "claude".into(), set: vec![ProfileVar::plain("CLAUDE_CODE_USE_BEDROCK", "1")], unset: vec![], used_by: 0, overridden: vec![], shell: None },
             ],
             project_defaults: vec![ProjectProfile { project: SHOP.into(), profile_id: DS.into() }],
             secrets: vec![
@@ -212,7 +213,7 @@ fn a_protocol_v1_client_reads_a_profiled_session_and_its_spawn_is_unchanged() {
     let (_, j) = entries("server").into_iter().find(|(n, _)| n == "spawned_profiled").unwrap();
     let s: V1Session = serde_json::from_value(j["session"].clone()).unwrap();
     assert_eq!((s.session_id, s.program.as_str()), (4, "claude"));
-    let old = ClientMsg::Spawn { program: Program::Claude, cwd: None, cols: 80, rows: 24, profile: None };
+    let old = ClientMsg::Spawn { program: Program::Claude, cwd: None, cols: 80, rows: 24, profile: None, command: None };
     assert_eq!(serde_json::to_value(old).unwrap(), json!({"type": "spawn", "program": "claude", "cwd": null, "cols": 80, "rows": 24}));
     let parsed: ClientMsg = serde_json::from_value(json!({"type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24})).unwrap();
     assert!(matches!(parsed, ClientMsg::Spawn { profile: None, .. }));

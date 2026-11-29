@@ -9,28 +9,32 @@ use rusqlite::{OptionalExtension, params};
 
 use super::Db;
 
-fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String, String, String)> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+type Row = (String, String, String, String, String, Option<String>);
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
 }
 
-fn profile_of((id, name, agent, set, unset): (String, String, String, String, String)) -> Profile {
+fn profile_of((id, name, agent, set, unset, shell): Row) -> Profile {
     // A row this code wrote always parses; anything else reads as a profile that sets nothing
     // rather than failing every list.
     let set: Vec<ProfileVar> = serde_json::from_str(&set).unwrap_or_default();
     let unset: Vec<String> = serde_json::from_str(&unset).unwrap_or_default();
-    Profile { id, name, agent, set, unset, used_by: 0, overridden: Vec::new() }
+    // A shell profile's command (migration 0025): one that doesn't parse is none.
+    let shell = shell.and_then(|s| serde_json::from_str(&s).ok());
+    Profile { id, name, agent, set, unset, used_by: 0, overridden: Vec::new(), shell }
 }
 
 /// Every profile, oldest first.
 pub fn list(db: &mut Db) -> Result<Vec<Profile>> {
-    let mut stmt = db.conn().prepare("SELECT id, name, agent, set_json, unset_json FROM profiles ORDER BY created_at, id")?;
+    let mut stmt = db.conn().prepare("SELECT id, name, agent, set_json, unset_json, shell_json FROM profiles ORDER BY created_at, id")?;
     let rows = stmt.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows.into_iter().map(profile_of).collect())
 }
 
 /// Profile `id`, if it exists.
 pub fn get(db: &mut Db, id: &str) -> Result<Option<Profile>> {
-    let r = db.conn().query_row("SELECT id, name, agent, set_json, unset_json FROM profiles WHERE id = ?1", [id], row).optional()?;
+    let r = db.conn().query_row("SELECT id, name, agent, set_json, unset_json, shell_json FROM profiles WHERE id = ?1", [id], row).optional()?;
     Ok(r.map(profile_of))
 }
 
@@ -39,6 +43,7 @@ pub fn get(db: &mut Db, id: &str) -> Result<Option<Profile>> {
 pub fn save(db: &mut Db, p: &Profile) -> Result<String> {
     let now = db.now_ms();
     let (set, unset) = (serde_json::to_string(&p.set)?, serde_json::to_string(&p.unset)?);
+    let shell = p.shell.as_ref().map(serde_json::to_string).transpose()?;
     let name = p.name.trim();
     if p.id.is_empty() {
         let count: i64 = db.conn().query_row("SELECT count(*) FROM profiles", [], |r| r.get(0))?;
@@ -47,13 +52,13 @@ pub fn save(db: &mut Db, p: &Profile) -> Result<String> {
         }
         let id = crate::session::new_key();
         db.conn()
-            .execute("INSERT INTO profiles (id, name, agent, set_json, unset_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)", params![id, name, p.agent, set, unset, now])
+            .execute("INSERT INTO profiles (id, name, agent, set_json, unset_json, shell_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?7, ?6, ?6)", params![id, name, p.agent, set, unset, now, shell])
             .context("save a profile")?;
         return Ok(id);
     }
     let n = db
         .conn()
-        .execute("UPDATE profiles SET name = ?2, agent = ?3, set_json = ?4, unset_json = ?5, updated_at = ?6 WHERE id = ?1", params![p.id, name, p.agent, set, unset, now])
+        .execute("UPDATE profiles SET name = ?2, agent = ?3, set_json = ?4, unset_json = ?5, shell_json = ?7, updated_at = ?6 WHERE id = ?1", params![p.id, name, p.agent, set, unset, now, shell])
         .context("save a profile")?;
     if n == 0 {
         bail!("no profile {}", p.id);
@@ -137,6 +142,7 @@ mod tests {
             unset: vec!["ANTHROPIC_API_KEY".into()],
             used_by: 0,
             overridden: vec![],
+            shell: None,
         }
     }
 
@@ -157,6 +163,29 @@ mod tests {
         assert!(delete(&mut db, &id).unwrap());
         assert!(!delete(&mut db, &id).unwrap());
         assert!(list(&mut db).unwrap().is_empty());
+    }
+
+    /// A shell profile's command, folder, icon and colour (migration 0025) are kept and read back
+    /// as given, its arguments a list in the row; saved without one, the column is empty again. And
+    /// the validation: a command only on a shell profile, and one that passes the command's checks.
+    #[test]
+    fn a_shell_profiles_command_is_kept_as_a_list_and_checked() {
+        use kaava_ipc::{ShellCommand, ShellSpec};
+        let (_d, mut db) = open();
+        let spec = ShellSpec { command: ShellCommand::new(r"C:\Program Files\Git\bin\bash.exe", &["--login", "-i"]), cwd: Some(r"C:\work".into()), icon: Some("🐚".into()), color: Some("#F05133".into()) };
+        let bash = Profile { name: "Git Bash".into(), agent: "shell".into(), set: vec![], unset: vec![], shell: Some(Box::new(spec)), ..openrouter() };
+        let id = save(&mut db, &bash).unwrap();
+        assert_eq!(get(&mut db, &id).unwrap().unwrap(), Profile { id: id.clone(), ..bash.clone() });
+        let row: String = db.conn().query_row("SELECT shell_json FROM profiles", [], |r| r.get(0)).unwrap();
+        assert!(row.contains(r#""args":["--login","-i"]"#), "{row}");
+        let plain = Profile { id: id.clone(), shell: None, ..bash.clone() };
+        save(&mut db, &plain).unwrap();
+        assert_eq!(get(&mut db, &id).unwrap().unwrap().shell, None);
+        let none = |_| false;
+        assert!(crate::environment::validate(&bash, &none).is_ok());
+        assert_eq!(crate::environment::validate(&Profile { agent: "claude".into(), ..bash.clone() }, &none).unwrap_err().0, kaava_ipc::ProfileRefusal::BadValue, "never on a Claude profile");
+        let bad = Profile { shell: Some(Box::new(ShellSpec { command: ShellCommand::new(r"bin\x.exe", &[]), cwd: None, icon: None, color: None })), ..bash };
+        assert_eq!(crate::environment::validate(&bad, &none).unwrap_err().0, kaava_ipc::ProfileRefusal::BadValue);
     }
 
     #[test]

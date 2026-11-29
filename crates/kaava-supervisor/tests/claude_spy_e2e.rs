@@ -59,7 +59,7 @@ fn has(s: &SpyState, id: &str, state: ChildState) -> bool {
 }
 
 async fn spawn_claude(c: &mut Client, cwd: &Path) -> SessionId {
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(session.session_id).await;
     c.output_until(session.session_id, "fake-claude ready ").await;

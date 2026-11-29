@@ -150,7 +150,7 @@ async fn an_isolated_session_runs_exactly_claude_worktree_name_and_asks_about_th
     std::fs::create_dir_all(&sub).unwrap();
 
     // A plain Claude tab first: its argv and environment, to compare with.
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(app.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(app.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session: plain } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.attach(plain.session_id).await;
     let env = line_after(&mut c, plain.session_id, "fake-claude env: ").await;

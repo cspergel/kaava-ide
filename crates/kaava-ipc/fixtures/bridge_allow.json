@@ -80,6 +80,7 @@
     { "rule": "refused",  "json": {"type": "secret_delete", "id": 3} },
     { "rule": "refused",  "json": {"type": "profile_templates"} },
     { "rule": "refused",  "json": {"type": "profile_folder", "profile_id": "5d0e3c1b-2a4f-4e6d-9b8c-7a6f5e4d3c2b", "template_id": "codex-deepseek"} },
+    { "rule": "refused",  "json": {"type": "shell_suggestions"} },
     { "rule": "refused",  "json": {"type": "project_models", "project": "C:\\Work\\Shop"} },
     { "rule": "refused",  "json": {"type": "project_model_set", "project": "C:\\Work\\Shop", "model": "opus", "effort": "high"} },
     { "rule": "refused",  "json": {"type": "claude_setting_preview", "project": "C:\\Work\\Shop", "key": "effortLevel", "value": "high"} },

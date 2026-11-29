@@ -609,6 +609,7 @@ impl Bench {
                     | ServerMsg::SecretSaved { .. }
                     | ServerMsg::ProfileTemplates { .. }
                     | ServerMsg::ProfileFolderMade { .. }
+                    | ServerMsg::ShellSuggestions { .. }
                     | ServerMsg::ProjectModels { .. }
                     | ServerMsg::ProjectModelRefused { .. }
                     | ServerMsg::ClaudeSettingPreview { .. }
@@ -694,7 +695,7 @@ impl Bench {
     /// Spawns a PowerShell session, attaches to it, and types `command` (if any) into it.
     fn spawn(&mut self, role: Role, command: Option<String>, watch: &'static [u8]) -> Result<usize> {
         self.spawned.clear();
-        self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30, profile: None }))?;
+        self.send(text_msg(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 120, rows: 30, profile: None, command: None }))?;
         self.wait_for(Duration::from_secs(30), "a spawned session", |b| !b.spawned.is_empty())?;
         let id = self.spawned[0];
         self.sessions.push(Sess {

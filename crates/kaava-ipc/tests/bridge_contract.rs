@@ -167,9 +167,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::InboxStage { .. } => 131, M::InboxRemove { .. } => 132, M::ImageRead { .. } => 133, M::CaptureAllow { .. } => 134, M::Capture { .. } => 135, M::CaptureHand { .. } => 136,
         // A reader's features (CM-A1): refused until the phone reads the change-request plan.
         M::ClientFeatures { .. } => 137,
+        // Shell profiles' suggestions (kaava_ipc::shell): refused.
+        M::ShellSuggestions => 138,
     }
 }
-const VARIANTS: usize = 138;
+const VARIANTS: usize = 139;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -207,9 +209,21 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     assert_eq!(named(Rule::Act), ["review_approve", "interrupt", "set_hold", "compose", "cancel_held", "start_session", "resume_session"].map(String::from).into_iter().collect());
     // Web Push (Task 10): the phone's own subscription, and nothing else is the role's own.
     assert_eq!(named(Rule::Own), ["phone_push".to_owned()].into_iter().collect());
-    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write", "os_notify_status", "os_notify_shortcut", "cos_folder", "set_cos_folder", "watch_cos", "unwatch_cos", "questions_reply", "offer_dismiss", "spawn_facts", "watch_agent_teams", "unwatch_agent_teams", "watch_spy_batched", "inbox_stage", "inbox_remove", "image_read", "capture_allow", "capture", "capture_hand"] {
+    for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write", "os_notify_status", "os_notify_shortcut", "cos_folder", "set_cos_folder", "watch_cos", "unwatch_cos", "questions_reply", "offer_dismiss", "spawn_facts", "watch_agent_teams", "unwatch_agent_teams", "watch_spy_batched", "inbox_stage", "inbox_remove", "image_read", "capture_allow", "capture", "capture_hand", "shell_suggestions"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
+}
+
+/// A shell profile's command (kaava_ipc::shell): the phone can't choose a program for the PC to
+/// run. A spawn with one is refused for the bridge's role, as a plain spawn is, whatever it names.
+#[test]
+fn a_spawn_with_a_command_is_refused_for_the_bridge() {
+    for command in [kaava_ipc::ShellCommand::new("cmd.exe", &["/c", "echo hi"]), kaava_ipc::ShellCommand::new(r"C:\Windows\System32\wsl.exe", &[])] {
+        let m = ClientMsg::Spawn { program: kaava_ipc::Program::Shell, cwd: None, cols: 80, rows: 24, profile: None, command: Some(Box::new(command)) };
+        assert_eq!(rule(&m), Rule::Refused, "{m:?}");
+    }
+    let m: ClientMsg = serde_json::from_value(serde_json::json!({"type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24, "command": {"exe": "ssh.exe", "args": ["host"]}})).unwrap();
+    assert_eq!(rule(&m), Rule::Refused);
 }
 
 #[test]

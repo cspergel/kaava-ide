@@ -114,7 +114,7 @@ async fn the_chief_of_staff_messages_through_a_supervisor() {
     assert_eq!(s.folder, "notes/cos");
 
     // The questions reader of a shell tab: none yet, nothing typed.
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cols: 80, rows: 24, cwd: Some(path.clone()), profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cols: 80, rows: 24, cwd: Some(path.clone()), profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     c.send(&ClientMsg::QuestionsReply { session_id: session.session_id, after: 0 }).await;
     let ServerMsg::QuestionsReply { block, text, .. } = c.expect(|m| matches!(m, ServerMsg::QuestionsReply { .. })).await else { unreachable!() };

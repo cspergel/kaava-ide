@@ -126,7 +126,7 @@ async fn hello(ws: &mut Ws) -> Value {
 async fn pc_shell(port: u16) -> (Ws, SessionId) {
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await.unwrap();
     ws.send(Message::Text(serde_json::to_string(&ClientMsg::Hello { token: TOKEN.into(), role: None }).unwrap().into())).await.unwrap();
-    ws.send(Message::Text(serde_json::to_string(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None }).unwrap().into())).await.unwrap();
+    ws.send(Message::Text(serde_json::to_string(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 80, rows: 24, profile: None, command: None }).unwrap().into())).await.unwrap();
     loop {
         match tokio::time::timeout(T, ws.next()).await.expect("spawned in time") {
             Some(Ok(Message::Text(t))) => {

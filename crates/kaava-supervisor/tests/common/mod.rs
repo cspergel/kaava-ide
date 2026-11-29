@@ -345,7 +345,7 @@ impl Client {
 
     /// Spawns a shell session (not attached) and returns its id.
     pub async fn spawn_shell(&mut self) -> SessionId {
-        self.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None }).await;
+        self.send(&ClientMsg::Spawn { program: Program::Shell, cwd: None, cols: 100, rows: 30, profile: None, command: None }).await;
         let ServerMsg::Spawned { session } = self.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
         session.session_id
     }

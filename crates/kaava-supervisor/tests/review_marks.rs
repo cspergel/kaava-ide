@@ -346,7 +346,7 @@ async fn a_tab_is_unreviewed_then_reviewed_then_unreviewed_after_a_new_turn_and_
     lw.send(&ClientMsg::WatchLinks).await;
     let mut sw = connect(&ep).await;
     sw.send(&ClientMsg::WatchSpy).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     // Its tab is saved, so the session (and its marks) come back after a relaunch.
@@ -437,7 +437,7 @@ async fn a_card_opened_at_once_after_the_spawn_counts_from_the_tabs_head() {
     let (child, ep) = w.start();
     let mut c = connect(&ep).await;
     let mut r = connect(&ep).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let id = session.session_id;
     r.send(&ClientMsg::ReviewOpen { session_id: id }).await;
@@ -470,7 +470,7 @@ async fn seen_to_refuses_a_stale_approve_and_the_remote_link_is_kept_sealed_unti
     lw.send(&ClientMsg::WatchLinks).await;
     let mut sw = connect(&ep).await;
     sw.send(&ClientMsg::WatchSpy).await;
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.path.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let (id, key) = (session.session_id, session.key.clone().unwrap());
     let tab = kaava_ipc::TabRecord { position: 0, session_key: key.clone(), project: None };

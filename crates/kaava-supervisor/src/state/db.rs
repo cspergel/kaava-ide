@@ -94,6 +94,8 @@ pub const MIGRATIONS: &[&str] = &[
     // Change requests and mockups (their plan, §3): frozen spec revisions, the inbox, capture
     // origins and captures, the look history: file 0024, step 23 (the next free number at merge).
     include_str!("migrations/0024_cos_changes.sql"),
+    // Shell profiles' command, folder, icon and colour (kaava_ipc::shell): file 0025, step 24.
+    include_str!("migrations/0025_shell_profiles.sql"),
 ];
 
 /// The schema version this code writes.
@@ -446,9 +448,9 @@ mod tests {
         // 16: the phone's push subscriptions and VAPID key (0017); 17: the approved agent files (0018);
         // 18: the settings write on an agent files write's Approve (0019); 19: the Chief of Staff (0020);
         // 20: a lead worktree's agent files write on the same Approve (0021); 21: the routing ledger (0022); 22: the goals read (0023);
-        // 23: change requests and mockups (0024).
-        assert_eq!(LATEST, 23);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 23);
+        // 23: change requests and mockups (0024); 24: shell profiles' command (0025).
+        assert_eq!(LATEST, 24);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 24);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");

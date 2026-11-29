@@ -397,7 +397,7 @@ mod tests {
                     Plain(s) | Edit(s) => kaava_ipc::ProfileVar::plain(n, s),
                 })
                 .collect();
-            let p = kaava_ipc::Profile { id: String::new(), name: t.name.into(), agent: t.agent.into(), set, unset: t.unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![] };
+            let p = kaava_ipc::Profile { id: String::new(), name: t.name.into(), agent: t.agent.into(), set, unset: t.unset.iter().map(|s| s.to_string()).collect(), used_by: 0, overridden: vec![], shell: None };
             assert_eq!(crate::environment::validate(&p, &|_| true), Ok(()), "{}", t.id);
             assert_eq!(t.config.is_some(), t.set.iter().any(|(_, v)| *v == Folder), "{}: a folder needs its config, and only one", t.id);
             assert_eq!(t.waits.is_none(), t.agent == "claude", "{}: only Claude Code has an adapter today", t.id);

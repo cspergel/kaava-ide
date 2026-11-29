@@ -57,6 +57,10 @@ fn program_name(p: Program) -> &'static str {
     }
 }
 
+/// The program a shell tab that ran a profile's command has in its row (`kaava_ipc::shell`): it
+/// comes back as a shell ([`RestoredRow::ran_command`]) that is never continued as PowerShell.
+pub const SHELL_COMMAND: &str = "shell_command";
+
 fn program_of(name: &str) -> Option<Program> {
     match name {
         "claude" => Some(Program::Claude),
@@ -266,6 +270,8 @@ pub struct RestoredRow {
     /// The agent its row names when the wire's program can't ([`session_agent`]): `program` is
     /// then `Shell`.
     pub agent: Option<String>,
+    /// It ran a shell profile's command ([`SHELL_COMMAND`]), not PowerShell: never continued.
+    pub ran_command: bool,
 }
 
 /// Every ended or lost session a tab names, in creation order.
@@ -293,8 +299,10 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
         let (uuid, program, cwd, cols, rows, state, exit_code, saved, save_screen, has_screen) = row?;
         // A row of an agent this build has an adapter for, by its id; one it doesn't know is not
         // brought back (as an unknown program never was).
+        let ran_command = program == SHELL_COMMAND;
         let (program, agent) = match program_of(&program) {
             Some(p) => (p, None),
+            None if ran_command => (Program::Shell, None),
             None if crate::agents::adapter(&program).is_some() => (Program::Shell, Some(program)),
             None => continue,
         };
@@ -302,6 +310,7 @@ pub fn restorable(db: &mut Db) -> Result<Vec<RestoredRow>> {
             uuid,
             program,
             agent,
+            ran_command,
             cwd,
             cols: cols.clamp(1, i64::from(u16::MAX)) as u16,
             rows: rows.clamp(1, i64::from(u16::MAX)) as u16,

@@ -11,6 +11,7 @@ import { projectName } from './names';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { Part } from '../binders/lazy';
 import { ModelChip } from './ModelChip';
+import { profilesLink } from '../profiles';
 
 interface Props {
   store: Store;
@@ -184,6 +185,14 @@ export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { an
           <Icon name="branch" />
           <span class="lbl">New isolated session</span>
           <span class="hint">own copy</span>
+        </button>
+      )}
+      {/* Shell profiles (cmd, WSL, Git Bash, ssh) and launch profiles: their own lazy sheet, where a click starts one. */}
+      {profilesLink.on && profilesLink.shell && (
+        <button type="button" role="menuitem" class="menu-row" data-opens="profiles" onClick={() => (store.overlay.value = { kind: 'profiles', anchor })}>
+          <Icon name="terminal" />
+          <span class="lbl">From a profile…</span>
+          <span class="hint">cmd, WSL, Git Bash</span>
         </button>
       )}
       {/* A project binder's other folders (PB11): New Claude tab in ▸, New terminal in ▸. */}

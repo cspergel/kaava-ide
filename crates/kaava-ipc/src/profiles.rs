@@ -62,6 +62,12 @@ pub struct Profile {
     /// written). In [`crate::ServerMsg::Profiles`] only, for a `claude` profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overridden: Vec<String>,
+    /// ([`crate::FEATURE_SHELL_COMMAND`]) A shell profile's command, starting folder, icon and
+    /// colour: only for `agent: "shell"`. Kept for the client to send in the `spawn` the user
+    /// clicks; a profile's id alone never starts its command (the phone's start included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Boxed: it would make `ClientMsg` (which carries a profile in `profile_save`) larger.
+    pub shell: Option<Box<crate::ShellSpec>>,
 }
 
 fn is_zero(n: &u32) -> bool {

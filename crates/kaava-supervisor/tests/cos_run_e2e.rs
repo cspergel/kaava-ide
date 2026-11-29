@@ -133,7 +133,7 @@ async fn the_chief_of_staff_preset_turns_ready_from_the_blocks_the_approve_and_t
     for m in [ClientMsg::WatchSignals, ClientMsg::WatchLinks, ClientMsg::WatchRuns] {
         c.send(&m).await;
     }
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(repo.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let a = session.session_id;
     c.attach(a).await;

@@ -302,6 +302,10 @@ pub enum ClientMsg {
     /// `profile` ([`crate::FEATURE_PROFILES`]): the launch profile's id, or
     /// [`crate::YOUR_ENVIRONMENT`]; absent, the project's default for `cwd` (none: the user's own
     /// environment). A profile changes the tab's environment only, never its program or arguments.
+    /// `command` ([`crate::FEATURE_SHELL_COMMAND`]): with `program: shell` only, the program the tab
+    /// runs instead of PowerShell and its arguments, each passed as one (never a string to split);
+    /// from a shell profile the user picked. Refused (`error`) with `claude`, for a program that is
+    /// Claude Code, a batch file, or one not found. Absent: exactly as before.
     Spawn {
         program: Program,
         cwd: Option<String>,
@@ -309,6 +313,9 @@ pub enum ClientMsg {
         rows: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        // Boxed: it would make every `ClientMsg` (and the phone's `act`, which holds one) larger.
+        command: Option<Box<crate::ShellCommand>>,
     },
     List,
     Attach { session_id: SessionId },
@@ -689,6 +696,10 @@ pub enum ClientMsg {
     /// profile's folder variable to it. Answered by [`ServerMsg::ProfileFolderMade`] then
     /// `profiles`, or `profile_refused`.
     ProfileFolder { profile_id: String, template_id: String },
+    /// Optional ([`crate::FEATURE_SHELL_COMMAND`]): the shell profiles Kaava suggests, from Windows
+    /// Terminal's settings (read only) and the shells installed. Answered by
+    /// [`ServerMsg::ShellSuggestions`]. Nothing is started or saved.
+    ShellSuggestions,
     // ---- A project's model and effort (the adapters plan, "Decided 2026-11-27"; FEATURE_PROJECT_MODEL) ----
     /// Optional ([`crate::FEATURE_PROJECT_MODEL`]): answered by [`ServerMsg::ProjectModels`]; with
     /// `project`, its entry is there even when nothing is set.
@@ -1491,6 +1502,8 @@ pub enum ServerMsg {
     ProfileTemplates { templates: Vec<crate::profiles::ProfileTemplate> },
     /// The reply to [`ClientMsg::ProfileFolder`]: the folder made, now the profile's.
     ProfileFolderMade { profile_id: String, path: String },
+    /// The reply to [`ClientMsg::ShellSuggestions`] ([`crate::FEATURE_SHELL_COMMAND`]).
+    ShellSuggestions { list: Vec<crate::ShellSuggestion> },
     // ---- A project's model and effort (FEATURE_PROJECT_MODEL) ----
     /// Every project's model and effort (and the one asked for), the models the picker offers,
     /// the efforts, and every change Kaava made to a project's Claude settings.

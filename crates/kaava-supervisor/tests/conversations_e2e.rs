@@ -160,7 +160,7 @@ async fn the_picker_lists_a_folders_conversations_and_a_pick_resumes_exactly_tha
     assert!(conversations.is_empty(), "another folder's");
 
     // An ended Claude tab: the conversation picked, not its own, exactly `--resume <id>` in its folder.
-    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.clone()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let tab = session.session_id;
     c.attach(tab).await;

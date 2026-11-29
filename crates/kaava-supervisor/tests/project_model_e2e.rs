@@ -123,7 +123,7 @@ fn s(p: &Path) -> String {
 }
 
 async fn spawn(c: &mut Client, program: Program, cwd: &Path) -> SessionInfo {
-    c.send(&ClientMsg::Spawn { program, cwd: Some(s(cwd)), cols: 120, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::Spawn { program, cwd: Some(s(cwd)), cols: 120, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await else { panic!("not spawned") };
     c.attach(session.session_id).await;
     session
@@ -234,7 +234,7 @@ async fn a_projects_model_and_effort_reach_its_new_claude_tabs_through_the_envir
     assert_eq!(line_after(&mut c, sh.session_id, "sh-model=").await, "False|", "a shell tab got the project's model");
 
     // Over the project's launch profile: its ANTHROPIC_MODEL replaced, its other variables kept.
-    let profile = Profile { id: String::new(), name: "Gateway".into(), agent: "claude".into(), set: vec![ProfileVar::plain("ANTHROPIC_MODEL", "deepseek-v4-pro"), ProfileVar::plain("AWS_REGION", "eu-west-9")], unset: vec![], used_by: 0, overridden: vec![] };
+    let profile = Profile { id: String::new(), name: "Gateway".into(), agent: "claude".into(), set: vec![ProfileVar::plain("ANTHROPIC_MODEL", "deepseek-v4-pro"), ProfileVar::plain("AWS_REGION", "eu-west-9")], unset: vec![], used_by: 0, overridden: vec![], shell: None };
     c.send(&ClientMsg::ProfileSave { profile }).await;
     let ServerMsg::ProfileSaved { id } = c.expect(|m| matches!(m, ServerMsg::ProfileSaved { .. } | ServerMsg::ProfileRefused { .. })).await else { panic!("profile refused") };
     c.send(&ClientMsg::ProjectProfile { project: s(&shop), profile_id: Some(id) }).await;

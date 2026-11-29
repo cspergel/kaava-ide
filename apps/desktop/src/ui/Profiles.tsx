@@ -10,6 +10,12 @@
 //   it runs can read the key".
 // - **The user's Claude settings** (Q13 of the plan): a variable they set in their `env` block wins
 //   over the profile; the supervisor reads the names only, and this says so.
+// - **Shell profiles** (FEATURE_SHELL_COMMAND, approved 2026-11-29): a profile for any tab may also
+//   run its own program (cmd, WSL, Git Bash, ssh) with its arguments, one per line (each sent as
+//   one: nothing is split or joined), in its own folder, with an icon and a colour. "Shells on this
+//   PC" lists what the supervisor suggests from Windows Terminal's settings (read only) and the
+//   shells installed; a click starts one or saves it as a profile. Only with a supervisor that lists
+//   the feature: an older one would start PowerShell instead.
 // Its messages are its own: main.ts hands it every control message its own parse doesn't know.
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -19,11 +25,19 @@ import { adoptCss } from './adopt-css';
 import { Popover, type CloseReason } from './Popover';
 import type { Actions, Rect, Store } from '../state/store';
 import { profilesLink, type ProfileMsg } from '../profiles';
+import type { ShellCommand } from '../protocol';
 
 export interface ProfileVar {
   name: string;
   value?: string;
   secret_id?: number;
+}
+/** A shell profile's own part (crates/kaava-ipc/src/shell.rs, `ShellSpec`). */
+export interface ShellSpec {
+  command: ShellCommand;
+  cwd?: string;
+  icon?: string;
+  color?: string;
 }
 export interface Profile {
   id: string;
@@ -33,6 +47,12 @@ export interface Profile {
   unset: string[];
   used_by?: number;
   overridden?: string[];
+  shell?: ShellSpec;
+}
+/** A shell profile the supervisor suggests (`ShellSuggestion`). */
+export interface Suggestion extends ShellSpec {
+  name: string;
+  source: string;
 }
 export interface SecretInfo {
   id: number;
@@ -71,6 +91,8 @@ export const known = {
   saved: signal<string | null>(null),
   /** The key last set: the editor puts its id on the variable that asked for it. */
   secret: signal<SecretInfo | null>(null),
+  /** The shells the supervisor suggests (FEATURE_SHELL_COMMAND). */
+  suggestions: signal<Suggestion[]>([]),
 };
 
 type Obj = Record<string, unknown>;
@@ -80,8 +102,11 @@ const optText = (v: unknown): boolean => v === undefined || text(v);
 const id = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const all = <T,>(v: unknown, f: (x: unknown) => boolean): v is T[] => Array.isArray(v) && v.every(f);
 const isVar = (v: unknown): boolean => isObj(v) && text(v.name) && optText(v.value) && (v.secret_id === undefined || id(v.secret_id));
+const isCommand = (v: unknown): boolean => isObj(v) && text(v.exe) && all(v.args, text);
+const isSpec = (v: unknown): boolean => isObj(v) && isCommand(v.command) && optText(v.cwd) && optText(v.icon) && optText(v.color);
 const isProfile = (v: unknown): boolean =>
-  isObj(v) && text(v.id) && text(v.name) && text(v.agent) && all(v.set, isVar) && all(v.unset, text) && (v.used_by === undefined || id(v.used_by)) && (v.overridden === undefined || all(v.overridden, text));
+  isObj(v) && text(v.id) && text(v.name) && text(v.agent) && all(v.set, isVar) && all(v.unset, text) && (v.used_by === undefined || id(v.used_by)) && (v.overridden === undefined || all(v.overridden, text)) &&
+  (v.shell === undefined || isSpec(v.shell));
 const isSecret = (v: unknown): boolean => isObj(v) && id(v.id) && text(v.name) && id(v.set_at) && (v.used_at === undefined || id(v.used_at));
 const isTemplate = (v: unknown): boolean =>
   isObj(v) && text(v.id) && text(v.name) && text(v.agent) && text(v.doc) && text(v.notes) && all(v.set, (x) => isObj(x) && text(x.name) && optText(x.value)) && all(v.unset, text) &&
@@ -122,6 +147,10 @@ export function take(raw: string): boolean {
       return true;
     case 'profile_folder_made':
       return text(m.profile_id) && text(m.path);
+    case 'shell_suggestions':
+      if (!all(m.list, (s) => isSpec(s) && isObj(s) && text(s.name) && text(s.source))) return false;
+      known.suggestions.value = m.list as Suggestion[];
+      return true;
     default:
       return false;
   }
@@ -164,6 +193,28 @@ function keepWarned(): void {
   }
 }
 
+/** A command as words to read (never sent): the program, then each argument, quoted when it has a space or is empty. */
+export function commandWords(c: ShellCommand): string {
+  const q = (a: string): string => (a === '' || /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+  return [c.exe, ...c.args].map(q).join(' ');
+}
+
+/** A suggestion made a shell profile draft: its command, folder, icon and colour; no variables. */
+export function fromSuggestion(s: Suggestion): Profile {
+  const { name, command, cwd, icon, color } = s;
+  return { id: '', name, agent: 'shell', set: [], unset: [], shell: { command: { exe: command.exe, args: [...command.args] }, ...(cwd ? { cwd } : {}), ...(icon ? { icon } : {}), ...(color ? { color } : {}) } };
+}
+
+/**
+ * A draft's shell part as saved: none without a program; the arguments' lines each one argument
+ * (blank lines dropped: nothing else is split, trimmed or joined); empty fields left out.
+ */
+export function shellToSave(s: ShellSpec | undefined): ShellSpec | undefined {
+  if (!s || !s.command.exe.trim()) return undefined;
+  const opt = (k: 'cwd' | 'icon' | 'color'): Partial<ShellSpec> => (s[k]?.trim() ? { [k]: s[k]!.trim() } : {});
+  return { command: { exe: s.command.exe.trim(), args: s.command.args.filter((a) => a !== '') }, ...opt('cwd'), ...opt('icon'), ...opt('color') };
+}
+
 /** A template made a profile draft: its documented values, its keys still to set. */
 export function fromTemplate(t: Template): Profile {
   return { id: '', name: t.name, agent: t.agent, set: t.set.map((v) => (v.secret ? { name: v.name } : { name: v.name, value: v.value ?? '' })), unset: [...t.unset] };
@@ -188,6 +239,7 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
   useEffect(() => {
     send({ type: 'profiles' });
     send({ type: 'profile_templates' });
+    if (profilesLink.shell) send({ type: 'shell_suggestions' });
   }, []);
   // The key just set goes on the variable that asked for it.
   const secret = known.secret.value;
@@ -204,7 +256,15 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
   const start = (p: Profile | null, program: 'claude' | 'shell', asked = false): void => {
     if (!asked && program === 'shell' && p?.set.some((v) => v.secret_id !== undefined) && !warnedShell()) return setWarn(p);
     onClose('done');
-    actions.spawn(program, false, undefined, p ? p.id : 'default');
+    // A shell profile's own program, in its own folder (else the project's), only with the feature.
+    const shell = program === 'shell' && profilesLink.shell ? p?.shell : undefined;
+    if (shell?.command.exe) actions.spawn('shell', false, shell.cwd || undefined, p ? p.id : 'default', { exe: shell.command.exe, args: [...shell.command.args] });
+    else actions.spawn(program, false, undefined, p ? p.id : 'default');
+  };
+  const setShell = (s: Partial<ShellSpec>): void => {
+    if (!draft) return;
+    const base: ShellSpec = draft.shell ?? { command: { exe: '', args: [] } };
+    setDraft({ ...draft, shell: { ...base, ...s } });
   };
   if (warn) {
     // Esc is its Cancel (back to the list); the start runs on OK alone.
@@ -242,6 +302,37 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
             ))}
           </select>
         </label>
+        {draft.agent === 'shell' && profilesLink.shell && (
+          <div class="pf-shell" data-shell>
+            <label class="pf-row">
+              Program <input value={draft.shell?.command.exe ?? ''} placeholder="cmd.exe, wsl, C:\…\bash.exe" aria-label="Program" onInput={(e) => setShell({ command: { exe: e.currentTarget.value, args: draft.shell?.command.args ?? [] } })} />
+            </label>
+            <label class="pf-row">
+              Arguments
+              <textarea
+                rows={3}
+                aria-label="Arguments, one per line"
+                placeholder="one per line"
+                value={(draft.shell?.command.args ?? []).join('\n')}
+                onInput={(e) => setShell({ command: { exe: draft.shell?.command.exe ?? '', args: e.currentTarget.value.split(/\r?\n/) } })}
+              />
+            </label>
+            <label class="pf-row">
+              Starting folder <input value={draft.shell?.cwd ?? ''} aria-label="Starting folder" placeholder="the project's" onInput={(e) => setShell({ cwd: e.currentTarget.value })} />
+            </label>
+            <label class="pf-row">
+              Icon <input value={draft.shell?.icon ?? ''} aria-label="Icon" maxLength={8} onInput={(e) => setShell({ icon: e.currentTarget.value })} />
+              Colour <input value={draft.shell?.color ?? ''} aria-label="Colour" placeholder="#rrggbb" maxLength={7} onInput={(e) => setShell({ color: e.currentTarget.value })} />
+            </label>
+            {draft.shell?.command.exe.trim() ? (
+              <div class="menu-note" data-command>
+                runs {commandWords(shellToSave(draft.shell)!.command)}
+              </div>
+            ) : (
+              <div class="menu-note">No program: its tabs start PowerShell.</div>
+            )}
+          </div>
+        )}
         {draft.set.map((v, i) => (
           <div class="pf-var" key={i} data-var={v.name}>
             <input class="pf-name" value={v.name} aria-label="Variable" onInput={(e) => setVar(i, { ...v, name: e.currentTarget.value })} />
@@ -328,7 +419,8 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
             class="btn btn-quiet"
             onClick={() => {
               known.refused.value = null;
-              send({ type: 'profile_save', profile: { id: draft.id, name: draft.name, agent: draft.agent, set: draft.set, unset: draft.unset.filter(Boolean) } });
+              const shell = draft.agent === 'shell' ? shellToSave(draft.shell) : undefined;
+              send({ type: 'profile_save', profile: { id: draft.id, name: draft.name, agent: draft.agent, set: draft.set, unset: draft.unset.filter(Boolean), ...(shell ? { shell } : {}) } });
               setDraft(null);
             }}
           >
@@ -354,10 +446,14 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
         <span class="hint">{def ? 'adds nothing' : 'default · adds nothing'}</span>
       </div>
       {known.profiles.value.map((p) => (
-        <div class="pf-item" key={p.id} data-profile={p.name}>
-          <span class="lbl">{p.name}</span>
+        <div class="pf-item" key={p.id} data-profile={p.name} style={p.shell?.color ? { borderInlineStart: `3px solid ${p.shell.color}` } : undefined}>
+          <span class="lbl">
+            {p.shell?.icon ? `${p.shell.icon} ` : ''}
+            {p.name}
+          </span>
           <span class="hint">
-            {AGENTS[p.agent] ?? p.agent} · {diffWords(p)}
+            {AGENTS[p.agent] ?? p.agent}
+            {p.shell ? ` · runs ${commandWords(p.shell.command)}` : ''} · {diffWords(p)}
             {p.used_by ? ` · used by ${p.used_by} tab${p.used_by === 1 ? '' : 's'}` : ''}
           </span>
           {p.overridden?.length ? (
@@ -378,6 +474,31 @@ export function Profiles({ store, actions, anchor, onClose }: Props): JSX.Elemen
           </span>
         </div>
       ))}
+      {profilesLink.shell && known.suggestions.value.length > 0 && (
+        <>
+          <div class="menu-sep" />
+          <div class="menu-title">Shells on this PC</div>
+          {known.suggestions.value.map((s, i) => (
+            <div class="pf-item" key={`s${i}`} data-suggestion={s.name}>
+              <span class="lbl">
+                {s.icon ? `${s.icon} ` : ''}
+                {s.name}
+              </span>
+              <span class="hint">
+                {s.source === 'windows_terminal' ? 'Windows Terminal' : 'installed'} · {commandWords(s.command)}
+              </span>
+              <span class="pf-row">
+                <button type="button" class="btn" onClick={() => (onClose('done'), actions.spawn('shell', false, s.cwd || undefined, 'default', { exe: s.command.exe, args: [...s.command.args] }))}>
+                  New tab
+                </button>
+                <button type="button" class="btn" onClick={() => (setTemplate(null), setDraft(fromSuggestion(s)))}>
+                  Save as profile
+                </button>
+              </span>
+            </div>
+          ))}
+        </>
+      )}
       <div class="menu-sep" />
       <div class="menu-title">New from template</div>
       {known.templates.value.map((t) => (
