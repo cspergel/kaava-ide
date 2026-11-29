@@ -158,6 +158,8 @@ const waiting = new Map<string, Staged[]>();
 export const inbox = new Map<string, { id: string; name?: string; state: string; copied_to?: string }[]>();
 /** Each image read, by `project\npath` (kept for the window). */
 export const images = new Map<string, Extract<MockupsServerMsg, { type: 'image' }>>();
+/** The last capture handed to the lead and staged (`capture_hand`'s `inbox_staged`), by project. */
+export const handed = new Map<string, Extract<MockupsServerMsg, { type: 'inbox_staged' }>>();
 /** The last capture's answer, by project. */
 export const captures = new Map<string, Extract<MockupsServerMsg, { type: 'captured' }>>();
 
@@ -180,6 +182,8 @@ export function take(m: Record<string, unknown>): void {
     const k = `${p}\n${m.name}`;
     const row = waiting.get(k)?.shift();
     if (row) Object.assign(row, m.refused ? { refused: REFUSED[m.refused as string] ?? String(m.refused) } : { id: m.id, path: m.path, sha256: m.sha256, bytes: m.bytes, kind: m.kind, w: m.w, h: m.h });
+    // A capture handed to the lead (capture_hand): its unsealed copy, staged.
+    else handed.set(p, m as Extract<MockupsServerMsg, { type: 'inbox_staged' }>);
   } else if (m.type === 'inbox_state') inbox.set(p, Array.isArray(m.entries) ? (m.entries as O[]).filter((e) => str(e.id) && str(e.state)).map((e) => e as { id: string; state: string }) : []);
   else if (m.type === 'image' && str(m.path)) images.set(`${p}\n${m.path}`, m as Extract<MockupsServerMsg, { type: 'image' }>);
   else if (m.type === 'captured') captures.set(p, m as Extract<MockupsServerMsg, { type: 'captured' }>);

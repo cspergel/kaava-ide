@@ -49,7 +49,7 @@ describe('the lazy rule', () => {
 // Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md, CM1, CM5): the
 // sheets, the Build Map's change parts and their models type nothing (a button fills the composer);
 // the only messages are the inbox's, an image read's and a capture's; no timer; the lazy rule.
-const CHANGES = ['state/changes.ts', 'state/mockups.ts', 'state/mockupText.ts', 'ui/CosChange.tsx', 'ui/CosChanges.tsx', 'ui/GraphDetail.tsx', 'ui/briefTweak.ts'];
+const CHANGES = ['state/changes.ts', 'state/mockups.ts', 'state/mockupText.ts', 'ui/CosChange.tsx', 'ui/CosChanges.tsx', 'ui/MockupCompare.tsx', 'ui/GraphDetail.tsx', 'ui/briefTweak.ts'];
 
 describe('CM1: change requests and mockups never type without a click', () => {
   it.each(CHANGES)('%s sends nothing that types, and never names /model or /effort', (f) => {
@@ -70,6 +70,6 @@ describe('CM1: change requests and mockups never type without a click', () => {
     expect(values.filter((v) => /@preact\/signals|\/protocol$|\/main$|\/state\/cos$|^\.\/cos$/.test(v)), f).toEqual([]);
   });
   it('animates nothing in the mockups CSS', () => {
-    expect(read('ui/mockups.css')).not.toMatch(/animation|transition|@keyframes/);
+    expect(read('ui/lookcompare.css')).not.toMatch(/animation|transition|@keyframes/);
   });
 });

@@ -25,7 +25,7 @@ import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { fill, leadTab } from './cosFill';
-import css from './mockups.css?inline';
+import css from './lookcompare.css?inline';
 import studioCss from './studio.css?inline';
 
 type O = Record<string, unknown>;
