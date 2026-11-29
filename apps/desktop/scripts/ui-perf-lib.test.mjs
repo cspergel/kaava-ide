@@ -962,7 +962,7 @@ describe("the 2026-11-28 round's unmeasured gates (C13, C14, C17, V1c, V6, V7, X
   it("V6's own fixture: one stand-in, its transcript 64 MiB, at its prompt in review_load.py's large repository", () => {
     // A shell first (tab 1, shown), so the stand-in's turn end lands in a tab not shown: Done, reviewable.
     expect(load('reviewbig')).toContain("Spec = 'idle,claude-session:1'; Sessions = 2;");
-    expect(load('reviewbig')).toContain("StandInArgs = '--prefill-mib 64 --idle-after 8'");
+    expect(load('reviewbig')).toContain("StandInArgs = '--prefill-mib 64 --idle-after 60'"); // 60 s: the turn must end after the desktop is up, or the tab stays Idle
     expect(load('reviewbig')).toContain('Large = $true');
   });
   it('gitSpawnsBetween: the lines in the window only, by call, from either encoding', () => {

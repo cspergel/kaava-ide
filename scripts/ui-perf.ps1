@@ -81,7 +81,7 @@
              scrubbed (End, then 20 arrow keys): from each keydown to the popover's step and frame
              shown, and the supervisor's git spawns over the scrub
     reviewbig the review plan's V6 at its own fixture: a shell (tab 1, shown) and one stand-in whose
-             transcript is 64 MiB (--prefill-mib 64) at its prompt (--idle-after 8), both in the large
+             transcript is 64 MiB (--prefill-mib 64) at its prompt (--idle-after 60), both in the large
              repository with 200 dirty files (scripts\repo-safety\review_load.py, built once and kept,
              about 50 000 files): the stand-in's turn ends in a tab not shown, so it is Done and its
              card offers its review; 5 probes: the card clicked, to its shell and to its sections
