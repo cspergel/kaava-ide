@@ -3,6 +3,9 @@
 // shared fixture (cos_msgs.json's `cos`, `plan_v2`): Standards | Spec side by side, never merged, each
 // finding in its reviewer's order; a block that didn't parse said, nothing guessed; Kaava's citation
 // check; Fix the findings fills the composer only; only on the lead's card; watched while it shows.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { PlanMsg } from '../plan';
@@ -54,6 +57,20 @@ describe("the lead's review card", () => {
     expect(w.store.composer.text.value).toBe('Fix the findings in docs/cos/offline-reading/reviews/standards.md in one fresh implementer, as implement-spec does; then report.');
     expect([...w.store.composer.to.value]).toEqual([1]);
     expect(compose).not.toHaveBeenCalled();
+  });
+
+  // E2E run 3: each finding wrapped one letter per line: `.rv-list li` is a grid whose first column
+  // is 10px, and a finding had a single child, its text, in that column. Each now has its mark first.
+  it('lays each finding out as the list grid expects: its mark, then its text', async () => {
+    const { w, root } = setup(true);
+    w.store.cos.take(COS);
+    const axes = await vi.waitFor(() => root.querySelector('.rv-axes') ?? Promise.reject(new Error('no axes')));
+    const items = [...axes.querySelectorAll('.rv-list li')];
+    expect(items.length).toBeGreaterThan(0);
+    for (const li of items) expect([...li.children].map((c) => c.className)).toEqual(['rv-sev', 'rv-what']);
+    const css = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'review.css'), 'utf8');
+    expect(css).toContain('.rail .review .rv-list li { display: grid; grid-template-columns: 10px minmax(0, 1fr);');
+    expect(css).toMatch(/\.rail \.review \.rv-sev \{[^}]*var\(--k-/);
   });
 
   it("is not on another tab's card, and watches nothing there", () => {

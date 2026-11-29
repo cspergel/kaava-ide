@@ -31,6 +31,8 @@ export interface CosLeadTab {
   key?: string;
   /** When a Resume of it came up (never sent): the agent files approved before then are loaded (E2E run 2). */
   loaded?: number;
+  /** When the sheet picked it for its goal (never sent): only an Approve since is this goal's (E2E run 3). */
+  picked?: number;
 }
 
 /** Where the lead links are kept in this browser (a convenience: none, and they are only lost). */

@@ -517,10 +517,15 @@ fn check_cos(t: &TeamSpec) -> Result<(), String> {
 fn smart_ok(t: &TeamSpec, i: usize, what: &str, n: &kaava_ipc::playbooks::TeamNode) -> Result<(), String> {
     use kaava_ipc::cos::{LeadModels, MAX_BUDGET_TOKENS, SMART_MODELS};
     if n.models == Some(LeadModels::Smart) {
-        if i == 0 || n.role != Some(CosRole::TeamLead) {
-            return Err(format!("{what}: Smart models are for a Chief of Staff team lead (team_lead)"));
+        // The main lead of a Chief of Staff team routes its own implementers (E2E run 3: a flat
+        // tree, the shape of every small run, has no team lead, so Smart was out of reach). Its
+        // routing brief goes in the build prompt the user sends; its implementers' files and its
+        // tier agents are rendered as a team lead's are.
+        let main = i == 0 && t.cos.is_some();
+        if !main && (i == 0 || n.role != Some(CosRole::TeamLead)) {
+            return Err(format!("{what}: Smart models are for a Chief of Staff team lead (team_lead) or a Chief of Staff team's lead"));
         }
-        if n.tab {
+        if !main && n.tab {
             return Err(format!("{what}: a Smart team lead is a subagent of the lead (its agent file carries the routing brief), not a tab of its own"));
         }
         if !t.agent_files {
@@ -952,7 +957,11 @@ mod tests {
         assert!(with(&|t| t.agent_files = false).unwrap_err().contains("need per-agent models"));
         assert!(with(&|t| t.teams[0].tab = true).unwrap_err().contains("not a tab of its own"));
         assert!(with(&|t| t.teams[0].role = None).unwrap_err().contains("Chief of Staff team lead"));
-        assert!(with(&|t| t.lead.models = Some(LeadModels::Smart)).unwrap_err().contains("Chief of Staff team lead"));
+        // E2E run 3: a Chief of Staff team's own lead may be Smart (a flat tree routes from it), in
+        // its tab, with agent files; a plain team's lead may not.
+        assert_eq!(with(&|t| (t.teams[0].models = None, t.lead.models = Some(LeadModels::Smart)).1), Ok(()));
+        assert!(with(&|t| (t.lead.models = Some(LeadModels::Smart), t.agent_files = false).1).unwrap_err().contains("need per-agent models"));
+        assert!(with(&|t| (t.lead.models = Some(LeadModels::Smart), t.cos = None).1).unwrap_err().contains("Chief of Staff team lead"));
         assert!(with(&|t| t.teams[0].allowed = vec!["gpt-5".into()]).unwrap_err().contains("not \"gpt-5\""));
         assert!(with(&|t| t.teams[0].allowed = vec!["haiku".into(), "HAIKU".into()]).unwrap_err().contains("twice"));
         assert!(with(&|t| t.teams[0].budget = Some(0)).unwrap_err().contains("a budget is 1 to"));

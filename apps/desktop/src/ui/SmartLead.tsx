@@ -26,6 +26,8 @@ export interface Props {
   /** The team uses per-agent models (agent files). */
   files: boolean;
   set: (patch: Partial<TeamNode>) => void;
+  /** The Chief of Staff's own lead (E2E run 3): a flat tree's lead routes its implementers itself. */
+  main?: boolean;
 }
 
 /** The allowlist with `m` ticked or not (cheapest first; none: the field left out). */
@@ -40,12 +42,13 @@ export function budgetOf(text: string): number | undefined {
   return Number.isSafeInteger(v) && v > 0 ? Math.min(v, MAX_BUDGET) : undefined;
 }
 
-export function SmartLead({ node, files, set }: Props): JSX.Element {
-  const who = node.label || 'Team lead';
-  const can = files && !node.tab;
+export function SmartLead({ node, files, set, main }: Props): JSX.Element {
+  const who = node.label || (main ? 'The lead' : 'Team lead');
+  // The lead itself has no agent file: its routing brief goes in the build prompt you send.
+  const can = files && (main || !node.tab);
   const smart = node.models === 'smart';
   const allowed: readonly string[] = useMemo(() => (node.allowed?.length ? node.allowed : SMART_DEFAULT), [node.allowed]);
-  const why = node.tab ? 'Smart is for a team lead without a tab of its own: its agent file carries the routing brief' : files ? 'The lead picks each agent\'s model and effort by its routing brief, written into its file on Approve' : 'Smart needs Per-agent models: turn them on first';
+  const why = main && files ? "The lead picks each implementer's model and effort by a routing brief in its build prompt; its implementers and tier agents are written on Approve" : !main && node.tab ? 'Smart is for a team lead without a tab of its own: its agent file carries the routing brief' : files ? 'The lead picks each agent\'s model and effort by its routing brief, written into its file on Approve' : 'Smart needs Per-agent models: turn them on first';
   return (
     <div class="st-row" aria-label={`${who}: Smart mode`}>
       <select aria-label={`${who}: models`} title={why} value={smart ? 'smart' : 'fixed'} disabled={!can && !smart} onChange={(e) => set({ models: e.currentTarget.value === 'smart' ? 'smart' : undefined })}>

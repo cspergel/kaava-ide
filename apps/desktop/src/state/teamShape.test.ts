@@ -6,7 +6,7 @@ import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { TeamSpec } from '../runs';
 import { checkTeam } from './runs';
 import { cosWarnings, hasRoles, moveNode, remove, roleOf, setArchitect, setPick } from './teams';
-import { depths, shapeFromGraph, withRoleNote, type ShapeInput } from './teamShape';
+import { depths, looksSmall, shapeFromGraph, withRoleNote, type ShapeInput } from './teamShape';
 
 const planV2 = (fixtures.server.find((e) => e.name === 'plan_v2')!.json as { plan: Record<string, unknown> }).plan;
 const base: Omit<ShapeInput, 'plan'> = { slug: 'offline-reading', root: 'docs/cos', live: 1, cap: 8, leeway: 'ask' };
@@ -136,5 +136,18 @@ describe('the protection check and the brief tweaks', () => {
     expect(checkTeam({ ...shaped(), lead: { ...shaped().lead, picks: [{ role: 'boss' }] } })).toBeNull();
     expect(setArchitect(shaped(), 'opus:medium').architect, 'nothing below Opus at high').toEqual({ model: 'opus', effort: 'high' });
     expect(setArchitect(shaped(), 'opus:max').architect).toEqual({ model: 'opus', effort: 'max' });
+  });
+});
+
+// The user's ask (2026-11-28, run 3's item 11): a small goal gets a quiet /goal hint.
+describe('looksSmall', () => {
+  const plan = (areas: string[]) => ({ phases: [{ id: 'S1', name: 'x', spec: 'docs/cos/g/spec.md' }], tasks: areas.map((area, i) => ({ id: `T0${i + 1}`, phase: 'S1', name: 'n', state: 'not_started', after: [], area, size: 'S' })) });
+  const at = (areas: string[]) => looksSmall(shapeFromGraph({ plan: plan(areas), slug: 'g', root: 'docs/cos', live: 1, cap: 8, leeway: 'plan' }));
+  it('is 2 open tickets or fewer, all in one area: the boundary', () => {
+    expect(at(['ui', 'ui'])).toBe(true);
+    expect(at(['ui'])).toBe(true);
+    expect(at(['ui', 'ui', 'ui'])).toBe(false);
+    expect(at(['ui', 'api'])).toBe(false);
+    expect(looksSmall(null)).toBe(false);
   });
 });

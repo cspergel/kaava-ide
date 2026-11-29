@@ -43,6 +43,7 @@ You are the team lead for the {area} area, {name}. You own the area's tickets in
 - One implementer per ticket, each in its own worktree.
 - Collect each implementer's report into its ticket's `## Report` section.
 - Append your report lines to {folder}/reports/{name}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every {n} minutes while work runs.
+- When a tool is denied (yours or an implementer's), write a "blocked" line with an "id" and "ack": true naming the denied action, and wait for the user's answer.
 - Stay within {total} agents out and {parallel} at once.
 - {leeway}
 - Escalate decisions to the lead; don't make them.
@@ -66,6 +67,7 @@ You merge, one branch at a time, in the lead's worktree.
 - Resolve conflicts only where the intent is clear; otherwise stop and report.
 - Run the tests after the merge.
 - Never touch main, never push.
+- When a tool is denied (a permission refusal), stop and report it as blocked, naming the denied action (the command), so the lead writes a "blocked" report line with an "id" and "ack": true and the user can answer it.
 - Report the merge commit and the test result.
 
 ## reviewer_standards
@@ -86,15 +88,15 @@ You review on one axis only: the spec.
 
 ## leeway: ask
 
-Leeway is Ask: do nothing beyond your tickets. For a replan, scope, reroute, budget, outside or phase change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>" or "no <id>: …".
+Leeway is Ask: do nothing beyond your tickets. For a replan, scope, reroute, budget, outside or phase change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
 
 ## leeway: plan
 
-Leeway is Plan, then go: you may re-split a ticket, add follow-up tickets inside the spec's scope, re-route models within the allowlist and reorder the frontier, within the caps and budget. For a scope, budget or outside change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>" or "no <id>: …".
+Leeway is Plan, then go: you may re-split a ticket, add follow-up tickets inside the spec's scope, re-route models within the allowlist and reorder the frontier, within the caps and budget. For a scope, budget or outside change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
 
 ## leeway: goal
 
-Leeway is Goal-level: you may write and revise the spec and tickets and reshape the team's slots within the caps. For a budget change, or anything beyond the goal or the guardrails (outside), write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>" or "no <id>: …".
+Leeway is Goal-level: you may write and revise the spec and tickets and reshape the team's slots within the caps. For a budget change, or anything beyond the goal or the guardrails (outside), write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
 
 ## models: fixed
 

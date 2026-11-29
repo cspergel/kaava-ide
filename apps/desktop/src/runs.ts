@@ -117,6 +117,8 @@ export interface TeamOpen {
   lead?: number;
   /** Told each edit of the tree: the Chief of Staff sheet keeps the shaped team (its E2E fixes, B4). */
   keep?: (spec: TeamSpec) => void;
+  /** Every ticket is merged (E2E run 3): the team is shown read-only, nothing pending. */
+  done?: boolean;
 }
 
 /** The Chief of Staff sheet (ui/CosStart.tsx), open for a project. */

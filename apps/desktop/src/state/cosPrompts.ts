@@ -156,7 +156,21 @@ export interface AgentName {
   role?: CosRole;
   /** The team lead that starts it (absent: the lead). */
   under?: string;
+  /** A Smart lead's tier agent (its model, effort): started by name to set both (Part S). */
+  tier?: string;
 }
+
+/** crates/kaava-ipc/src/cos.rs `SMART_TIERS`: a Smart lead's tier agents, cheapest first. */
+const TIERS: ReadonlyArray<readonly [string, string]> = [['haiku', 'low'], ['sonnet', 'medium'], ['opus', 'medium'], ['opus', 'high'], ['fable', 'high']];
+
+/** Whether node `t` of `spec` is Smart as `agent_files.rs` renders it: a tab-less team lead, or a Chief of Staff team's lead (E2E run 3). */
+const smartAt = (spec: TeamSpec, node: TeamSpec['lead'], t: number): boolean => node.models === 'smart' && (t > 0 ? !node.tab : !!spec.cos);
+
+/** A Smart node's allowlist (crates/…/agent_files.rs `allowlist`): its own aliases, cheapest first, else haiku, sonnet, opus. */
+const allowOf = (n: TeamSpec['lead']): string[] => {
+  const mine = ['haiku', 'sonnet', 'opus', 'fable'].filter((m) => n.allowed?.some((a) => a.trim().toLowerCase() === m));
+  return mine.length ? mine : ['haiku', 'sonnet', 'opus'];
+};
 
 /**
  * The agent files' names, exactly as `agent_files.rs` `render` names them (E2E run 2: the prompt
@@ -178,13 +192,27 @@ export function agentNames(spec: TeamSpec): AgentName[] {
   [spec.lead, ...spec.teams].forEach((node, t) => {
     const own = t > 0 && !node.tab ? nameFor(node.label) : undefined;
     const kids = node.subagents.map(nameFor);
+    // A Smart node's tier agents are named after its subagents (`render`'s order).
+    const tiers = smartAt(spec, node, t) ? TIERS.filter(([m]) => allowOf(node).includes(m)).map(([m, e]) => ({ name: nameFor(`${node.label} ${m} ${e}`), tier: `${m}, ${e}` })) : [];
     if (own) out.push({ name: own, role: node.role ?? 'team_lead' });
     kids.forEach((name, i) => {
       const role = node.picks?.[i]?.role;
       out.push({ name, ...(role ? { role } : {}), ...(t > 0 ? { under: own ?? node.label } : {}) });
     });
+    for (const x of tiers) out.push({ ...x, role: 'implementer', ...(t > 0 ? { under: own ?? node.label } : {}) });
   });
   return out;
+}
+
+/**
+ * The lead's routing brief when it is Smart (E2E run 3: a flat tree has no team lead, so Smart is
+ * the lead's own; it has no agent file, so its brief is the build prompt's): the fixture's
+ * `models: smart`, short. Opt-in, its allowlist only, cheap first, never an effort variable.
+ */
+export function smartBrief(spec: TeamSpec): string | null {
+  if (!smartAt(spec, spec.lead, 0)) return null;
+  const tiers = agentNames(spec).filter((a) => a.tier && a.under === undefined).map((a) => `${a.name} (${a.tier})`);
+  return `Models are Smart: choose each implementer's model and effort per ticket, for the fewest tokens at the accuracy it needs, using only ${and(allowOf(spec.lead))}: reading and look-ups haiku, low; a well-specified ticket its tests pin sonnet, medium; an ambiguous, cross-module, concurrency, persistence, security or public-interface ticket opus, medium to high. Cheap first: on a failure, run the cheapest check that says why; retry one tier up only if the model was the problem, at most twice; fix a bad brief instead. To set both, start the tier agent by name: ${tiers.join(', ') || 'none'}. Report each spawn's model, effort, outcome, tries and tokens in your line's "spawned".`;
 }
 
 const and = (xs: readonly string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
@@ -210,7 +238,8 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
   const tdd = skills.includes('implement-spec') ? ' (as your implement-spec skill does)' : '';
   const goal = loop && level !== 'ask' ? `/goal every ticket of phase ${phase} in docs/BUILD-PLAN.md is done and the project's tests pass, or stop after ${loop.turns} turns\n\n` : '';
   const names = agentNames(spec);
-  const of = (r: CosRole, mine = false): string[] => names.filter((a) => a.role === r && (!mine || a.under === undefined)).map((a) => a.name);
+  const of = (r: CosRole, mine = false): string[] => names.filter((a) => a.role === r && !a.tier && (!mine || a.under === undefined)).map((a) => a.name);
+  const smart = smartBrief(spec);
   const scouts = of('scout');
   const impls = of('implementer', true);
   const leads = of('team_lead');
@@ -225,7 +254,8 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
       : `First, before any implementer: the team has no scouts, so write ${root}/context/ yourself, one file per section the tickets name (each starting <!-- kaava-pack rev=<commit> at=<date> -->).`,
     `Then loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one per ready ticket: ${who}; within ${total} agents out and ${parallel} implementers at once (${OUT_RULE}); each works in its own worktree. When one reports done, ${merger ? `have ${merger} merge` : 'merge'} its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier.${architect ? ` Use ${architect} only for cross-cutting design, ambiguity or a high blast radius.` : ''}`,
     `At the end, once every ticket is merged: ${reviewers.length > 0 ? `start ${and(reviewers)}, each on a fresh context, on` : 'review, on the standards and on the spec,'} the integration branch's diff from main. Each review is ${folder}/reviews/standards.md or spec.md, ending with one \`\`\`kaava-review block in this shape (its own "axis", standards or spec; severity high, medium or low): ${REVIEW_EXAMPLE}. Then report outcome first.`,
-    `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>" or "no <id>: …".`,
+    ...(smart ? [smart] : []),
+    `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, and for a tool denied to you or a subagent (a "blocked" line naming the denied action), write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
     `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,
     'Never merge into main, never push, and ask me before anything outside the spec.',

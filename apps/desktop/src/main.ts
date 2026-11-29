@@ -2174,6 +2174,8 @@ function onServer(m: ServerMsg): void {
     case 'resumed':
       // A Chief of Staff lead link follows its Resume (E2E run 2: lost with the old id and key).
       store.cos.resumed(m.from, m.session.session_id, m.session.key);
+      // The composer's To follows it too (E2E run 3: the receipt row named a stale "Session 2").
+      store.composer.to.value = store.composer.to.peek().map((t) => (t === m.from ? m.session.session_id : t));
       resumedTab(m.from, m.session);
       break;
     case 'phone_started': {

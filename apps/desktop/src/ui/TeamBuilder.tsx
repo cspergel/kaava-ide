@@ -113,7 +113,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
   const [Files, setFiles] = useState<ComponentType<FilesProps> | null>(null);
   // Smart mode's row per Chief of Staff team lead (Part S): its own chunk, loaded once one is in the tree.
   const [Smart, setSmart] = useState<ComponentType<SmartProps> | null>(null);
-  const leads = runsLink.smartOn.value && spec.teams.some((n) => n.role === 'team_lead');
+  const leads = runsLink.smartOn.value && (!!spec.cos || spec.teams.some((n) => n.role === 'team_lead'));
   useEffect(() => void (leads && !Smart && import('./SmartLead').then((m) => setSmart(() => m.SmartLead))), [leads]);
   const root = useRef<HTMLElement>(null);
   const was = useRef<string | undefined>(undefined);
@@ -245,7 +245,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
             {t < 0 ? '' : '.'}
           </p>
         )}
-        {Smart && t >= 0 && n.role === 'team_lead' && <Smart node={n} files={spec.agent_files === true} set={set} />}
+        {Smart && (t < 0 ? !!spec.cos : n.role === 'team_lead') && <Smart node={n} files={spec.agent_files === true} set={set} main={t < 0} />}
         {viaFiles && n.effort && <p class="st-note">{n.effort === 'max' ? 'Max is no settings level: type /effort max in its tab (Kaava never types it).' : `${cap1(n.effort)} goes into the project's effortLevel when you approve the agent files.`}</p>}
         {!tabbed && <p class="st-note">{spec.agent_files ? 'A subagent of the lead: its model and effort are in its approved agent file.' : "A subagent of the lead: its model and effort are asked in the lead's instructions, not set."}</p>}
         <ol class="tb-subs" aria-label={`${who}: subagents`}>
@@ -386,7 +386,7 @@ function Sheet(props: Props & { open: TeamOpen }): JSX.Element {
       )}
       {view === 'tree' && (
         <>
-          <ol class="tb-tree" aria-label="The team">
+          <ol class="tb-tree" aria-label="The team" inert={open.done}>
             {node(spec.lead, -1)}
             <li class="tb-teams">
               <ol aria-label="Team leads">{spec.teams.map((n, t) => node(n, t))}</ol>

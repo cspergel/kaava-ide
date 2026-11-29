@@ -169,6 +169,78 @@ describe('the Chief of Staff sheet', () => {
     expect([...q<HTMLSelectElement>(tb, 'select[aria-label="The architect: model and effort"]').options].map((o) => o.textContent), 'nothing below Opus at high').toEqual(['Opus · high', 'Opus · xhigh', 'Opus · max', 'Fable']);
   });
 
+  // The user's ask (2026-11-28, run 3's item 11): a small goal gets a quiet hint; its fill sends nothing.
+  const planOf = (tasks: Array<{ id: string; area: string; state?: string }>): PlanMsg => {
+    const p = server('plan_v2') as unknown as PlanMsg & { plan: Record<string, unknown> };
+    return { ...p, plan: { ...p.plan, tasks: tasks.map((t) => ({ phase: 'S1', name: t.id, state: t.state ?? 'not_started', size: 'S', after: [], ...t })) } } as PlanMsg;
+  };
+  const started = async () => {
+    const o = await open();
+    input(q(o.s, 'input[aria-label="Goal"]'), 'offline reading');
+    byRole(o.s, 'button', 'Fill the composer')[0].click();
+    return o;
+  };
+  it('hints a /goal for a small goal: 2 tickets in one area shows it; 3, or 2 in two areas, does not', async () => {
+    const { w, s } = await started();
+    const hint = (): Element | null => s.querySelector('[data-small]');
+    const set = async (p: PlanMsg, words: string): Promise<void> => {
+      w.store.plans.byProject.value = new Map([[w.key('App'), p]]);
+      await vi.waitFor(() => expect(s.textContent).toContain(words));
+    };
+    await set(planOf([{ id: 'T01', area: 'ui' }, { id: 'T02', area: 'ui' }]), 'Graph: 2 tickets');
+    expect(hint()?.textContent).toContain('This looks small: a single tab with /goal <finish condition> may be cheaper.');
+    await set(planOf([{ id: 'T01', area: 'ui' }, { id: 'T02', area: 'ui' }, { id: 'T03', area: 'ui' }]), 'Graph: 3 tickets');
+    expect(hint(), '3 tickets').toBeNull();
+    await set(planOf([{ id: 'T01', area: 'ui' }, { id: 'T02', area: 'api' }]), 'Graph: 2 tickets');
+    expect(hint(), '2 tickets in two areas').toBeNull();
+    // Dismissed for this goal; and Never for this project is kept in this browser.
+    await set(planOf([{ id: 'T01', area: 'ui' }]), 'Graph: 1 tickets');
+    byRole(s, 'button', 'Use Chief of Staff anyway')[0].click();
+    await vi.waitFor(() => expect(hint()).toBeNull());
+    expect(byRole(s, 'button', 'Shape the team')).toHaveLength(1);
+  });
+
+  it("fills a /goal prompt for a plain Claude tab and sends nothing; Never for this project is remembered", async () => {
+    localStorage.removeItem('kaava.cos.smallNever');
+    const { w, s, compose } = await started();
+    w.store.plans.byProject.value = new Map([[w.key('App'), planOf([{ id: 'T01', area: 'ui' }, { id: 'T02', area: 'ui' }])]]);
+    await vi.waitFor(() => expect(s.querySelector('[data-small]')).not.toBeNull());
+    const before = sent.length;
+    byRole(s, 'button', 'Fill a /goal prompt')[0].click();
+    expect(w.store.composer.text.value).toBe('/goal the tests pass');
+    expect(w.store.composer.caret.value, 'the finish condition selected, to edit').toEqual([6, 20]);
+    expect(w.store.composer.awaitingTab.value, 'a plain Claude tab, on this click').toBe(true);
+    expect(w.actions.spawn).toHaveBeenCalledWith('claude', false, 'C:\\Work\\App');
+    expect(compose, 'nothing typed or sent').toEqual([]);
+    expect(sent.slice(before).filter((m) => m.type !== 'questions_reply')).toEqual([]);
+    byRole(s, 'button', 'Never for this project')[0].click();
+    await vi.waitFor(() => expect(s.querySelector('[data-small]')).toBeNull());
+    expect(JSON.parse(localStorage.getItem('kaava.cos.smallNever')!)).toEqual([w.key('App')]);
+    localStorage.removeItem('kaava.cos.smallNever');
+  });
+
+  // E2E run 3: "Back to the team" was disabled once every ticket was merged.
+  it('keeps Back to the team once every ticket is merged: the team read-only, nothing pending', async () => {
+    const { w, s } = await started();
+    w.store.plans.byProject.value = new Map([[w.key('App'), server('plan_v2') as unknown as PlanMsg]]);
+    await vi.waitFor(() => expect((byRole(s, 'button', 'Shape the team')[0] as HTMLButtonElement).disabled).toBe(false));
+    byRole(s, 'button', 'Shape the team')[0].click();
+    const shaped = runsLink.team.value!.shaped!;
+    runsLink.team.value!.keep!(shaped);
+    runsLink.team.value = null;
+    w.store.plans.byProject.value = new Map([[w.key('App'), planOf([{ id: 'T01', area: 'ui', state: 'done' }, { id: 'T02', area: 'ui', state: 'done' }])]]);
+    runsLink.cos.value = { project: w.key('App'), folder: 'C:\\Work\\App' };
+    const again = await vi.waitFor(() => document.querySelector<HTMLElement>('section[aria-label^="Chief of Staff"]') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
+    const back = byRole(again, 'button', 'Back to the team')[0] as HTMLButtonElement;
+    expect(back.disabled).toBe(false);
+    expect(again.textContent).toContain('No open tickets: nothing pending');
+    back.click();
+    expect(runsLink.team.value).toMatchObject({ shaped, done: true });
+    expect(runsLink.team.value!.keep, 'read-only: no edit comes back').toBeUndefined();
+    const tb = await vi.waitFor(() => document.querySelector<HTMLElement>('section.team[aria-label^="Team Builder"]') ?? Promise.reject(new Error('no Team Builder yet')), { timeout: 5000, interval: 5 });
+    expect(q(tb, 'ol.tb-tree').hasAttribute('inert')).toBe(true);
+  });
+
   it("sets the architect and the leeway in Team Builder through the agent-files preview, and fills the build prompt only", async () => {
     const { w, compose } = await open();
     runsLink.cos.value = null;

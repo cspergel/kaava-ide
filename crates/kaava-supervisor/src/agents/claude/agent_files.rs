@@ -308,7 +308,9 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
         let children: Vec<String> = n.subagents.iter().map(|s| name_for(s)).collect();
         // A Smart team lead (Part S): its implementers' files leave the model to its per-call
         // choice (`model: inherit`, no effort), and its tier agents set a model and an effort each.
-        let smart = own.is_some() && n.models == Some(LeadModels::Smart);
+        // A Chief of Staff team's own lead may be Smart too (E2E run 3: a flat tree has no team
+        // lead): it has no file, so its routing brief is in the build prompt the user sends.
+        let smart = n.models == Some(LeadModels::Smart) && (own.is_some() || (t == 0 && team.cos.is_some()));
         let mut tiers: Vec<Tier> = Vec::new();
         if smart {
             let allowed = allowlist(n);
@@ -331,7 +333,13 @@ pub fn render(team: &TeamSpec, isolate: bool) -> Vec<Wanted> {
             } else {
                 (p.and_then(|p| p.model.as_deref()).or(n.subagent_model.as_deref()), p.and_then(|p| p.effort).or(n.subagent_effort))
             };
-            let (model, effort) = if smart && role != Some(CosRole::Architect) { (Some("inherit"), None) } else { (model, effort) };
+            // The main lead's other roles (its scouts, merger, reviewers) keep their own models.
+            let inherit = smart && match role {
+                Some(CosRole::Architect) => false,
+                Some(CosRole::Implementer) => true,
+                _ => t > 0,
+            };
+            let (model, effort) = if inherit { (Some("inherit"), None) } else { (model, effort) };
             agents.push(Agent { name, label: n.subagents[i].as_str().into(), parent: &n.label, lead: false, model, effort, color, children: Vec::new(), role, notes: p.and_then(|p| p.notes.as_deref()), smart: None });
         }
         for (name, m, e) in tiers {
@@ -1291,6 +1299,40 @@ mod tests {
         assert!(file_of(&files, "kaava-supervisor-lead").contains("Use only these models: haiku, sonnet, opus."));
         assert_eq!(files.iter().filter(|w| w.file.starts_with("kaava-supervisor-lead-")).count(), 4, "haiku low, sonnet medium, opus medium, opus high");
         assert!(file_of(&render(&smart_team(&["fable", "haiku"]), false), "kaava-supervisor-lead").contains("Use only these models: haiku, fable."), "cheapest first, as SMART_MODELS");
+    }
+
+    /// E2E run 3 (2026-11-28): Smart was out of reach for a small run (a flat tree: no team lead,
+    /// the lead starts its implementers itself). A Chief of Staff team's own lead may be Smart: its
+    /// implementers are `model: inherit` with no effort, its tier agents are written, and its other
+    /// roles (scout, merger, reviewers, the architect) keep their own models. Its brief is the
+    /// build prompt's (it has no file); nothing names the effort variable or a settings key.
+    #[test]
+    fn a_smart_main_lead_in_a_flat_tree_gets_inherit_implementers_and_its_tiers() {
+        let mut t = cos_team();
+        t.teams.clear();
+        t.lead.subagents.push("impl 1".into());
+        t.lead.picks.push(role(CosRole::Implementer, Some("opus"), Some(Effort::High)));
+        t.lead.models = Some(LeadModels::Smart);
+        t.lead.allowed = vec!["haiku".into(), "sonnet".into()];
+        assert_eq!(crate::playbooks::format::check_team(&t), Ok(()));
+        let files = render(&t, false);
+        let i = file_of(&files, "kaava-impl-1");
+        assert!(front(&i).contains(&"model: \"inherit\"") && !front(&i).iter().any(|l| l.starts_with("effort:")), "{i}");
+        assert!(front(&file_of(&files, "kaava-merger")).contains(&"model: \"opus\""), "the merger keeps its own model");
+        assert!(front(&file_of(&files, "kaava-scout-1")).contains(&"model: \"sonnet\""), "a scout keeps its own model");
+        let tiers: Vec<&str> = files.iter().filter_map(|w| w.agent.as_deref()).filter(|n| n.starts_with("kaava-chief-of-staff-")).collect();
+        assert_eq!(tiers, ["kaava-chief-of-staff-haiku-low", "kaava-chief-of-staff-sonnet-medium"]);
+        assert!(front(&file_of(&files, "kaava-chief-of-staff-haiku-low")).contains(&"effort: low"));
+        for f in &files {
+            for never in ["CLAUDE_CODE_EFFORT_LEVEL", "availableModels", "deniedModels"] {
+                assert!(!f.text.contains(never), "{}: names {never}", f.file);
+            }
+        }
+        // Without it, Fixed: the implementer keeps its row's model, and no tier is written.
+        t.lead.models = None;
+        let fixed = render(&t, false);
+        assert!(front(&file_of(&fixed, "kaava-impl-1")).contains(&"model: \"opus\""));
+        assert!(!fixed.iter().any(|w| w.agent.as_deref().is_some_and(|n| n.starts_with("kaava-chief-of-staff-"))));
     }
 
     /// Fixed (the default, §S.1): the lead's brief says to start each agent by name with no model

@@ -39,10 +39,12 @@ export type Step = 'fill' | 'reload' | 'resume' | 'starting';
 
 /**
  * The step, pure (see the module notes): `approved`, the agent files' last Approve for the project
- * (not an Undo); `lead`, its tab now; `loaded`, when a Resume of it came up.
+ * (not an Undo); `lead`, its tab now; `loaded`, when a Resume of it came up; `picked`, when the
+ * sheet picked it for its goal: an Approve before then is another goal's (E2E run 3: Load the team
+ * showed for a new goal's lead before its own Approve).
  */
-export function stepOf(approved: number | undefined, lead: { alive: boolean; state?: string } | undefined, loaded: number | undefined): Step {
-  if (approved === undefined || !lead) return 'fill';
+export function stepOf(approved: number | undefined, lead: { alive: boolean; state?: string } | undefined, loaded: number | undefined, picked?: number): Step {
+  if (approved === undefined || !lead || (picked !== undefined && approved < picked)) return 'fill';
   if (loaded !== undefined && loaded >= approved) return lead.alive && lead.state !== undefined && lead.state !== 'starting' ? 'fill' : lead.alive ? 'starting' : 'resume';
   return lead.alive ? 'reload' : 'resume';
 }
@@ -60,7 +62,7 @@ export function CosBuild(p: BuildProps): JSX.Element {
   const w0 = files?.type === 'agent_files' && files.project === p.folder ? files.writes?.[0] : undefined;
   const approved = w0 && w0.undoes === undefined ? w0.at : undefined;
   const state = id === undefined ? undefined : store.status.value.sessions.get(id)?.state;
-  const step = stepOf(approved, tab && { alive: tab.alive, ...(state ? { state } : {}) }, link?.loaded);
+  const step = stepOf(approved, tab && { alive: tab.alive, ...(state ? { state } : {}) }, link?.loaded, link?.picked);
   // The lead ended on the user's confirmed click: its conversation is resumed (Kaava's Resume).
   useEffect(() => {
     if (ending === null || tab?.alive !== false || tab.id !== ending) return;

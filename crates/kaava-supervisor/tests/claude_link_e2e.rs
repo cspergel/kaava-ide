@@ -260,11 +260,16 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 
 /// Resumes session `id` with `mode`; the fresh tab's id, attached.
 async fn resume(c: &mut Client, id: SessionId, mode: kaava_ipc::ResumeMode) -> SessionId {
+    resume_keyed(c, id, mode).await.0
+}
+
+/// As [`resume`], with the fresh tab's key.
+async fn resume_keyed(c: &mut Client, id: SessionId, mode: kaava_ipc::ResumeMode) -> (SessionId, Option<String>) {
     c.send(&ClientMsg::ResumeAgent { session_id: id, mode, folder: None, profile: None, conversation: None }).await;
     let ServerMsg::Resumed { from, session } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })).await else { panic!("refused") };
     assert_eq!(from, id);
     c.attach(session.session_id).await;
-    session.session_id
+    (session.session_id, session.key)
 }
 
 /// E13 and L7: the checks (live in a Kaava tab, no transcript, ready in the start folder), then
@@ -314,7 +319,7 @@ async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
     assert_eq!(r, ServerMsg::ResumeReady { session_id: id, folder: work.to_string_lossy().into_owned(), start_folder: true });
     assert_eq!(tree(&w.claude), before, "the checks changed Claude's folder");
 
-    let resumed = resume(&mut c, id, ResumeMode::Resume).await;
+    let (resumed, resumed_key) = resume_keyed(&mut c, id, ResumeMode::Resume).await;
     let argv = line_after(&mut c, resumed, "fake-claude argv: ").await;
     assert!(argv.ends_with(&format!(r#", "--resume", "{conv}"]"#)) && argv.matches("\", \"").count() == 2, "{argv}");
     assert_eq!(line_after(&mut c, resumed, "fake-claude cwd: ").await, format!("{}|", work.display()), "not the checked folder");
@@ -341,6 +346,9 @@ async fn e13_resume_runs_exactly_claude_resume_id_in_its_folder() {
     lw.close().await;
     c.close().await;
     w.stop(child);
+    // E2E run 3: the resumed tab has its own link row (its conversation and folder), so its own
+    // next Resume, after a clean exit, knows where it worked.
+    assert_eq!(w.link_rows(&resumed_key.expect("a resumed tab is saved")), [conv], "a resumed tab recorded no link");
 }
 
 /// git, run by the test itself in its own scratch repository (the supervisor's git is read-only).

@@ -27,6 +27,26 @@ describe('stepOf', () => {
     expect(stepOf(100, { alive: true, state: 'starting' }, 150)).toBe('starting');
     expect(stepOf(100, { alive: true, state: 'idle' }, 150)).toBe('fill');
   });
+
+  // E2E run 3: a new goal's lead saw Load the team before its own Approve (the project's previous
+  // goal's Approve counted). Only an Approve since the lead was picked for this goal does.
+  it("counts only this goal's Approve: one before the lead was picked is another goal's", () => {
+    expect(stepOf(100, { alive: true, state: 'idle' }, undefined, 200)).toBe('fill');
+    expect(stepOf(200, { alive: true, state: 'idle' }, undefined, 200)).toBe('reload');
+    expect(stepOf(250, { alive: false }, undefined, 200)).toBe('resume');
+  });
+
+  it("shows no Load the team for a new goal's lead before its own Approve", () => {
+    const w = world({ App: [2] });
+    connectRuns(() => undefined, ['playbooks']);
+    const project = w.key('App');
+    runsLink.files.value = { type: 'agent_files', project: 'C:\\Work\\App', writes: [{ at: Date.now() - 60_000 }] } as never;
+    w.store.cos.setLeads(project, [{ lead: 'kaava-lead', session_id: 2, picked: Date.now() - 1000 }]);
+    const m = mount(<CosBuild store={w.store} actions={w.actions} project={project} folder="C:\Work\App" lead={2} disabled={false} fill={vi.fn()} />);
+    unmount = m.unmount;
+    expect(m.root.textContent).not.toContain('Load the team');
+    expect(byRole(m.root, 'button', 'Fill the build prompt')).toHaveLength(1);
+  });
 });
 
 describe('Load the team', () => {

@@ -56,6 +56,9 @@ def read_paths(base: str = "HEAD", base_branch: str = "main") -> list[tuple[str,
         ("ahead", ["rev-list", "--count", f"{base}..HEAD", "--"]),
         ("tree-diff-names", ["diff-tree", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-r",
                              "-z", base, "HEAD", "--"]),
+        # A Chief of Staff lead's review (its plan's E2E run 3 fixes): its worktree branch against
+        # where it met the main checkout's commit.
+        ("merge-base", ["merge-base", base, "HEAD"]),
         ("status", ["status", "--porcelain=v2", "--branch"]),
         ("worktree-list", ["worktree", "list", "--porcelain", "-z"]),
         ("ahead-behind", ["rev-list", "--left-right", "--count", f"{base_branch}...HEAD"]),
@@ -78,6 +81,7 @@ S1_CALLS = {
     "Where": ["git-dirs"],
     "Ahead": ["ahead"],
     "TreeDiffNames": ["tree-diff-names"],
+    "MergeBase": ["merge-base"],
 }
 # A `Call` S1 cannot run as a plain read path, and what covers it instead.
 S1_EXEMPT = {

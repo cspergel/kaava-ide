@@ -12,7 +12,7 @@
 //!   `GIT_TERMINAL_PROMPT=0` and a null stdin, so git never waits for an answer;
 //! - is one of an allow-list ([`Call`]): `rev-parse HEAD`, `symbolic-ref`, `log`, `diff-index
 //!   --stat` and `diff-index --numstat` (no external diff, no textconv), `rev-list --count`,
-//!   `status --porcelain=v2`, and for the repo watcher (`repo/`) `rev-parse` of where a folder's
+//!   `status --porcelain=v2`, `merge-base <id> HEAD` (a Chief of Staff lead's review), and for the repo watcher (`repo/`) `rev-parse` of where a folder's
 //!   repository is and `check-ignore --stdin`. A revision
 //!   it is given must be a full hex object id, so nothing reaches git as an option. Nothing that
 //!   writes is in it: no `fetch`, `pull`, `gc`, `maintenance`, `stash` or `config` (a test holds
@@ -90,10 +90,14 @@ pub enum Call {
     /// `diff-tree -r --name-only -z --no-renames <from> <to> --`: the files changed between two
     /// commits (the context pack's freshness). Plumbing: two trees, never the worktree or the index.
     TreeDiffNames { from: String, to: String },
+    /// `merge-base <base> HEAD`: where `HEAD` and `base` (a full object id) last met (the review of
+    /// a Chief of Staff lead: its worktree branch against the main checkout's commit, E2E run 3).
+    /// Plumbing: it reads commits only.
+    MergeBase { base: String },
 }
 
 /// Every subcommand a [`Call`] may run (the allow-list, held by a test).
-pub const SUBCOMMANDS: [&str; 9] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore", "rev-list", "cat-file", "diff-tree"];
+pub const SUBCOMMANDS: [&str; 10] = ["rev-parse", "symbolic-ref", "log", "diff-index", "status", "check-ignore", "rev-list", "cat-file", "diff-tree", "merge-base"];
 
 /// The flags every call gets, before its subcommand.
 pub const SAFE: [&str; 7] = ["--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
@@ -134,7 +138,8 @@ impl Call {
             Call::TreeDiffNames { from, to } if plain_ref(from) && plain_ref(to) => {
                 vec!["diff-tree".into(), "--no-color".into(), "--no-ext-diff".into(), "--no-textconv".into(), "--no-renames".into(), "--name-only".into(), "-r".into(), "-z".into(), from.clone(), to.clone(), "--".into()]
             }
-            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } | Call::PathLog { .. } | Call::CommitNumstat { .. } | Call::Ahead { .. } | Call::TreeDiffNames { .. } => return None,
+            Call::MergeBase { base } if rev(base) => vec!["merge-base".into(), base.clone(), "HEAD".into()],
+            Call::Log { .. } | Call::DiffStat { .. } | Call::DiffNumstat { .. } | Call::LogCount { .. } | Call::PathLog { .. } | Call::CommitNumstat { .. } | Call::Ahead { .. } | Call::TreeDiffNames { .. } | Call::MergeBase { .. } => return None,
         })
     }
 
@@ -347,6 +352,12 @@ pub fn ahead(repo: &Path, base: &str, tip: &str) -> Option<u32> {
     read(repo, &Call::Ahead { base: base.to_owned(), tip: tip.to_owned() })?.first()?.trim().parse().ok()
 }
 
+/// Where `HEAD` and `base` (a full object id) last met in `repo` ([`Call::MergeBase`]): a full id.
+pub fn merge_base(repo: &Path, base: &str) -> Option<String> {
+    let id = read(repo, &Call::MergeBase { base: base.to_owned() })?.first()?.trim().to_owned();
+    ((id.len() == 40 || id.len() == 64) && id.bytes().all(|c| c.is_ascii_hexdigit())).then_some(id)
+}
+
 /// The files changed from `from` to `to` in `repo` ([`Call::TreeDiffNames`]), `/`-separated.
 pub fn tree_diff_names(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
     let out = output(repo, &Call::TreeDiffNames { from: from.to_owned(), to: to.to_owned() }, &[])?;
@@ -476,7 +487,7 @@ mod tests {
         }
     }
 
-    fn all() -> [Call; 16] {
+    fn all() -> [Call; 17] {
         [
             Call::LogRecent { max: 500 },
             Call::PathLog { path: "docs/BUILD-PLAN.md".into(), max: 50 },
@@ -494,6 +505,7 @@ mod tests {
             Call::LogCount { base: SHA.into() },
             Call::Ahead { base: "cos/offline-reading".into(), tip: "worktree-agent-a2".into() },
             Call::TreeDiffNames { from: "a1b2c3d".into(), to: SHA.into() },
+            Call::MergeBase { base: SHA.into() },
         ]
     }
 
@@ -714,6 +726,11 @@ mod tests {
         for c in [Call::Ahead { base: "a".into(), tip: "b".into() }, Call::TreeDiffNames { from: "a".into(), to: "b".into() }] {
             assert!(!args_of(&c).iter().any(|a| a == "-p" || a == "diff" || a == "--textconv"), "{c:?}");
             assert!(!c.takes_input());
+        }
+        // E2E run 3: a lead's review against its merge base; a full id only, never an option or a ref.
+        assert_eq!(&args_of(&Call::MergeBase { base: SHA.into() })[9..], ["merge-base", SHA, "HEAD"]);
+        for bad in ["--all", "main", "a1b2c3d"] {
+            assert!(command(Path::new(r"C:\git.exe"), Path::new(r"C:\repo"), &Call::MergeBase { base: bad.into() }).is_none(), "{bad}");
         }
     }
 

@@ -29,7 +29,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type Leeway, type TeamSpec } from '../runs';
 import { askQuestions, bind, tabWord } from '../state/runs';
 import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf } from '../state/cosPrompts';
-import { shapeFromGraph } from '../state/teamShape';
+import { looksSmall, shapeFromGraph } from '../state/teamShape';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
@@ -67,7 +67,25 @@ export interface CosDraft {
   approved?: number;
   /** When a round of questions was first read: a lead that ends after it isn't untrusted (E2E run 2). */
   round?: number;
+  /** When this goal's run started (its lead link's `picked`). */
+  started?: number;
+  /** The small-goal hint was dismissed for this goal (Use Chief of Staff anyway). */
+  big?: boolean;
 }
+
+/** Where "Never for this project" of the small-goal hint is kept (this browser; none: shown again). */
+const SMALL_KEY = 'kaava.cos.smallNever';
+const neverSmall = (): string[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SMALL_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+/** The small-goal hint's /goal fill: a finish condition to edit, selected (the user sends it, never Kaava). */
+export const GOAL_FILL = '/goal the tests pass';
 
 /** A Claude tab, or a shell tab whose title starts with a glyph and a space, as Claude Code's does (a claude typed there). */
 const isClaude = (f: { program: string }, title?: string): boolean => f.program === 'claude' || (f.program === 'shell' && /^[^\p{L}\p{N}\s] /u.test(title ?? ''));
@@ -145,7 +163,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
     if (!id) return;
     const ls = store.cos.leads(project);
     const was = ls.find((l) => l.lead === LEAD_NAME && l.session_id === id);
-    store.cos.setLeads(project, [{ lead: LEAD_NAME, session_id: id, ...(leadTab?.key ? { key: leadTab.key } : {}), ...(was?.since !== undefined ? { since: was.since } : {}), ...(was?.loaded !== undefined ? { loaded: was.loaded } : {}) }, ...ls.filter((l) => l.lead !== LEAD_NAME)]);
+    store.cos.setLeads(project, [{ lead: LEAD_NAME, session_id: id, ...(leadTab?.key ? { key: leadTab.key } : {}), ...(was?.since !== undefined ? { since: was.since } : {}), ...(was?.loaded !== undefined ? { loaded: was.loaded } : {}), picked: d.started ?? was?.picked ?? Date.now() }, ...ls.filter((l) => l.lead !== LEAD_NAME)]);
   }, [id, leadTab?.key]);
   // B1: the lead's tab ended (Claude exits at once in a folder it hasn't trusted).
   const dead = id > 0 && (!leadTab || !leadTab.alive);
@@ -180,7 +198,8 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const start = (): void => {
     // Kaava's settings (state.db): the folder, and the level once the user raised it past Ask.
     if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
-    set({ lead: d.pick, leadKey: undefined, confirmed: undefined, approved: undefined, team: undefined });
+    // `started`: this goal's start (E2E run 3): an earlier goal's Approve is not this one's.
+    set({ lead: d.pick, leadKey: undefined, confirmed: undefined, approved: undefined, team: undefined, started: Date.now() });
     fill(interviewPrompt(d.goal, use, r), d.pick);
     // Exactly `claude --worktree kaava-s<NN>-cos-<slug>` (the supervisor builds it), on this click.
     if (d.pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `cos-${slug}`, cols: 120, rows: 32 }));
@@ -203,12 +222,32 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const running = Array.isArray(plan?.tasks) && (plan.tasks as Array<{ state?: unknown }>).some((t) => t.state === 'working');
   const steps = `Interview ${d.confirmed || reply?.block?.done ? '✓' : '…'} · Team approved ${d.approved ? '✓' : '…'} · Build ${running ? 'running' : since ? `prompt filled ${clockTime(since)}` : '…'}`;
   const toShape = (): void => {
-    if (!shape) return;
+    const team = d.team ?? shape?.spec;
+    if (!team) return;
     link.cos.value = null;
+    // Every ticket merged (E2E run 3): the team stays reachable, read-only, nothing pending.
+    if (!shape) return void (link.team.value = { project, folder: open.folder, shaped: team, lead: id, done: true });
     // Team Builder's edits come back here (B4): the shaped team survives closing either sheet.
-    link.team.value = { project, folder: open.folder, shaped: d.team ?? shape.spec, lead: id, keep: (s) => cosDrafts.has(project) && cosDrafts.set(project, { ...cosDrafts.get(project)!, team: s }) };
+    link.team.value = { project, folder: open.folder, shaped: team, lead: id, keep: (s) => cosDrafts.has(project) && cosDrafts.set(project, { ...cosDrafts.get(project)!, team: s }) };
   };
   const exit = leadTab?.exitCode;
+  // The small-goal hint (the user's ask, 2026-11-28): after the spec, 2 tickets or fewer in one area.
+  const [never, setNever] = useState(() => neverSmall().includes(project));
+  const small = looksSmall(shape) && !d.big && !never && !d.team;
+  const goalFill = (): void => {
+    // A plain Claude tab, started on this click; the composer holds /goal for it, and the user's Enter sends it.
+    c.play({ mode: 'ask', text: GOAL_FILL, caret: [6, GOAL_FILL.length], to: [] });
+    c.summon();
+    c.newTab(() => actions.spawn('claude', false, open.folder));
+  };
+  const noMore = (): void => {
+    try {
+      localStorage.setItem(SMALL_KEY, JSON.stringify([...neverSmall(), project]));
+    } catch {
+      /* this window only */
+    }
+    setNever(true);
+  };
   return (
     <section class="studio team cos-sheet" role="dialog" aria-label={`Chief of Staff · ${store.projects.value.find((p) => p.key === project)?.name ?? open.folder}`} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close())}>
       <header class="st-head">
@@ -286,12 +325,26 @@ function Sheet({ store, actions }: Props): JSX.Element {
       ) : (
         <>
           <Questions who={who} reply={reply} fill={(t) => fill(t, id)} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
+          {small && (
+            <p class="st-row" aria-label="A small goal" data-small>
+              <span class="st-note">{'This looks small: a single tab with /goal <finish condition> may be cheaper.'}</span>
+              <button type="button" class="btn" onClick={() => set({ big: true })}>
+                Use Chief of Staff anyway
+              </button>
+              <button type="button" class="btn btn-quiet" onClick={goalFill}>
+                Fill a /goal prompt
+              </button>
+              <button type="button" class="btn btn-ghost" onClick={noMore}>
+                Never for this project
+              </button>
+            </p>
+          )}
           <footer class="st-foot">
-            <span class="st-note">{shape ? `Graph: ${shape.tickets} tickets, widest ready frontier ${shape.widest}${shape.cycles.length ? `; a cycle: ${shape.cycles.join(', ')}` : ''}${shape.large.length ? `; split first: ${shape.large.join(', ')}` : ''}` : 'Shape the team once the tickets are in docs/BUILD-PLAN.md'}</span>
+            <span class="st-note">{shape ? `Graph: ${shape.tickets} tickets, widest ready frontier ${shape.widest}${shape.cycles.length ? `; a cycle: ${shape.cycles.join(', ')}` : ''}${shape.large.length ? `; split first: ${shape.large.join(', ')}` : ''}` : d.team ? 'No open tickets: nothing pending' : 'Shape the team once the tickets are in docs/BUILD-PLAN.md'}</span>
             <button type="button" class="btn" title="A new goal: the interview prompt can be filled again" onClick={over}>
               Start over
             </button>
-            <button type="button" class="btn btn-quiet" disabled={!shape} onClick={toShape}>
+            <button type="button" class="btn btn-quiet" disabled={!shape && !d.team} title={!shape && d.team ? 'Every ticket is merged: the team as it was, read-only' : undefined} onClick={toShape}>
               {d.team ? 'Back to the team' : 'Shape the team'}
             </button>
           </footer>

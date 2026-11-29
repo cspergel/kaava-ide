@@ -34,3 +34,7 @@
 .rail .review .rv-axis { display: grid; align-content: start; gap: var(--k-space-1); min-width: 0; }
 .rail .review .rv-axis h5 { margin: 0; color: var(--k-text-primary); font-size: var(--k-fs-xs); }
 .rail .review .rv-axis [data-severity="high"] { color: var(--k-status-error); }
+/* A finding's mark: the list's 10px first column (the finding's text is the second). */
+.rail .review .rv-sev { width: 6px; height: 6px; border-radius: 50%; background: var(--k-text-muted); align-self: center; }
+.rail .review [data-severity="high"] .rv-sev { background: var(--k-status-error); }
+.rail .review [data-severity="medium"] .rv-sev { background: var(--k-status-attention); }

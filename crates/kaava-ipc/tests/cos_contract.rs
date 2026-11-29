@@ -399,6 +399,14 @@ fn the_role_bodies_fixture_holds_its_shape() {
     }
     assert!(body("implementer").contains("own worktree") && body("implementer").contains("{integration}"));
     assert!(body("merger").contains("Never touch main, never push"));
+    // E2E run 3: a denied tool is a blocked line with an id and an ack (the merger's `git merge`
+    // was denied, and no card showed); an answered ack's line repeats its id (its card stayed).
+    for k in ["merger", "team_lead"] {
+        assert!(body(k).contains("When a tool is denied") && body(k).contains("\"blocked\"") && body(k).contains("\"ack\": true"), "{k}");
+    }
+    for k in ["leeway: ask", "leeway: plan", "leeway: goal"] {
+        assert!(body(k).contains("The line that answers it repeats the same \"id\""), "{k}");
+    }
     // Part S (§S.1, §S.2): Fixed starts agents by name with no model or effort; Smart is the routing
     // brief: cheap first, the allowlist, one tier up only on a model failure, at most twice, and each
     // spawn's model, effort, outcome and tokens reported. No settings key, no environment variable.

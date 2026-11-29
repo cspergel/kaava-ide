@@ -35,6 +35,8 @@ pub struct Facts {
     pub start_cwd: Option<String>,
     /// Kaava's isolated session (`claude --worktree`): its branch.
     pub isolated: Option<String>,
+    /// An isolated session's own worktree folder (`<repo>\.claude\worktrees\<name>`), if known.
+    pub own_worktree: Option<String>,
 }
 
 impl Facts {
@@ -43,11 +45,27 @@ impl Facts {
         self.link_cwd.as_deref().or(self.start_cwd.as_deref()).map(PathBuf::from).filter(|p| p.is_dir())
     }
 
+    /// The Claude worktree the session works in (its top folder), still there: the one its link
+    /// names, else its start folder's, else its own (an isolated session's). None: no worktree.
+    pub fn worktree(&self) -> Option<PathBuf> {
+        [self.link_cwd.as_deref(), self.start_cwd.as_deref(), self.own_worktree.as_deref()].into_iter().flatten().find_map(|f| claude_agent::worktree::worktree_home(Path::new(f)).map(|h| h.top).filter(|t| t.is_dir()))
+    }
+
     /// Its transcript, found in Claude's folder (read-only).
     pub fn transcript(&self) -> Option<PathBuf> {
         let conv = self.conversation_id.as_deref()?;
         claude_agent::locate::transcript(&claude_agent::claude_dir(None)?, conv, self.link_cwd.as_deref().or(self.start_cwd.as_deref()))
     }
+}
+
+/// A Chief of Staff lead's base (E2E run 3, 2026-11-28): where its worktree's branch, at `worktree`,
+/// last met the main checkout's commit (`merge-base <main HEAD> HEAD`, through `git.rs`; the main
+/// checkout's `HEAD` read from its git folder's files). The review then holds the whole
+/// integration branch, not one file of the main checkout. None: no worktree, or git said nothing.
+pub fn lead_base(worktree: &Path) -> Option<String> {
+    let home = claude_agent::worktree::worktree_home(worktree)?;
+    let main = crate::repo::GitFiles::find(&home.repo)?.head()?;
+    crate::git::merge_base(worktree, &main)
 }
 
 /// The transcript now, against checkpoint `cp`: its length, and the time its window starts at.
@@ -106,6 +124,12 @@ pub fn approve(manager: &SessionManager, hub: &marks::Hub, id: SessionId, at: u6
     Ok((ServerMsg::Reviewed { session_id: id, at }, Some(mark)))
 }
 
+/// A lead's window (see [`lead_base`]): from its last Approve, if any (its prompts, its checks and
+/// edits in it), but its changes against merge base `mb` (shown as where its worktree began).
+pub fn lead_window(w: assemble::WindowIn, mb: String) -> assemble::WindowIn {
+    assemble::WindowIn { checkpoint: w.checkpoint.map(|(at, _)| (at, None)), spawn_head: None, worktree_origin: Some(mb), first_at: w.first_at }
+}
+
 /// Every agent session's mark, the checkpoints loaded into `hub` (one query).
 pub fn marks_all(manager: &SessionManager, hub: &marks::Hub) -> Vec<(SessionId, marks::Mark)> {
     let saved = manager.store().and_then(|s| s.exec(marks::latest_all).ok()).unwrap_or_default();
@@ -162,7 +186,8 @@ pub fn refresh(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: Session
 
 /// Session `id`'s review (Task 3): its facts gathered ([`sources`]) and assembled
 /// ([`assemble::assemble`]); one at a time, below normal priority, cached by what it depends on
-/// ([`marks::CacheKey`]). Read-only: four git reads at most (`git.rs`), the transcript read.
+/// ([`marks::CacheKey`]). Read-only: four git reads at most (`git.rs`), a fifth, `merge-base`, for
+/// a Chief of Staff lead ([`lead_base`]), the transcript read.
 pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources::Touches, id: SessionId, now: u64) -> Result<kaava_ipc::review::Review> {
     use kaava_ipc::review::{Missing, ReviewState};
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -180,7 +205,10 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let cp = cp.filter(|c| facts.conversation_id.is_none() || c.conversation_id == facts.conversation_id);
     let transcript = facts.transcript();
     let tnow = now_of(&facts, transcript.as_deref(), cp.as_ref());
-    let files = facts.folder().and_then(|f| crate::repo::GitFiles::find(&f));
+    // A Chief of Staff lead (E2E run 3): its own worktree, read whole against its merge base (the
+    // run's card said "Changes 1 file +1", the main checkout's `.gitignore`, for 16 commits).
+    let lead = hub.is_lead(id).then(|| facts.worktree()).flatten();
+    let files = lead.clone().or_else(|| facts.folder()).and_then(|f| crate::repo::GitFiles::find(&f));
     let head = files.as_ref().and_then(|g| g.head());
     let stash_now = files.as_ref().map(|g| crate::git::stash_count(&g.common));
     let touched = touches.touched_files(id);
@@ -196,6 +224,7 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         (touched.len(), touched.iter().map(|t| t.at).max().unwrap_or(0)),
         (told, cp.as_ref().map(|c| c.at)),
         checks.clone(),
+        lead.is_some(),
     );
     // "Changes asked" (Task 7; the controller plan's M1.2): Kaava typed a message into it since the
     // checkpoint. Not in the cache key: applied to a cached review as to a new one.
@@ -222,7 +251,10 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         (Some(s), Some(k)) => s.exec(move |db| crate::state::records::session_spawn_git_of(db, &k)).ok().and_then(|(h, _)| h),
         _ => None,
     };
-    let window = assemble::WindowIn { checkpoint: cp.as_ref().map(|c| (c.at, c.head.clone())), spawn_head, worktree_origin: window_read.worktree_origin.clone(), first_at: window_read.first_at };
+    let mut window = assemble::WindowIn { checkpoint: cp.as_ref().map(|c| (c.at, c.head.clone())), spawn_head, worktree_origin: window_read.worktree_origin.clone(), first_at: window_read.first_at };
+    if let Some(mb) = lead.as_deref().and_then(lead_base) {
+        window = lead_window(window, mb);
+    }
     let (base, _) = assemble::base(&window);
     let git = files.as_ref().map(|g| sources::git_facts(g, base.as_deref(), assemble::FILES_MAX));
     let state = match told {
@@ -236,7 +268,8 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         now,
         window,
         prompts: Some(prompts),
-        own_copy: facts.isolated.is_some() || window_read.worktree_origin.is_some(),
+        // A session in a Claude worktree (a lead's own, E2E run 3) is in its own copy.
+        own_copy: facts.isolated.is_some() || window_read.worktree_origin.is_some() || lead.is_some() || files.as_ref().is_some_and(|g| claude_agent::worktree::worktree_home(&g.root).is_some()),
         branch: facts.isolated.clone().or_else(|| files.as_ref().and_then(|g| g.branch())),
         root: files.as_ref().map(|g| g.root.to_string_lossy().into_owned()),
         edits: window_read.edits,

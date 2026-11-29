@@ -9,7 +9,8 @@
 //! 3. no live process holds the id: any pid file in `sessions/` naming it whose process is alive
 //!    with that `procStart` is a writer ([`Refused::Live`], told apart by the caller as one of
 //!    Kaava's own tabs or another terminal). Never a second writer (D8);
-//! 4. the folder: the link's `cwd` when it is a Claude worktree that is still there (the Chief of
+//! 4. the folder: the link's `cwd`, else the start folder (E2E run 3: a resumed tab), when it is a
+//!    Claude worktree that is still there (the Chief of
 //!    Staff's E2E run 2, 2026-11-28: a worktree session's transcript moves to the main checkout's
 //!    folder on exit and says it relocated there, but the session worked, and works on, in its
 //!    worktree), else the transcript's last `relocatedCwd`, else the link's `cwd`, else the tab's
@@ -41,7 +42,10 @@ pub fn check(claude: &Path, id: Option<&str>, link_cwd: Option<&str>, start_cwd:
     if let Some(pid) = writer(claude, id, alive) {
         return Err(Refused::Live { pid });
     }
-    let own = link_cwd.filter(|l| worktree::worktree_home(Path::new(l)).is_some() && Path::new(l).is_dir()).map(str::to_owned);
+    // A Claude worktree that is still there, the link's first, else the start folder's (E2E run 3: a
+    // resumed tab, ended by a clean `/exit`, had no link row, and its relocated cwd won).
+    let in_worktree = |l: &&str| worktree::worktree_home(Path::new(l)).is_some() && Path::new(l).is_dir();
+    let own = link_cwd.filter(in_worktree).or_else(|| start_cwd.filter(in_worktree)).map(str::to_owned);
     let folder = own.or_else(|| locate::relocated_cwd(&transcript)).or_else(|| link_cwd.map(str::to_owned)).or_else(|| start_cwd.map(str::to_owned)).ok_or(Refused::NoTranscript)?;
     if !Path::new(&folder).is_dir() {
         return Err(Refused::FolderMissing { folder });
@@ -186,5 +190,24 @@ mod tests {
         assert_eq!(check(c.path(), Some(G), Some(&wt), Some(&repo.path().to_string_lossy()), NOBODY).unwrap().folder, wt, "the relocated main checkout won");
         std::fs::remove_dir_all(&wt).unwrap();
         assert_eq!(check(c.path(), Some(G), Some(&wt), None, NOBODY), Err(Refused::FolderMissing { folder: r"C:\Users\USER\scratch\g".into() }), "a worktree that is gone: where it relocated");
+    }
+
+    /// E2E run 3 (2026-11-28): the lead, resumed by Load the team (started in its worktree), ended
+    /// with a clean `/exit`; Claude moved its transcript to the main checkout's folder and said it
+    /// relocated there. Its tab had no link row, so Resume knew only its start folder, and the
+    /// relocated main checkout won. A start folder in a Claude worktree that is still there wins too.
+    #[test]
+    fn a_resumed_tab_with_no_link_resumes_in_the_worktree_it_started_in() {
+        let repo = tempfile::tempdir().unwrap();
+        let wt = worktree::folder(repo.path(), "kaava-s03-cos-g");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        let wt = wt.to_string_lossy().into_owned();
+        let c = claude(r"C:\Users\USER\scratch\g", G, "worktree-subagent-compact-relocated.jsonl");
+        assert_eq!(check(c.path(), Some(G), None, Some(&wt), NOBODY).unwrap().folder, wt, "the relocated main checkout won over the worktree");
+        // A plain start folder (no worktree) still comes after where it relocated.
+        let plain = repo.path().to_string_lossy().into_owned();
+        assert_eq!(check(c.path(), Some(G), None, Some(&plain), NOBODY), Err(Refused::FolderMissing { folder: r"C:\Users\USER\scratch\g".into() }));
+        std::fs::remove_dir_all(&wt).unwrap();
+        assert_eq!(check(c.path(), Some(G), None, Some(&wt), NOBODY), Err(Refused::FolderMissing { folder: r"C:\Users\USER\scratch\g".into() }), "gone: where it relocated");
     }
 }

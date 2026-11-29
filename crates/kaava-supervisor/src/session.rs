@@ -2059,7 +2059,12 @@ pub struct LinkHub {
     /// The playbook runner (the controller plan, M2.2): told the receipts, each settled change,
     /// exit, Hold, Spy state and Isolate; it types nothing and has no thread or timer.
     runs: Arc<crate::playbooks::hub::RunHub>,
+    /// Told each tab whose link changed (its folder known now): the Chief of Staff's watch.
+    on_link: Mutex<Option<LinkHook>>,
 }
+
+/// What [`SessionManager::on_link`] is told: a tab whose link changed.
+pub type LinkHook = Arc<dyn Fn(SessionId) + Send + Sync>;
 
 /// How an isolated session's worktree is named (`worktree.rs` names it; Kaava adds only
 /// `--worktree <name>`).
@@ -2139,7 +2144,7 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default() }
         })
     }
 
@@ -2195,6 +2200,12 @@ impl LinkHub {
             }
         }
         self.set(id, link.clone());
+        // Where the tab works is known now (a `--worktree` tab's worktree exists once Claude links):
+        // the Chief of Staff's watch reads its lead's worktree from here (E2E run 3). No lock held.
+        let told = self.on_link.lock().unwrap().clone();
+        if let Some(f) = told {
+            f(id);
+        }
         // An Isolate's new tab: its link is the evidence (the radar plan, Task 7).
         self.isolation_seen(id, &link);
         // A message held for a tab still starting (MC7's new tab) is checked again once it links
@@ -3561,7 +3572,16 @@ impl SessionManager {
         };
         let ((pid, proc_start), key, isolated, own) = child;
         if let (Some(store), Some(key)) = (&self.store, key) {
-            store.submit(move |db| log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start)));
+            // A Resume is linked from the start: its link row too, so its conversation and folder
+            // (its worktree) are recorded for its own next Resume (E2E run 3: a resumed lead had no
+            // row, and after a clean `/exit` its Resume went to where Claude relocated it).
+            let row = known.clone();
+            store.submit(move |db| {
+                log_failure("a Claude tab's process", records::session_child(db, &key, pid, proc_start));
+                if let Some((conv, cwd)) = row.filter(|(c, _)| !c.is_empty()) {
+                    log_failure("a resumed Claude tab's link", records::link_seen(db, &key, &conv, cwd.as_deref(), true));
+                }
+            });
         }
         let now = Instant::now();
         let view = match known.clone() {
@@ -3612,7 +3632,7 @@ impl SessionManager {
         let (conv, link_cwd, start) = self.resume_facts(id);
         let sessions = self.sessions.lock().unwrap();
         let info = &sessions.get(&id)?.info;
-        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start, isolated: info.worktree.as_ref().map(|w| w.branch.clone()) })
+        Some(crate::review::Facts { key: info.key.clone(), program: Some(info.program), alive: info.alive, conversation_id: conv, link_cwd, start_cwd: start, isolated: info.worktree.as_ref().map(|w| w.branch.clone()), own_worktree: own_worktree(info) })
     }
 
     /// The agent (Claude) sessions, live and ended, in id order.
@@ -3625,6 +3645,12 @@ impl SessionManager {
     /// From now on, `hook` is told each linked tab whose Spy state changed (the review marks).
     pub fn spy_on_change(&self, hook: claude_agent::spy_watch::ChangeHook) {
         self.links.spy.on_change(hook);
+    }
+
+    /// From now on, `hook` is told each Claude tab whose link changed (where it works is known
+    /// then): the Chief of Staff's watch re-reads where its lead writes (E2E run 3).
+    pub fn on_link(&self, hook: LinkHook) {
+        *self.links.on_link.lock().unwrap() = Some(hook);
     }
 
     /// The linkers made so far: one per adapter whose tab has run, none before (the adapters plan,

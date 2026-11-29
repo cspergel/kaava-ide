@@ -43,7 +43,7 @@ export interface Composer {
   /** "Send to 3 tabs?" is showing: the next Enter sends. */
   confirming: Signal<boolean>;
   /** The last message's id and each recipient's receipt, in `to` order. */
-  sent: Signal<{ id: string; receipts: ReadonlyMap<number, Receipt> } | null>;
+  sent: Signal<{ id: string; receipts: ReadonlyMap<number, Receipt>; text?: string } | null>;
   /** The supervisor understands `compose` (its welcome lists FEATURE_COMPOSE), and the link is open. */
   ready: Signal<boolean>;
   /** Why Send is not possible now (null: it is). */
@@ -122,7 +122,7 @@ export function createComposer(src: Sources): Composer {
   const mode = signal<Mode>('ask');
   const text = signal('');
   const confirming = signal(false);
-  const sent = signal<{ id: string; receipts: ReadonlyMap<number, Receipt> } | null>(null);
+  const sent = signal<{ id: string; receipts: ReadonlyMap<number, Receipt>; text?: string } | null>(null);
   const ready = signal(false);
   const startOpen = signal(false);
   const caret = signal<readonly [number, number] | null>(null);
@@ -156,7 +156,7 @@ export function createComposer(src: Sources): Composer {
     if (!s) return;
     const receipts = new Map(s.receipts);
     receipts.set(session, r);
-    sent.value = { id: s.id, receipts };
+    sent.value = { ...s, receipts };
   };
   const c: Composer = {
     open, to, group, mode, text, confirming, sent, ready, blocked, startOpen, caret, awaitingTab,

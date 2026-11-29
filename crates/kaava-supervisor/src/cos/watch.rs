@@ -317,6 +317,47 @@ impl CosHub {
         true
     }
 
+    /// Whether tab `id` is a lead some watch names now (its review reads its worktree branch).
+    pub fn is_lead(&self, id: kaava_ipc::SessionId) -> bool {
+        self.st.lock().unwrap().projects.values().any(|w| w.listeners.iter().any(|(_, l)| l.iter().any(|x| x.session_id == id)))
+    }
+
+    /// Tab `id`'s link changed (where it works is known now: a `claude --worktree` lead's worktree
+    /// exists once Claude links it). Each watched project it leads is looked up again, and read in
+    /// its worktree from now on if that moved (E2E run 3: the watch was sent before the lead's
+    /// worktree existed, read the main checkout, and nothing sent it again). Only on that event:
+    /// no timer, 0 idle wakeups.
+    pub fn lead_moved(&self, id: kaava_ipc::SessionId) {
+        let Some(roots) = self.roots.get() else { return };
+        let mine: Vec<(String, PathBuf, Vec<CosLeadTab>)> = {
+            let st = self.st.lock().unwrap();
+            st.projects
+                .iter()
+                .filter_map(|(k, w)| {
+                    let leads: Vec<CosLeadTab> = w.listeners.iter().flat_map(|(_, l)| l.iter().cloned()).collect();
+                    leads.iter().any(|l| l.session_id == id).then(|| (k.clone(), w.project.clone(), leads))
+                })
+                .collect()
+        };
+        let mut moved = false;
+        for (key, project, leads) in mine {
+            // Asked with no lock held (the session manager is asked).
+            let root = roots(&project, &leads);
+            let mut st = self.st.lock().unwrap();
+            if let Some(w) = st.projects.get_mut(&key)
+                && w.root != root
+            {
+                w.root = root;
+                w.rearm = true;
+                w.due = Some(Instant::now());
+                moved = true;
+            }
+        }
+        if moved {
+            self.wake.notify_one();
+        }
+    }
+
     /// The repo watcher saw the worktree at `root` change (its HEAD among it): each watched project
     /// in it is built again (coalesced as a file change is).
     pub fn repo_changed(&self, root: &Path) {
@@ -674,6 +715,52 @@ mod tests {
             }
             assert!(Instant::now() < until, "the worktree's report line never arrived");
         }
+        hub.unwatch(&path, &b);
+        hub.stop();
+    }
+
+    /// E2E run 3 (2026-11-28): the watch was sent with the lead before its worktree existed (a
+    /// `claude --worktree` tab makes it after it starts), so it read the main checkout, and nothing
+    /// sent it again: "Shape the team" waited until the sheet was reopened. The lead's link (its
+    /// worktree known) looks it up again, and the plan written there is read at once; another tab's
+    /// link changes nothing, and nothing is built without an event.
+    #[test]
+    fn a_leads_worktree_that_appears_after_the_watch_is_read_once_its_link_comes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        let wt = project.join(".claude").join("worktrees").join("kaava-s01-cos-g");
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let hub = CosHub::new(Some(Arc::new(Store::open(&state).unwrap())), Arc::new(NoGit));
+        let made = Arc::new(AtomicBool::new(false));
+        let (to, there) = (wt.clone(), Arc::clone(&made));
+        hub.use_roots(Arc::new(move |_, leads: &[CosLeadTab]| (there.load(Ordering::SeqCst) && leads.iter().any(|l| l.session_id == 7)).then(|| to.clone())));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        hub.watch(&path, vec![CosLeadTab { lead: "kaava-lead".into(), session_id: 7 }], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!(v["cos"]["root"].as_str(), None, "no worktree yet: the main checkout");
+        // Claude makes the worktree, and the lead writes its plan's tickets and a report there.
+        let reports = wt.join("docs").join("cos").join("g").join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        append(&reports.join("kaava-lead.jsonl"), "{\"kind\":\"started\",\"ticket\":\"T01\"}\n");
+        made.store(true, Ordering::SeqCst);
+        let builds = hub.builds();
+        hub.lead_moved(9);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(hub.builds(), builds, "another tab's link built nothing");
+        assert_eq!(hub.root_of(&path), None);
+        hub.lead_moved(7);
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!(v["cos"]["root"].as_str(), Some(wt.to_string_lossy().as_ref()), "read in the lead's worktree once its link came");
+        assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"][0]["ticket"], "T01");
+        // The same link again: the root is unchanged, nothing is built.
+        std::thread::sleep(Duration::from_millis(1500));
+        let builds = hub.builds();
+        hub.lead_moved(7);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(hub.builds(), builds, "an unchanged root built again");
         hub.unwatch(&path, &b);
         hub.stop();
     }

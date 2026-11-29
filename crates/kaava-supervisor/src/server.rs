@@ -430,6 +430,13 @@ fn cos_hub(manager: &Arc<SessionManager>) -> Arc<crate::cos::watch::CosHub> {
         let m = m.upgrade()?;
         leads.iter().find_map(|l| lead_root(&m, project, l.session_id))
     }));
+    // A lead's worktree known only once Claude links it (E2E run 3): looked up again then.
+    let c = Arc::downgrade(&hub);
+    manager.on_link(Arc::new(move |id| {
+        if let Some(c) = c.upgrade() {
+            c.lead_moved(id);
+        }
+    }));
     let m = Arc::downgrade(manager);
     hub.use_tabs(Arc::new(move || {
         let Some(m) = m.upgrade() else { return Vec::new() };
@@ -541,6 +548,9 @@ pub async fn serve_with(
     let repos = repo_hub(&manager);
     let reviews = review_hub(&manager);
     let cos = cos_hub(&manager);
+    // A Chief of Staff lead's review reads its worktree branch (E2E run 3): the watch names the leads.
+    let c = Arc::downgrade(&cos);
+    reviews.use_leads(Arc::new(move |id| c.upgrade().is_some_and(|c| c.is_lead(id))));
     let timeline = timeline_hub(&manager, &repos, &cos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::Git));
     // The playbook runner's `tasks:` condition (the controller plan, M2.2): each plan read, weakly.

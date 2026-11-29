@@ -266,6 +266,48 @@ describe('the leeway chip, the cards and the Effect line', () => {
     expect(s.compose).not.toHaveBeenCalled();
   });
 
+  // E2E run 3: an Ack card stayed after its answer (the lead's closing line didn't repeat the id).
+  it('clears an Ack card once the user sends its answer: answered · waiting for the lead', async () => {
+    const s = setup();
+    await open(s);
+    const ack = await until(() => s.root.querySelector<HTMLElement>('.cos-card[data-ack]'), 'ack card');
+    button(ack, 'Acknowledge')!.click();
+    expect(s.w.store.composer.text.value).toBe('ack R12');
+    await reopen(s);
+    expect(s.root.querySelector('.cos-card[data-ack]'), 'filled, not sent: still waiting').not.toBeNull();
+    // The user's Enter sent it (the composer's last send, with its text).
+    s.w.store.composer.sent.value = { id: 'm1', receipts: new Map([[1, { state: 'sent' }]]), text: 'ack R12' } as never;
+    await until(() => s.root.querySelector('[data-answered]'), 'the answered line');
+    expect(s.root.querySelector('[data-answered]')!.textContent).toBe('kaava-supervisor-lead · scope R12: answered · waiting for the lead');
+    expect(s.root.querySelector('.cos-card[data-ack]')).toBeNull();
+    expect(s.compose).not.toHaveBeenCalled();
+  });
+
+  // E2E run 3: Claude's auto mode denied the merger's `git merge`, and the blocked line had no card.
+  it('gives a denied action its card; Let it run fills the composer only, and the permission mode is never touched', async () => {
+    const s = setup();
+    await open(s);
+    const cos = structuredClone(COS.cos) as unknown as CosMsg["cos"] & { goals: Array<{ reports: Array<{ recent: unknown[] }> }> };
+    cos.goals[0].reports[0].recent.push({ at: (COS.cos.at as number) - 1000, kind: 'blocked', ticket: 'T02', id: 'B2', ack: true, outcome: 'kaava-merger: git merge worktree-agent-a2 was denied (auto mode)', decisions: [] });
+    s.w.store.cos.take({ type: 'cos', cos });
+    const card = await until(() => [...s.root.querySelectorAll<HTMLElement>('.cos-card[data-ack]')].find((c) => c.textContent?.includes('blocked B2')), 'the blocked card');
+    expect(card.textContent).toContain('git merge worktree-agent-a2 was denied');
+    button(card, 'Let it run…')!.click();
+    expect(s.w.store.composer.text.value).toBe('B2: you may run the denied action yourself');
+    expect(s.compose).not.toHaveBeenCalled();
+    expect(s.send.mock.calls.map((c) => c[0].type)).not.toContain('set_permission_mode');
+  });
+
+  it('says "Ask (first run)" only for the project\'s first goal', async () => {
+    const s = setup();
+    await open(s);
+    const at = (settings: Record<string, unknown>, goals: number): CosMsg => ({ type: 'cos', cos: { ...COS.cos, settings, effect: [], goals: Array.from({ length: goals }, (_, i) => ({ ...(COS.cos.goals as Array<Record<string, unknown>>)[0], slug: `g${i}` })) } }) as CosMsg;
+    s.w.store.cos.take(at({ heartbeat_min: 10 }, 1));
+    await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask (first run)', 'first run');
+    s.w.store.cos.take(at({ heartbeat_min: 10 }, 2));
+    await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask', 'a second goal');
+  });
+
   it("a brief tweak, accepted, saves its note into the saved team's role (Team Builder's save) and previews the files", async () => {
     const s = setup();
     const runSent: Array<Record<string, unknown>> = [];

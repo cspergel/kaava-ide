@@ -34,7 +34,8 @@ interface Props {
 /** A session's chip number and title, from the store. */
 function who(store: Store, id: number): { chip: number; title: string } {
   const f = store.sessions.value.find((s) => s.id === id);
-  return { chip: f?.chip ?? 0, title: f?.title ?? `Session ${id}` };
+  // A tab gone since (a Resume took its place): never a stale "Session N" (E2E run 3).
+  return { chip: f?.chip ?? 0, title: f?.title ?? 'A closed tab' };
 }
 
 function Chip({ n }: { n: number }): JSX.Element {

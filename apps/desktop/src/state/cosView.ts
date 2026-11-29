@@ -344,6 +344,27 @@ export function acks(g: CosGoal | undefined, level?: Leeway): { cards: AckCard[]
   return { cards, mismatches };
 }
 
+/**
+ * Whether message `text`, sent, answers card `id` (E2E run 3: a card stayed after its answer,
+ * because the lead's closing line didn't repeat the id): "ack A1", "no A1: …" or "A1: …", as the
+ * card's own fills start, the user's edits after them kept.
+ */
+export function answers(text: string, id: string): boolean {
+  const t = text.trim();
+  const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:(?:ack|no)\\s+${esc}(?![\\w-])|${esc}:)`, 'i').test(t);
+}
+
+/** The cards whose answer the user sent (this window; the lead's next line takes a card away for good). */
+const answered = new Set<string>();
+
+/** Whether card `c`'s answer went out: the composer's last send `sent` answers it, to the lead's tab `lead` (kept once seen). */
+export function isAnswered(c: AckCard, sent: { text?: string; receipts: ReadonlyMap<number, unknown> } | null, lead?: number): boolean {
+  const k = c.lead + c.id + c.at;
+  if (sent?.text && answers(sent.text, c.id) && (lead === undefined || sent.receipts.has(lead))) answered.add(k);
+  return answered.has(k);
+}
+
 /** "Plan, then go: median 38 min to merge · est. 140k tokens/ticket · rework 12 % (3 runs)"; null under 2 runs. */
 export function effectWords(e: LeewayEffect): string | null {
   if (e.runs < 2 || e.tickets === 0) return null;
@@ -391,6 +412,8 @@ export const say = {
   rescout: (folder: string, sections: readonly string[]): string => `Re-scout these context pack sections: ${sections.join(', ')}. Have the scouts refresh them in ${folder}/context/ at the integration tip.▌`,
   lint: (folder: string, words: readonly string[]): string => `Lint ${folder}/log/: ${words.join('; ')}. Fix each by a new dated line; mark superseded claims, never rewrite them.▌`,
   ack: (id: string): string => `ack ${id}`,
+  /** A denied tool's blocked line (E2E run 3): the user lets the lead run it; Claude's permission mode is never changed. */
+  allow: (id: string): string => `${id}: you may run the denied action yourself▌`,
   decline: (id: string): string => `no ${id}: ▌`,
   offer: (text: string): string => `Offer accepted: ${text} Make the change and log it.▌`,
   fix: (files: readonly string[]): string => `Fix the findings in ${files.join(' and ')} in one fresh implementer, as implement-spec does; then report.▌`,

@@ -130,7 +130,7 @@ const logic: ComposeLogic = {
       if (src.watchOnly(r)) receipts.set(r, { state: 'skipped', reason: 'watch_only' });
       else typed.push(r);
     }
-    c.sent.value = { id, receipts };
+    c.sent.value = { id, receipts, text: c.text.peek() };
     if (typed.length > 0) send(composeMsg.compose(id, typed, c.text.peek(), true));
     c.text.value = applyMode('', 'ask', c.mode.peek());
     return true;

@@ -58,7 +58,15 @@ export interface Shape {
   /** L-sized tickets (to split first), and tickets in a cycle (never ready): flagged, never fixed. */
   large: string[];
   cycles: string[];
+  /** The areas its open tickets are in. */
+  areas: number;
 }
+
+/**
+ * A goal that looks small (the user's ask, 2026-11-28, E2E run 3's item 11): 2 open tickets or
+ * fewer, all in one area. Then a single tab with `/goal` may be cheaper than a team: a hint only.
+ */
+export const looksSmall = (s: Pick<Shape, 'tickets' | 'areas'> | null): boolean => !!s && s.tickets > 0 && s.tickets <= 2 && s.areas === 1;
 
 /** The phase a Chief of Staff run shapes: the newest with a `spec`, else the newest with open tickets. */
 function phaseOf(plan: Record<string, unknown>, tasks: Record<string, unknown>[]): string | undefined {
@@ -203,7 +211,7 @@ export function shapeFromGraph(i: ShapeInput): Shape | null {
     ...(withArchitect ? { architect: i.architect ?? { model: 'opus', effort: 'high' } } : {}),
     cos: { folder, ...(integration ? { integration } : {}), ...(i.heartbeat && i.heartbeat !== 10 ? { heartbeat_min: i.heartbeat } : {}) },
   };
-  return { spec, phase, tickets: open.length, widest, large: open.filter((t) => t.size === 'L').map((t) => t.id), cycles };
+  return { spec, phase, tickets: open.length, widest, areas: areas.size, large: open.filter((t) => t.size === 'L').map((t) => t.id), cycles };
 }
 
 // ---- Brief tweaks (the offer cards' Accept, lane CS-C) ----

@@ -29,6 +29,23 @@ const choose = (el: Element, value: string): void => {
 const lead = (patch: Partial<TeamNode> = {}): TeamNode => ({ label: 'Supervisor lead', subagents: ['impl 1'], role: 'team_lead', ...patch });
 
 describe("Team Builder's Smart row", () => {
+  // E2E run 3: a flat tree (every small run) has no team lead, so Smart was out of reach.
+  it("is the lead's own too in a Chief of Staff team: its tab is no bar, per-agent models still are", () => {
+    const set = vi.fn();
+    const main = { label: 'Chief of Staff', subagents: ['impl 1'], tab: true } as TeamNode;
+    const m = mount(<SmartLead node={main} files set={set} main />);
+    unmount = m.unmount;
+    const sel = m.root.querySelector('select')!;
+    expect(sel.disabled).toBe(false);
+    expect(sel.title).toContain('routing brief in its build prompt');
+    choose(sel, 'smart');
+    expect(set).toHaveBeenCalledWith({ models: 'smart' });
+    m.unmount();
+    const off = mount(<SmartLead node={main} files={false} set={set} main />);
+    unmount = off.unmount;
+    expect(off.root.querySelector('select')!.disabled, 'without per-agent models').toBe(true);
+  });
+
   it('is Fixed by default and turns Smart only on a choice, editing the tree only', () => {
     const set = vi.fn();
     const m = mount(<SmartLead node={lead()} files set={set} />);

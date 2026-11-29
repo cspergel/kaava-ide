@@ -135,6 +135,23 @@ describe('the composer', () => {
     expect(root.querySelector('.cmp-receipts')).toBeNull();
   });
 
+  // E2E run 3: the receipt row once named "Session 2", a tab a Resume had replaced. The sent text is
+  // kept with the send (the Chief of Staff's answered cards read it).
+  it('keeps the sent text with its receipts, and names a tab gone since without a stale id', () => {
+    const { w, root, type, key } = setup();
+    w.store.composer.summon([2]);
+    type('ack A1');
+    key('Enter');
+    const c = w.store.composer;
+    expect(c.sent.value!.text).toBe('ack A1');
+    c.receipt({ type: 'receipt', id: c.sent.value!.id, session_id: 2, state: 'sent' });
+    expect(c.sent.value!.text, 'kept across receipts').toBe('ack A1');
+    w.store.sessions.value = w.store.sessions.peek().filter((s) => s.id !== 2);
+    const row = [...root.querySelectorAll('.cmp-receipts li')].map(text).join(' ');
+    expect(row).toContain('A closed tab');
+    expect(row).not.toContain('Session 2');
+  });
+
   it('offers no Message team while the supervisor cannot compose', () => {
     const { w, root } = setup();
     w.store.composer.connect(null, []);

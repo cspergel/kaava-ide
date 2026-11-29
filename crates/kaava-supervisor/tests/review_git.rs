@@ -127,3 +127,54 @@ fn counts_renames_binaries_and_an_unknown_base() {
     assert_eq!(git::log_count(&r.path, unknown), None);
     assert_eq!(git::diff_numstat(&r.path, unknown), None);
 }
+
+/// E2E run 3 (2026-11-28): the lead's review card said "Changes 1 file +1" (the main checkout's
+/// `.gitignore`) for a 16-commit integration branch, "No tests seen", and called the lead's scratch
+/// file in its worktree "edited outside its own copy". A Chief of Staff lead's review reads its
+/// own worktree's branch against where it met the main checkout's commit (`merge-base`, through
+/// `git.rs`), in its own copy: every commit's file, and its worktree's files are its own.
+#[test]
+fn a_leads_review_reads_its_worktree_branch_against_its_merge_base() {
+    use kaava_supervisor::review::{self, assemble};
+    let r = Repo::new(&[("README.md", &lf(3, "readme")), (".gitignore", b"target\n")]);
+    let first = r.head();
+    let wt = r.path.join(".claude").join("worktrees").join("kaava-s03-cos-g");
+    r.git(&["worktree", "add", "-q", "-b", "worktree-kaava-s03-cos-g", &wt.to_string_lossy()]);
+    for i in 0..3 {
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src").join(format!("t{i}.rs")), lf(4, &format!("t{i}"))).unwrap();
+        r.git_in(&wt, &["add", "-A"]);
+        r.git_in(&wt, &["commit", "-q", "-m", &format!("ticket {i}")]);
+    }
+    std::fs::write(wt.join("notes.md"), b"the lead's scratch\n").unwrap();
+    // The main checkout moves on meanwhile: one file of its own.
+    r.write(".gitignore", b"target\nnode_modules\n");
+    r.commit("main moves");
+    let before = snapshot(&r.git_dir());
+    let mb = review::lead_base(&wt).expect("a merge base");
+    assert_eq!(mb, first, "where the branch met main");
+    assert_eq!(changes(&before, &snapshot(&r.git_dir())), Vec::<String>::new(), "merge-base wrote to .git");
+    assert_eq!(review::lead_base(&r.path), None, "no worktree: no lead base");
+    let files = kaava_supervisor::repo::GitFiles::find(&wt).unwrap();
+    let head = r.head_of(&wt);
+    let window = review::lead_window(assemble::WindowIn { checkpoint: Some((5, Some(head.clone()))), spawn_head: Some(head), worktree_origin: None, first_at: Some(1) }, mb.clone());
+    let (base, _) = assemble::base(&window);
+    assert_eq!(base.as_deref(), Some(mb.as_str()), "the merge base, not the last Approve's HEAD");
+    let git = review::sources::git_facts(&files, base.as_deref(), assemble::FILES_MAX);
+    let i = assemble::Inputs {
+        session_id: 3,
+        now: 10,
+        window,
+        own_copy: true,
+        root: Some(files.root.to_string_lossy().into_owned()),
+        edits: vec![assemble::Edit { path: wt.join("notes.md").to_string_lossy().into_owned(), at: 6, child: None }],
+        git: Some(git),
+        ..assemble::Inputs::default()
+    };
+    let rv = assemble::assemble(&i);
+    let mut paths: Vec<&str> = rv.changes.edited.iter().map(|f| f.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["notes.md", "src/t0.rs", "src/t1.rs", "src/t2.rs"], "the branch's files and its own new one, never main's .gitignore");
+    assert_eq!(rv.changes.commits, Some(3));
+    assert!(!rv.risks.iter().any(|k| k.text.starts_with("edited outside its own copy")), "{:?}", rv.risks);
+}

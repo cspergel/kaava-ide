@@ -61,6 +61,8 @@ function Axis({ name, r, kaava }: { name: string; r: CosReview | undefined; kaav
           <ul class="rv-list">
             {r.findings.map((f, i) => (
               <li key={i} data-severity={f.severity}>
+                {/* The list's first column (E2E run 3: a lone child took the 10px column, a letter a line). */}
+                <span class="rv-sev" aria-hidden="true" />
                 <span class="rv-what">
                   {f.severity} · {f.text}
                   {f.file && <span class="rv-sub">{f.line !== undefined ? `${f.file}:${f.line}` : f.file}</span>}

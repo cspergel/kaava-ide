@@ -13,7 +13,7 @@ import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { PlaybookInfo, RunsLink, TeamSpec } from '../runs';
 import { savePreset } from '../state/runs';
-import { acks, cosOf, effectWords, goalOf, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
+import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
 import { agentName } from '../state/spend';
@@ -36,6 +36,16 @@ const useCos = (p: CosProps): CosState | null => {
   return cosOf(p.store.cos.byProject.value.get(p.project));
 };
 
+/**
+ * Whether this is the project's first Chief of Staff goal ever (E2E run 3: "Ask (first run)" showed
+ * for a second goal): no other goal in its folder, no recorded run, and its saved team, if any, is
+ * this goal's.
+ */
+export function firstRun(cos: CosState, p: Pick<CosProps, 'folder' | 'cosPlan' | 'runs'>): boolean {
+  const c = teamOf(p.runs, p.folder)?.spec.cos;
+  return cos.goals.length < 2 && !cos.effect.some((e) => e.runs) && (!c || c.folder === p.cosPlan.folder);
+}
+
 /** "Leeway: Plan, then go"; a project's first run is at Ask until the user raises it (question 9). */
 export function LeewayChip(p: CosProps): JSX.Element | null {
   cosStyles();
@@ -44,7 +54,7 @@ export function LeewayChip(p: CosProps): JSX.Element | null {
   const l = cos.settings.leeway;
   return (
     <span class="cos-chip" data-leeway={l ?? 'ask'} title="How much the architect and the leads may decide alone (written into their briefs)">
-      Leeway: {l ? LEEWAY_WORD[l] : 'Ask (first run)'}
+      Leeway: {l ? LEEWAY_WORD[l] : firstRun(cos, p) ? 'Ask (first run)' : 'Ask'}
     </span>
   );
 }
@@ -87,6 +97,8 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   const lead = leadTab(store, project, p.cosPlan.integration);
   const level = cos.settings.leeway ?? 'ask';
   const { cards, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level);
+  // The user's answer went out (E2E run 3): the composer's last send answers a card, to its lead.
+  const out = store.composer.sent.value;
   const offers = cos.offers.filter((o) => !gone.has(o.id));
   const offer = offers[0];
   const effect = cos.effect.map(effectWords).filter((w): w is string => w !== null);
@@ -108,20 +120,25 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   if (cards.length + mismatches.length === 0 && !offer && effect.length === 0 && !Files && !note) return null;
   return (
     <div class="cos-foot" aria-label="Chief of Staff">
-      {cards.map((c) => (
-        <div class="cos-card" data-ack key={`${c.lead}#${c.id}`}>
-          <p>
-            <b>{c.lead}</b> waits for you · {c.kind} {c.id}
-            {c.at !== undefined ? ` · ${clockTime(c.at)}` : ''}: {c.outcome}
-          </p>
-          <button type="button" class="btn" onClick={() => fill(store, say.ack(c.id), lead)}>
-            Acknowledge
-          </button>
-          <button type="button" class="btn btn-ghost" onClick={() => fill(store, say.decline(c.id), lead)}>
-            Decline…
-          </button>
-        </div>
-      ))}
+      {cards.map((c) =>
+        isAnswered(c, out, lead) ? (
+          <p class="bm-sub" data-answered key={`${c.lead}#${c.id}`}>{`${c.lead} · ${c.kind} ${c.id}: answered · waiting for the lead`}</p>
+        ) : (
+          <div class="cos-card" data-ack key={`${c.lead}#${c.id}`}>
+            <p>
+              <b>{c.lead}</b> waits for you · {c.kind} {c.id}
+              {c.at !== undefined ? ` · ${clockTime(c.at)}` : ''}: {c.outcome}
+            </p>
+            {/* A denied tool (E2E run 3): the lead may run it if you say so; Kaava never changes Claude's permission mode. */}
+            <button type="button" class="btn" onClick={() => fill(store, c.kind === 'blocked' ? say.allow(c.id) : say.ack(c.id), lead)}>
+              {c.kind === 'blocked' ? 'Let it run…' : 'Acknowledge'}
+            </button>
+            <button type="button" class="btn btn-ghost" onClick={() => fill(store, say.decline(c.id), lead)}>
+              Decline…
+            </button>
+          </div>
+        ),
+      )}
       {mismatches.map((c) => (
         <p class="bm-stale" key={`m${c.lead}#${c.id}`}>
           {`${c.kind} ${c.id} went ahead without your Acknowledge at ${LEEWAY_WORD[level]} (${c.lead})`}

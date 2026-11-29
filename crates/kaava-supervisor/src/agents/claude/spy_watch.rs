@@ -324,6 +324,28 @@ impl Reader {
             self.stats.set(self.stats.get() + 1);
             p.is_dir()
         };
+        // Found outside the tab's own folders (a Resume in a worktree found its transcript where
+        // Claude moved it on exit: E2E run 3): those folders are watched too, for its new lines there.
+        let away: Vec<PathBuf> = match (&self.lead, &project) {
+            (Some(_), Some(p)) => self.candidates().into_iter().filter(|c| c != p).collect(),
+            _ => Vec::new(),
+        };
+        if !away.is_empty() {
+            let mut out: Vec<(PathBuf, Watch)> = project.into_iter().map(|p| (p, Watch::Tree)).collect();
+            let mut missing = false;
+            for c in away {
+                self.stats.set(self.stats.get() + 1);
+                if c.is_dir() {
+                    out.push((c, Watch::Tree));
+                } else {
+                    missing = true;
+                }
+            }
+            if missing && self.claude.join("projects").is_dir() {
+                out.push((self.claude.join("projects"), Watch::NewFolders));
+            }
+            return out;
+        }
         match project {
             Some(p) if there(&p) => vec![(p, Watch::Tree)],
             // Not made yet (the first prompt in this folder makes it): `projects/` for new folders.
@@ -385,7 +407,30 @@ impl Reader {
         }
     }
 
+    /// A lead found outside the tab's own folders (where Claude moved it on an exit) goes on in the
+    /// tab's folder once Claude writes it there (E2E run 3: a Resume in the lead's worktree, and the
+    /// build prompt's receipt "not seen" for 20 s): followed there, a stat per candidate, only then.
+    fn follow_candidate(&mut self) {
+        let Some(path) = self.lead.as_ref().map(|t| t.path().to_path_buf()) else { return };
+        let dirs = self.candidates();
+        if path.parent().is_some_and(|d| dirs.iter().any(|c| c == d)) {
+            return;
+        }
+        let name = format!("{}.jsonl", self.conversation);
+        for d in dirs {
+            self.stats.set(self.stats.get() + 1);
+            let p = d.join(&name);
+            if p.is_file() {
+                if let Some(t) = self.lead.as_mut() {
+                    t.moved_to(p);
+                }
+                return;
+            }
+        }
+    }
+
     fn refresh_lead(&mut self) {
+        self.follow_candidate();
         // One stat says both whether it is there and whether it changed (A1: each a file open on
         // Windows, per read of every working tab).
         let mut stamp = self.stat_lead();
@@ -1418,6 +1463,40 @@ mod tests {
         // No worktree of its own: as before, the link's folder only.
         let plain = Reader::new(claude.path(), "c", Some(cwd.into()), None);
         assert_eq!(plain.folders().len(), 1);
+    }
+
+    /// E2E run 3 (2026-11-28): the lead, resumed in its worktree after Load the team, found its
+    /// transcript where Claude had moved it on exit (the main checkout's folder); its new lines went
+    /// to the worktree's own folder, and the build prompt's receipt stayed "not seen". The tab's own
+    /// folder is watched too, and once the transcript is there it is followed and its prompts read.
+    #[test]
+    fn a_resumed_tabs_transcript_found_where_it_moved_is_followed_into_its_own_folder() {
+        let claude = tempfile::tempdir().unwrap();
+        let (main, wt) = (r"C:\work\App", r"C:\work\App\.claude\worktrees\kaava-s03-cos-g");
+        const C: &str = "475f712f-ca6b-429a-b5e9-acf779222fa9";
+        let file = format!("{C}.jsonl");
+        let moved = claude.path().join("projects").join(folder::encode(main));
+        std::fs::create_dir_all(&moved).unwrap();
+        let old = format!(r#"{{"type":"user","sessionId":"{C}","timestamp":"2026-11-28T10:00:00.000Z","message":{{"role":"user","content":"the interview"}}}}"#);
+        std::fs::write(moved.join(&file), format!("{old}\n")).unwrap();
+        let mut r = Reader::new(claude.path(), C, Some(wt.into()), None);
+        r.refresh_parts(true, false);
+        assert_eq!(r.transcript(), Some(moved.join(&file).as_path()), "found by its id where it moved");
+        let _ = r.take_prompts();
+        assert_eq!(r.folders(), vec![(moved.clone(), Watch::Tree), (claude.path().join("projects"), Watch::NewFolders)], "its own folder isn't made yet: projects/ for it");
+        let own = claude.path().join("projects").join(folder::encode(wt));
+        std::fs::create_dir_all(&own).unwrap();
+        let line = format!(r#"{{"type":"user","sessionId":"{C}","timestamp":"2026-11-28T10:05:00.000Z","message":{{"role":"user","content":"Build the spec"}}}}"#);
+        std::fs::write(own.join(&file), format!("{old}\n{line}\n")).unwrap();
+        assert_eq!(r.folders(), vec![(moved, Watch::Tree), (own.clone(), Watch::Tree)]);
+        r.refresh_parts(true, false);
+        assert_eq!(r.transcript(), Some(own.join(&file).as_path()), "followed into its own folder");
+        let said: Vec<u64> = r.take_prompts().iter().map(|p| p.hash).collect();
+        assert!(said.contains(&crate::agents::record::prompt_hash("Build the spec")), "the build prompt is read for the receipts: {said:?}");
+        // There now: one stat a read, as before (A1).
+        let base = r.stats();
+        r.refresh_parts(true, false);
+        assert_eq!(r.stats() - base, 1);
     }
 
     #[test]

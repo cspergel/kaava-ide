@@ -166,14 +166,30 @@ pub struct Hub {
     seen: Mutex<HashMap<SessionId, Seen>>,
     /// Sessions whose open review is to be built again (coalesced), and when each was last sent.
     pending: Mutex<HashMap<SessionId, std::time::Instant>>,
+    /// Whether a session leads a Chief of Staff goal (the Chief of Staff's watch knows): its review
+    /// then reads its worktree branch against its merge base (E2E run 3). Set once.
+    leads: std::sync::OnceLock<LeadsFn>,
 }
+
+/// Whether a session is a Chief of Staff lead now (see [`Hub::use_leads`]).
+pub type LeadsFn = Arc<dyn Fn(SessionId) -> bool + Send + Sync>;
 
 /// What a review depends on: the transcript's length, `HEAD`, the index's write time, the stash,
 /// the touch index's latest edit, the mark and the checkpoint, and the worktree's checks (a run's
 /// end, a stale mark). A change of any builds it again.
-pub type CacheKey = (Option<u64>, Option<String>, Option<std::time::SystemTime>, Option<u64>, (usize, u64), (Option<Mark>, Option<u64>), Vec<kaava_ipc::Check>);
+pub type CacheKey = (Option<u64>, Option<String>, Option<std::time::SystemTime>, Option<u64>, (usize, u64), (Option<Mark>, Option<u64>), Vec<kaava_ipc::Check>, bool);
 
 impl Hub {
+    /// From now on, whether a session is a Chief of Staff lead comes from `leads` (set once).
+    pub fn use_leads(&self, leads: LeadsFn) {
+        let _ = self.leads.set(leads);
+    }
+
+    /// Whether session `id` leads a Chief of Staff goal now (none told: no).
+    pub fn is_lead(&self, id: SessionId) -> bool {
+        self.leads.get().is_some_and(|f| f(id))
+    }
+
     /// `backlog`'s card for session `id` is open.
     pub fn open(&self, backlog: &Arc<Backlog>, id: SessionId) {
         let mut open = self.open.lock().unwrap();
