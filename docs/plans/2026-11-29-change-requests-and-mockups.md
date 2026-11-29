@@ -534,6 +534,22 @@ The older "mockup tracking" idea started here, and the pieces exist:
    - how a team lead stops a running implementer subagent and whether it can re-brief one, in Claude Code 2.1.330 (the `change_notified` choices);
    - whether headless Edge's `--screenshot` honours `--window-size` for the full page or the viewport only.
 
+The checklist form of these is `docs/hands-on/features-2026-11-29.md`.
+
+## As built (2026-11-29)
+
+The two lanes ran in parallel against CM-A0's contract and were merged together, then wired up in one integration pass.
+
+- **CM-A (supervisor + ipc):** the contract (`fixtures/cos_change_msgs.json`, the plan samples, the wire types, the v1-client and older-reader tests); the plan's `reopened` and `cancelled` states, the task and phase fields, `changes` and the frontier's cancelled rules (CM-A1); spec revisions, frozen hashes and the change records (CM-A2); `kaava-mockups`, shot names, pairing, the review block's `look` and scores, the look history (CM-A3); the inbox (CM-A4); `image_read` in its allowed folders only (CM-A5); Capture in a hidden headless Edge, sealed, with outside hosts blocked (CM-A6, tested with a stand-in `msedge.exe`); the report kinds, `Leeway::waits_line` and the bridge refusals (CM-A7); the fuzz pass and the source gates (CM-A8).
+- **CM-B (desktop + role texts):** `GraphDetail` split out of `BuildMapGraph` (CM-B0); the Change or add… sheet and the mockups row on the CoS sheet (CM-B1); the change-request prompt per leeway level, Look only, and "the mockup decides the look" in every brief and role body (CM-B2); the Build Map's change chip, marks, Cancelled row, change and look-question cards and the change history (CM-B3); the compare overlay and the review card's Look row (CM-B4) with Capture… (CM-B5); hand mutants, all killed (CM-B6).
+- **The migration is 0024** (`0024_cos_changes.sql`, numbered at merge): `spec_revs`, `inbox`, `capture_origins`, `look_history`, and a **`captures`** table this plan didn't list: the sealed captures kept (id, project, sealed path, size, screen), for the 7-day and 64 MiB-a-project expiry and Clear all.
+- **The reader handshake (`client_features`).** A plan with `reopened` or `cancelled` would make an older desktop's `checkPlan` refuse the whole plan, so the supervisor sends the old shape (those states as `unknown`, the change fields left out) until a connection says it reads `cos_changes`: `{"type":"client_features","features":["cos_changes"]}`, sent once after `welcome`, before the watches (if it comes later, the watched plans are sent again). The desktop sends it once per `welcome` that lists `cos_changes`, and never otherwise (`protocol.ts` `clientFeaturesMsg`, `clientFeatures.main.test.ts`; the shared fixture `client_msgs.json`). The phone never sends it, and the bridge refuses it (`bridge_allow.json`; the phone's built files don't contain the word).
+- **Leeway, one rule on both sides.** The desktop's cards follow `Leeway::waits_line` exactly (`cosView.ts` `waitsLine`, given the plan's tasks): at Plan, then go, a `change_plan` waits when it cancels a ticket or reopens a merged one (`done`, or with a `merged` commit). The three `leeway:` sections of `cos_roles.md` each end with a "Change requests:" sentence (a `change_plan` always waits at Ask, at Plan only on a cancel or a reopened merged ticket, never at Goal-level; a `look_question` at every level; `feasibility` never), and `cos_contract.rs` checks those words against `waits_line`.
+- **Not done yet:**
+  - The mechanical usability facts (contrast against the design tokens; focus order and accessible names through CDP) have no contract types: the Usability row shows only the reviewer's judged scores.
+  - The real-Edge CM7 check (the Edge processes' connections during a capture are loopback only) is hands-on **H-CM 7**; the tests use a stand-in.
+  - The joint items: the harness case `cmidle` (CM5), CM9's CDP marks, DESIGN §7d's change chip and Cancelled row, and the first test case of §8 as a fixture project.
+
 ## Risks
 
 - **The lead doesn't follow the order** (it edits the spec before the `change_plan` waits): shown as a mismatch (a spec rev newer than an unacknowledged `change_plan`), never blocked or undone.
