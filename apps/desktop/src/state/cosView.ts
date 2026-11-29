@@ -309,8 +309,8 @@ export interface AckCard {
 
 /**
  * The report kinds that wait for the user at each level (crates/kaava-ipc/src/cos.rs `Leeway::waiting`):
- * a change's `change_plan` at Ask (at Plan, then go only when it cancels a ticket: `acks`), and a
- * `look_question` at every level (the change-requests plan, §2.4).
+ * a change's `change_plan` at Ask (at Plan, then go only when it cancels a ticket or reopens a
+ * merged one: `waitsLine`), and a `look_question` at every level (the change-requests plan, §2.4).
  */
 export const WAITS: Record<Leeway, readonly ReportKind[]> = {
   ask: ['replan', 'scope', 'reroute', 'budget', 'outside', 'phase', 'change_plan', 'look_question'],
@@ -318,22 +318,43 @@ export const WAITS: Record<Leeway, readonly ReportKind[]> = {
   goal: ['budget', 'outside', 'look_question'],
 };
 
+/** A plan's task as `waitsLine` reads it (the raw `plan.tasks[]`: its id, state and merge commit). */
+export interface WaitTask {
+  id?: unknown;
+  state?: unknown;
+  merged?: unknown;
+}
+
+/**
+ * Whether report line `l` waits for the user at level `level`, as the supervisor decides it
+ * (crates/kaava-ipc/src/cos.rs `Leeway::waits_line`): by its kind (`WAITS`), and, for a
+ * `change_plan` at Plan, then go, by what it says: it waits when it cancels a ticket, or reopens
+ * one that is merged (`done` in the plan's `tasks`, or with a `merged` commit). With no plan, a
+ * reopened ticket's state is not known, and only the cancellations decide.
+ */
+export function waitsLine(level: Leeway, l: { kind: ReportKind; cancelled?: unknown; reopened?: unknown }, tasks?: readonly WaitTask[]): boolean {
+  if (WAITS[level].includes(l.kind)) return true;
+  if (level !== 'plan' || l.kind !== 'change_plan') return false;
+  if (Array.isArray(l.cancelled) && l.cancelled.length > 0) return true;
+  const merged = (id: unknown): boolean => (tasks ?? []).some((t) => t.id === id && (t.state === 'done' || (typeof t.merged === 'string' && t.merged !== '')));
+  return Array.isArray(l.reopened) && l.reopened.some(merged);
+}
+
 /**
  * The lines waiting for the user's Acknowledge (CS13): a line with an `id` that says `"ack": true`,
  * or whose kind waits at the level `level` (E2E run 2: a `budget` line, B01, had to be answered by
  * typing "ack B01" in the terminal), and not one a later line of its lead carries again without
  * `ack`. The mismatches: lines the level says wait and that went ahead (shown, never hidden).
  */
-export function acks(g: CosGoal | undefined, level?: Leeway): { cards: AckCard[]; mismatches: AckCard[] } {
+export function acks(g: CosGoal | undefined, level?: Leeway, tasks?: readonly WaitTask[]): { cards: AckCard[]; mismatches: AckCard[] } {
   const cards: AckCard[] = [];
   const mismatches: AckCard[] = [];
-  const waits = level ? WAITS[level] : [];
   for (const r of g?.reports ?? []) {
     r.recent.forEach((l, i) => {
       const c = { lead: r.lead, id: l.id ?? '', kind: l.kind, outcome: l.outcome ?? '', ...(l.at !== undefined ? { at: l.at } : {}) };
       if (l.mismatch) mismatches.push(c);
-      const cuts = level === 'plan' && l.kind === 'change_plan' && !!(l as { cancelled?: unknown[] }).cancelled?.length;
-      if ((l.ack || cuts || waits.includes(l.kind)) && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
+      const waits = level !== undefined && waitsLine(level, l as typeof l & { cancelled?: unknown; reopened?: unknown }, tasks);
+      if ((l.ack || waits) && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
     });
   }
   return { cards, mismatches };

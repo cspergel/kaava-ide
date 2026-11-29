@@ -12,7 +12,7 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { RunsLink, TeamSpec } from '../runs';
-import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
+import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer, type WaitTask } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
 import { cosStyles } from './cos-css';
@@ -71,7 +71,10 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   if (!cos) return null;
   const lead = leadTab(store, project, p.cosPlan.integration);
   const level = cos.settings.leeway ?? 'ask';
-  const { cards: all, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level);
+  // The plan's tasks: a change_plan that reopens a merged ticket waits at Plan, then go (as the
+  // supervisor's `Leeway::waits_line`).
+  const tasks = store.plans.byProject.value.get(project)?.plan?.tasks;
+  const { cards: all, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level, Array.isArray(tasks) ? (tasks as WaitTask[]) : undefined);
   // A look question's card is the change parts' (ui/CosChanges.tsx: the mockup's thumbnail, Answer…).
   const cards = all.filter((c) => c.kind !== 'look_question');
   // The user's answer went out (E2E run 3): the composer's last send answers a card, to its lead.

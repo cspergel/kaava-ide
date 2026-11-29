@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import { lintWords } from '../ui/CosLog';
 import { citeWords } from '../ui/ReviewAxes';
-import { acks, checkCos, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, say, scouted, WAITS, type LeadReport } from './cosView';
+import { acks, checkCos, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, say, scouted, WAITS, waitsLine, type LeadReport } from './cosView';
 import { LEEWAY } from './cosPrompts';
 
 const raw = (name: string): Record<string, unknown> => (fixtures.server.find((e) => e.name === name)!.json as { cos: Record<string, unknown> }).cos;
@@ -123,6 +123,31 @@ describe('leeway (CS13)', () => {
     const ch = [{ ...line('change_plan', 'C1'), cancelled: [] }, { ...line('change_plan', 'C2'), cancelled: ['T07'] }, line('look_question', 'Q4')];
     const at2 = (level: 'ask' | 'plan' | 'goal') => acks({ ...g, reports: [{ ...g.reports[0], recent: ch }] }, level).cards.map((c) => c.id);
     expect([at2('ask'), at2('plan'), at2('goal')]).toEqual([['C1', 'C2', 'Q4'], ['C2', 'Q4'], ['Q4']]);
+    // As the supervisor's Leeway::waits_line (cos_change_contract.rs's cases): at Plan, then go a
+    // change_plan also waits when it reopens a merged ticket (`done`, or with a `merged` commit);
+    // without the plan only the cancellations decide.
+    const tasks = [{ id: 'T01', state: 'done' }, { id: 'T02', state: 'reopened', merged: 'abc' }, { id: 'T03', state: 'working' }];
+    const cases: Array<[{ reopened: string[]; cancelled: string[]; added: string[] }, [boolean, boolean, boolean]]> = [
+      [{ reopened: [], cancelled: ['T03'], added: [] }, [true, true, false]],
+      [{ reopened: ['T01'], cancelled: [], added: [] }, [true, true, false]],
+      [{ reopened: ['T02'], cancelled: [], added: [] }, [true, true, false]],
+      [{ reopened: ['T03'], cancelled: [], added: ['T09'] }, [true, false, false]],
+      [{ reopened: [], cancelled: [], added: ['T09'] }, [true, false, false]],
+      [{ reopened: ['T99'], cancelled: [], added: [] }, [true, false, false]],
+    ];
+    for (const [fields, want] of cases) {
+      const l = { kind: 'change_plan' as const, ...fields };
+      expect([fields, (['ask', 'plan', 'goal'] as const).map((lv) => waitsLine(lv, l, tasks))]).toEqual([fields, want]);
+    }
+    expect(waitsLine('plan', { kind: 'change_plan', reopened: ['T01'], cancelled: [] })).toBe(false);
+    expect(waitsLine('plan', { kind: 'change_plan', reopened: [], cancelled: ['T03'] })).toBe(true);
+    for (const lv of ['ask', 'plan', 'goal'] as const) {
+      expect([lv, waitsLine(lv, { kind: 'look_question' }, tasks), waitsLine(lv, { kind: 'feasibility' }, tasks), waitsLine(lv, { kind: 'change_applied' }, tasks)]).toEqual([lv, true, false, false]);
+    }
+    // acks makes the card from it: a reopened merged ticket's change_plan waits at Plan, then go.
+    const reopens = [{ ...line('change_plan', 'C5'), reopened: ['T02'], cancelled: [] }, { ...line('change_plan', 'C6'), reopened: ['T03'], cancelled: [] }];
+    const at3 = (level: 'ask' | 'plan' | 'goal', t?: typeof tasks) => acks({ ...g, reports: [{ ...g.reports[0], recent: reopens }] }, level, t).cards.map((c) => c.id);
+    expect([at3('ask', tasks), at3('plan', tasks), at3('goal', tasks), at3('plan')]).toEqual([['C5', 'C6'], ['C5'], [], []]);
     // The build prompt's leeway line names the build's kinds; a change's two are the change prompt's and the role bodies' (the change-requests plan, §2.4).
     for (const [lv, kinds] of Object.entries(WAITS)) expect(kinds.filter((k) => k !== 'change_plan' && k !== 'look_question').sort()).toEqual([...LEEWAY[lv as 'ask'].waits].sort());
     expect(WAITS.ask).toContain('change_plan');
