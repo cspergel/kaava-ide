@@ -9,9 +9,8 @@
 // is Idle), **Ask for a status** (a lead late, silent, or ended without a final report), **Re-scout**
 // (a ticket's stale or missing pack sections). Kaava never starts an implementer: that's the lead's.
 //
-// **Drill-down, on demand only** (§2.4): a picked ticket's **Peek** opens its implementer's screen
-// when that is a tab (the existing Peek), and **Show subagents** lists the lead tab's Spy children
-// for it (the Spy's list, already kept; read on the click, never a feed).
+// **Drill-down, on demand only** (§2.4): a picked ticket's detail, its own chunk (ui/GraphDetail.tsx,
+// CM-B0), loaded at the first pick: **Peek** of its implementer's tab and **Show subagents**.
 //
 // **CS8's mark:** each render is timed, from its start to its DOM committed, as the performance
 // measure `kaava:cosgraph` (detail: its tickets and nodes, whether it was the first), for the
@@ -31,7 +30,6 @@ import type { Actions, Store } from '../state/store';
 import { approvedTeam, fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { cosStyles } from './cos-css';
 import { clockTime } from './names';
-import { rectOf } from './Popover';
 import { Glyph } from './StateBadge';
 
 export interface GraphProps {
@@ -72,7 +70,9 @@ export function GraphView(p: GraphProps): JSX.Element {
   useCosWatch(store, project, folder);
   const [phase, setPhase] = useState<string | undefined>(undefined);
   const [sel, setSel] = useState<string | null>(null);
-  const [subs, setSubs] = useState(false);
+  // A picked ticket's detail (CM-B0): its own chunk, loaded at the first pick.
+  const [Detail, setDetail] = useState<typeof import('./GraphDetail').GraphDetail | null>(null);
+  useEffect(() => void (sel && !Detail && import('./GraphDetail').then((m) => setDetail(() => m.GraphDetail))), [sel]);
   const cos = cosOf(store.cos.byProject.value.get(project));
   const pc = (p.raw.cos ?? {}) as { folder?: string; integration?: string };
   const goal = cos ? goalOf(cos, pc.folder) : undefined;
@@ -105,12 +105,7 @@ export function GraphView(p: GraphProps): JSX.Element {
   const leadState = states.get(lead ?? fallback ?? -1)?.state;
   const lane = cos?.folder ?? 'docs/cos';
   const picked = g.columns.flatMap((c) => c.cards).find((c) => c.id === sel);
-  // Its implementer: the tab working on its branch (or naming it), and the lead tab's Spy children for it.
   const branch = cos?.merges.find((m) => m.task === sel)?.branch;
-  const names = (t?: string): boolean => !!sel && !!t && t.toLowerCase().includes(sel.toLowerCase());
-  const impl = picked && store.sessions.value.find((s) => s.project === project && s.alive && s.id !== lead && (s.worktree === branch || names(s.worktree)))?.id;
-  const kids = subs && lead !== undefined ? (store.children.value.get(lead) ?? []) : [];
-  const mine = kids.filter((k) => (branch && k.branch === branch) || names(k.name));
   return (
     <div class="cg" data-graph ref={box}>
       <p class="bm-src">
@@ -141,7 +136,7 @@ export function GraphView(p: GraphProps): JSX.Element {
             <ul>
               {col.cards.map((c) => (
                 <li key={c.id}>
-                  <TicketCard c={c} on={c.id === sel} onPick={() => (setSel(c.id === sel ? null : c.id), setSubs(false))} />
+                  <TicketCard c={c} on={c.id === sel} onPick={() => setSel(c.id === sel ? null : c.id)} />
                 </li>
               ))}
             </ul>
@@ -181,49 +176,7 @@ export function GraphView(p: GraphProps): JSX.Element {
         {g.scouts && <li class="bm-sub">{g.scouts}</li>}
       </ul>
       {Spend && goal && <Spend store={store} runs={p.runs} folder={folder} reports={goal.reports} tabs={tabs} lead={lead} />}
-      {picked && (
-        <aside class="bm-detail" aria-label={`Ticket ${picked.id}`}>
-          <h3>
-            {picked.id} {picked.name}
-          </h3>
-          {picked.stale && <p class="bm-stale">{picked.stale}</p>}
-          <p class="bm-sub">Evidence: {picked.evidence.length ? picked.evidence.join(' · ') : 'none seen'}</p>
-          <p class="bm-sub">
-            Pack: {picked.scout.words}
-            {picked.context.length > 0 && ` (${picked.context.join(', ')})`}
-          </p>
-          <div class="bm-acts">
-            {picked.scout.sections.length > 0 && (
-              <button type="button" class="btn" onClick={() => fill(store, say.rescout(lane, picked.scout.sections), lead)}>
-                Re-scout stale sections
-              </button>
-            )}
-            {lead !== undefined && (
-              <button type="button" class="btn btn-ghost" onClick={() => actions.activate(lead)}>
-                Jump to the lead
-              </button>
-            )}
-            {impl !== undefined && actions.peek && (
-              <button type="button" class="btn btn-ghost" data-opens="peek" onClick={(e) => actions.peek!.show(impl, rectOf(e.currentTarget), 'card', false)}>
-                Peek
-              </button>
-            )}
-            {lead !== undefined && (
-              <button type="button" class="btn btn-ghost" aria-pressed={subs} onClick={() => setSubs(!subs)}>
-                Show subagents
-              </button>
-            )}
-          </div>
-          {subs && (
-            <ul class="bm-sub" aria-label="Subagents">
-              {(mine.length ? mine : kids).map((k) => (
-                <li key={k.id}>{[k.name, k.agentType, k.model, k.word ?? k.state].filter(Boolean).join(' · ')}</li>
-              ))}
-              {kids.length === 0 ? <li>The lead's tab has no subagents now.</li> : mine.length === 0 && <li>{`None names ${picked.id}: all shown.`}</li>}
-            </ul>
-          )}
-        </aside>
-      )}
+      {picked && Detail && <Detail key={picked.id} store={store} actions={actions} project={project} picked={picked} lane={lane} {...(lead !== undefined ? { lead } : {})} {...(branch ? { branch } : {})} />}
     </div>
   );
 }

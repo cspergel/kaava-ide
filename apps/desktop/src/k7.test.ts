@@ -66,6 +66,7 @@ describe('K7: the built bundle', () => {
     ['src/ui/CosBoard.tsx', "the Build Map's Chief of Staff part"],
     ['src/ui/Offers.tsx', 'the leeway chip, the Acknowledge and offer cards, the Effect line'],
     ['src/ui/BuildMapGraph.tsx', 'the Graph view'],
+    ['src/ui/GraphDetail.tsx', "the Graph view's ticket detail (CM-B0)"],
     ['src/state/frontier.ts', "the Graph view's model"],
     ['src/ui/CosLog.tsx', 'the Log panel'],
     ['src/state/cosView.ts', "the Chief of Staff's message checked, and its words"],
@@ -82,7 +83,7 @@ describe('K7: the built bundle', () => {
   });
 
   it("keeps the signals, the protocol and the main module out of the Chief of Staff's chunks", () => {
-    for (const name of ['CosBoard', 'BuildMapGraph', 'CosLog', 'cosFill', 'CosSpend', 'SmartLead', 'spend']) {
+    for (const name of ['CosBoard', 'BuildMapGraph', 'GraphDetail', 'CosLog', 'cosFill', 'CosSpend', 'SmartLead', 'spend']) {
       expect(m.modules[name], `${name} is built`).toBeDefined();
       expect(m.modules[name].filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts|src\/state\/cos\.ts/.test(id)), name).toEqual([]);
     }

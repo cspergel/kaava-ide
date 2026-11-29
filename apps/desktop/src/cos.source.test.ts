@@ -15,7 +15,7 @@ const src = path.dirname(fileURLToPath(import.meta.url));
 const read = (f: string): string => readFileSync(path.join(src, f), 'utf8').replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, '');
 
 const STATE = ['state/cos.ts'];
-const LAZY = ['state/cosView.ts', 'state/frontier.ts', 'ui/cosFill.ts', 'ui/cos-css.ts', 'ui/CosBoard.tsx', 'ui/BuildMapGraph.tsx', 'ui/CosLog.tsx', 'ui/Offers.tsx', 'ui/ReviewAxes.tsx'];
+const LAZY = ['state/cosView.ts', 'state/frontier.ts', 'ui/cosFill.ts', 'ui/cos-css.ts', 'ui/CosBoard.tsx', 'ui/BuildMapGraph.tsx', 'ui/GraphDetail.tsx', 'ui/CosLog.tsx', 'ui/Offers.tsx', 'ui/ReviewAxes.tsx'];
 
 describe('CS1: nothing types without the user', () => {
   it.each([...STATE, ...LAZY])('%s sends nothing that types, and never names /model or /effort', (f) => {
