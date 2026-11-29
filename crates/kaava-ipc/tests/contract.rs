@@ -59,6 +59,8 @@ fn expected(name: &str) -> ClientMsg {
         "watch_spy" => ClientMsg::WatchSpy,
         "watch_spy_batched" => ClientMsg::WatchSpyBatched,
         "spy_detail" => ClientMsg::SpyDetail { session_id: 3, child: "a8f8f27e2f359095d".into() },
+        // What the desktop reads (the change-request plan, CM-A1), sent once after `welcome`.
+        "client_features" => ClientMsg::ClientFeatures { features: vec!["cos_changes".into()] },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -66,7 +68,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 35, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 36, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

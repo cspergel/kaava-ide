@@ -36,5 +36,6 @@
   { "name": "brief",        "json": { "type": "brief", "session_id": 3 } },
   { "name": "watch_spy",    "json": { "type": "watch_spy" } },
   { "name": "spy_detail",   "json": { "type": "spy_detail", "session_id": 3, "child": "a8f8f27e2f359095d" } },
-  { "name": "watch_spy_batched", "json": { "type": "watch_spy_batched" } }
+  { "name": "watch_spy_batched", "json": { "type": "watch_spy_batched" } },
+  { "name": "client_features", "json": { "type": "client_features", "features": ["cos_changes"] } }
 ]

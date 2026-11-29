@@ -56,6 +56,8 @@ describe("the companion's own messages (phone_msgs.json, lane P-B's)", () => {
     for (const m of allow.messages as Array<{ rule: string; json: { type: string } }>) rule.set(m.json.type, m.rule);
     const asks = [out.list(), out.loadState(), out.watchSignals(), out.watchReviews(), out.reviewOpen(2), out.reviewClose(2), out.watchCollisions(), out.watchUsage(), out.peekStart(3, 2), out.peekStop(3)];
     for (const m of asks) expect([m.type, rule.get(m.type)]).toEqual([m.type, 'read']);
+    // The desktop's reader handshake (CM-A1) is refused from the phone: it never sends it.
+    expect(rule.get('client_features')).toBe('refused');
     // And each ask is exactly a fixture's shape (the same keys).
     for (const m of asks) {
       const f = (allow.messages as Array<{ json: Record<string, unknown> }>).find((x) => x.json.type === m.type)!.json;

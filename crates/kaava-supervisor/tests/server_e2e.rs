@@ -233,6 +233,13 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     }
     send(&mut c, &mut sent, "spy_detail", get("spy_detail")).await;
     assert_eq!(c.expect(|m| matches!(m, ServerMsg::SpyDetail { .. })).await, ServerMsg::SpyDetail { session_id: 3, child: "a8f8f27e2f359095d".into(), tools: vec![] });
+    // What this client reads (CM-A1): no reply (it watches no plan to send again).
+    send(&mut c, &mut sent, "client_features", get("client_features")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("client_features was answered: {other:?}"),
+    }
 
     // Isolated sessions: pointed at a missing folder, the spawn is refused before anything starts;
     // an answer about a repository never asked about is refused, and writes nothing.

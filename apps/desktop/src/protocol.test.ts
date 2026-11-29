@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import clientFixtures from '../../../crates/kaava-ipc/fixtures/client_msgs.json';
 import serverFixtures from '../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import frameFixtures from '../../../crates/kaava-ipc/fixtures/output_frames.json';
-import { FEATURE_FOCUS, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
+import { CLIENT_READS, FEATURE_FOCUS, clientFeaturesMsg, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, UNAUTHORIZED, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg } from './protocol';
 import { spyMsg } from './spy';
+import { FEATURE_COS_CHANGES } from './state/cosChangeTypes';
 
 // The fixtures are shared with crates/kaava-ipc/tests/{contract,server_contract}.rs, which check that
 // the Rust side parses and produces exactly the same JSON and frames.
@@ -52,6 +53,8 @@ const built: Record<string, ClientMsg> = {
   watch_spy: spyMsg.watchSpy(),
   watch_spy_batched: spyMsg.watchSpyBatched(),
   spy_detail: spyMsg.spyDetail(3, 'a8f8f27e2f359095d'),
+  // What the desktop reads (CM-A1).
+  client_features: msg.clientFeatures(['cos_changes']),
 };
 
 describe('client messages', () => {
@@ -60,6 +63,18 @@ describe('client messages', () => {
   });
   it('serialize to the fixture JSON', () => {
     for (const f of clientFixtures) expect(JSON.parse(JSON.stringify(built[f.name])), f.name).toEqual(f.json);
+  });
+});
+
+describe('clientFeaturesMsg', () => {
+  it("names what this desktop reads of what the welcome offers, the contract's word", () => {
+    expect(CLIENT_READS).toEqual([FEATURE_COS_CHANGES]);
+    expect(clientFeaturesMsg(['plan', 'cos', 'cos_changes', 'mockups'])).toEqual(clientFixtures.find((f) => f.name === 'client_features')!.json);
+  });
+  it('is null when the welcome does not list `cos_changes`, or has no features at all', () => {
+    expect(clientFeaturesMsg(['plan', 'cos'])).toBeNull();
+    expect(clientFeaturesMsg([])).toBeNull();
+    expect(clientFeaturesMsg(undefined)).toBeNull();
   });
 });
 

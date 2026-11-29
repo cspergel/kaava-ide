@@ -71,6 +71,12 @@ describe('no network but the bridge (this origin)', () => {
     expect(sockets[0]).toMatch(/^assets\/index-/);
   });
 
+  // CM-A1: `client_features` is the desktop's alone (main.ts, once after `welcome`); the bridge
+  // refuses it from the phone (bridge_allow.json), so the phone's code never sends it.
+  it('never sends `client_features`: the word is in none of its built files', () => {
+    for (const [f, js] of appJs()) expect([f, js.includes('client_features')]).toEqual([f, false]);
+  });
+
   it("names no other origin anywhere in the built files (but Preact's XML namespaces, which are names, not requests)", () => {
     for (const [f, text] of Object.entries(m.text)) {
       const urls = (text.match(/\b(?:https?|wss?):\/\/[^\s"'`)]*/g) ?? []).filter((u) => !/^http:\/\/www\.w3\.org\/(2000\/svg|1999\/xhtml|1999\/xlink|1998\/Math\/MathML)$/.test(u));

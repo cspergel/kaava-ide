@@ -21,7 +21,7 @@ import '@xterm/xterm/css/xterm.css';
 import './design/tokens.css';
 import './styles.css';
 import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/theme';
-import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
+import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, clientFeaturesMsg, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
 import { chromeKey, stepTab, type AppAction } from './appkeys';
@@ -2021,6 +2021,12 @@ function onServer(m: ServerMsg): void {
   switch (m.type) {
     case 'welcome':
       features = m.features ?? [];
+      {
+        // What this desktop reads (the change-request plan, CM-A1), before any watch below: the
+        // plans then come in the new shape, not sent twice.
+        const reads = clientFeaturesMsg(features);
+        if (reads) send(reads);
+      }
       profilesLink.on = features.includes(FEATURE_PROFILES);
       modelLink.on = features.includes(FEATURE_PROJECT_MODEL);
       // The chips' words (each project's model and effort): every project with a setting.

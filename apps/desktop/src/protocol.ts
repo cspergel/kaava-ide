@@ -223,6 +223,8 @@ export type ClientMsg =
   | { type: 'reopen'; session_id: SessionId }
   | { type: 'spawn_isolated'; cwd: string; name?: string; cols: number; rows: number }
   | { type: 'ignore_worktrees'; path: string; add: boolean }
+  /** Once after `welcome`: the features of it this desktop reads (today `cos_changes`; CM-A1). */
+  | { type: 'client_features'; features: string[] }
   // The Spy (spy.ts).
   | SpyClientMsg
   // Repo watching (FEATURE_REPO): repo.ts.
@@ -457,6 +459,7 @@ export const msg = {
   /** `name`: the user's words for it; none (or empty) leaves it unnamed. */
   spawnIsolated: (cwd: string, name: string, cols: number, rows: number): ClientMsg => ({ type: 'spawn_isolated', cwd, ...(name ? { name } : {}), cols, rows }),
   ignoreWorktrees: (path: string, add: boolean): ClientMsg => ({ type: 'ignore_worktrees', path, add }),
+  clientFeatures: (features: string[]): ClientMsg => ({ type: 'client_features', features }),
 };
 
 /**
@@ -465,6 +468,24 @@ export const msg = {
  */
 export function focusMsg(features: readonly string[] | undefined, shown: SessionId | null): ClientMsg | null {
   return shown !== null && (features ?? []).includes(FEATURE_FOCUS) ? msg.focus(shown) : null;
+}
+
+/**
+ * The welcome features this desktop reads as well as is offered (CM-A1, `client_features`): with
+ * `cos_changes`, the supervisor sends `plan` with the `reopened` and `cancelled` states and the
+ * change-request fields (state/cosChangeTypes.ts `FEATURE_COS_CHANGES`); without this message, the
+ * older shape, and the Build Map's change marks never show.
+ */
+export const CLIENT_READS = ['cos_changes'] as const;
+
+/**
+ * The `client_features` to send once after a `welcome` (before the watches it sets up), or null
+ * when the supervisor offers none of what this desktop reads (an older one would answer it with an
+ * error). The phone never sends it: the bridge refuses it.
+ */
+export function clientFeaturesMsg(features: readonly string[] | undefined): ClientMsg | null {
+  const reads = CLIENT_READS.filter((f) => (features ?? []).includes(f));
+  return reads.length ? msg.clientFeatures(reads) : null;
 }
 
 type Obj = Record<string, unknown>;
