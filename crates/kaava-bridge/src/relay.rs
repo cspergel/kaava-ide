@@ -338,7 +338,7 @@ impl Relay {
             if !self.connected {
                 return FromPhone::Phone(json(&ServerMsg::Error { message: REFUSED_BY_PC.into() }));
             }
-            return FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: p.op, subscription: p.subscription, device: Some(device) })]);
+            return FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { device: Some(device), ..p })]);
         }
         if kaava_ipc::bridge::rule(&msg) != Rule::Read {
             // Refused, or an action sent outside `act`.
@@ -758,6 +758,7 @@ mod tests {
                 op: kaava_ipc::PushOp::Subscribe,
                 subscription: Some(kaava_ipc::PushSubscription { endpoint: "https://web.push.apple.com/x".into(), p256dh: "K".into(), auth: "A".into() }),
                 device: Some(d),
+                skip_linked: None,
             })])
         };
         // No device proven on this channel (pairing, or the handshake not done): refused.
@@ -766,7 +767,12 @@ mod tests {
         r.device = Some(dev());
         assert_eq!(r.from_phone(sub, false), not_allowed(), "before the handshake is complete");
         assert_eq!(r.from_phone(sub, true), want(dev()));
-        assert_eq!(r.from_phone(r#"{"type":"phone_push","op":"state"}"#, true), FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: kaava_ipc::PushOp::State, subscription: None, device: Some(dev()) })]));
+        assert_eq!(r.from_phone(r#"{"type":"phone_push","op":"state"}"#, true), FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: kaava_ipc::PushOp::State, subscription: None, device: Some(dev()), skip_linked: None })]));
+        // The skip switch passes the same way, with the channel's device.
+        assert_eq!(
+            r.from_phone(r#"{"type":"phone_push","op":"skip_linked","skip_linked":true,"device":{"id":"ph-someone-else","name":"Not me"}}"#, true),
+            FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { op: kaava_ipc::PushOp::SkipLinked, subscription: None, device: Some(dev()), skip_linked: Some(true) })])
+        );
         // Never as an action, never queued.
         let m: ClientMsg = serde_json::from_str(sub).unwrap();
         assert_eq!(r.from_phone(&act("p1", BasedKind::State, 0, m), true), act_refused("p1", ActRefusal::NotAllowed));
@@ -775,7 +781,7 @@ mod tests {
         // Send test is the desktop's.
         r.connected = true;
         assert_eq!(r.from_phone(r#"{"type":"phone_push_test","device_id":"plaintext-test"}"#, true), not_allowed());
-        let answer = ServerMsg::PhonePush(kaava_ipc::PhonePushState { key: "BK".into(), on: true, refused: None });
+        let answer = ServerMsg::PhonePush(kaava_ipc::PhonePushState { key: "BK".into(), on: true, refused: None, skip_linked: false });
         assert_eq!(r.from_supervisor(answer.clone()), vec![json(&answer)]);
     }
 

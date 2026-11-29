@@ -4542,7 +4542,11 @@ impl crate::notify::Host for SessionManager {
             (None, None) => None,
             (p, f) => Some((p.unwrap_or(0), f.unwrap_or(0))),
         });
-        Some(crate::notify::TabFacts { cwd, key, files, tests })
+        // A Needs you's push (the ACP plan's §2.7): what it waits for, the lead's tool, its link.
+        let tool = self.links.spy.lead_tool(id);
+        let waiting = tool.as_ref().and_then(|t| t.waiting.clone());
+        let link = self.links.remote.get(id);
+        Some(crate::notify::TabFacts { cwd, key, files, tests, waiting, tool: tool.map(|t| t.name), link })
     }
 }
 

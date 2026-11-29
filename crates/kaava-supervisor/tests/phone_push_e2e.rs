@@ -243,7 +243,13 @@ fn dev(id: &str) -> PhoneDevice {
 }
 
 async fn ask(b: &mut Client, op: PushOp, sub: Option<PushSubscription>, device: &str) -> PhonePushState {
-    b.send(&ClientMsg::PhonePush(PhonePush { op, subscription: sub, device: Some(dev(device)) })).await;
+    b.send(&ClientMsg::PhonePush(PhonePush { op, subscription: sub, device: Some(dev(device)), skip_linked: None })).await;
+    let ServerMsg::PhonePush(s) = b.expect(|m| matches!(m, ServerMsg::PhonePush(_))).await else { unreachable!() };
+    s
+}
+
+async fn skip(b: &mut Client, on: Option<bool>, device: &str) -> PhonePushState {
+    b.send(&ClientMsg::PhonePush(PhonePush { op: PushOp::SkipLinked, subscription: None, device: Some(dev(device)), skip_linked: on })).await;
     let ServerMsg::PhonePush(s) = b.expect(|m| matches!(m, ServerMsg::PhonePush(_))).await else { unreachable!() };
     s
 }
@@ -304,9 +310,9 @@ async fn a_paired_phone_subscribes_and_is_pushed_minimal_words_encrypted_and_rev
     let s = ask(&mut b, PushOp::Subscribe, Some(browser.subscription(endpoint.clone())), "ph-not-paired-00").await;
     assert_eq!((s.on, s.refused), (false, Some(PhonePushRefusal::Device)));
     // Not from the desktop's connection, and not from the role without a device.
-    pc.send(&ClientMsg::PhonePush(PhonePush { op: PushOp::Subscribe, subscription: Some(browser.subscription(endpoint.clone())), device: Some(dev(DEVICE)) })).await;
+    pc.send(&ClientMsg::PhonePush(PhonePush { op: PushOp::Subscribe, subscription: Some(browser.subscription(endpoint.clone())), device: Some(dev(DEVICE)), skip_linked: None })).await;
     assert!(error(&mut pc).await.contains("through the bridge only"));
-    b.send(&ClientMsg::PhonePush(PhonePush { op: PushOp::Subscribe, subscription: Some(browser.subscription(endpoint.clone())), device: None })).await;
+    b.send(&ClientMsg::PhonePush(PhonePush { op: PushOp::Subscribe, subscription: Some(browser.subscription(endpoint.clone())), device: None, skip_linked: None })).await;
     assert_eq!(error(&mut b).await, "not allowed for this role: device");
     // And Send test is the desktop's.
     b.send(&ClientMsg::PhonePushTest { device_id: DEVICE.into() }).await;
@@ -317,6 +323,15 @@ async fn a_paired_phone_subscribes_and_is_pushed_minimal_words_encrypted_and_rev
     let s = ask(&mut b, PushOp::Subscribe, Some(browser.subscription(endpoint.clone())), DEVICE).await;
     assert_eq!((s.on, s.refused, s.key.as_str()), (true, None, key.as_str()));
     pc.expect(|m| matches!(m, ServerMsg::PhoneDevices { devices } if devices.iter().any(|d| d.id == DEVICE && d.push.is_some()) && devices.iter().any(|d| d.id == OTHER && d.push.is_none()))).await;
+    // The skip switch (phone approvals): off by default, set per device, kept; a set without a
+    // value is refused; an unpaired device can't set one.
+    assert!(!s.skip_linked, "off by default");
+    let s = skip(&mut b, Some(true), DEVICE).await;
+    assert_eq!((s.on, s.skip_linked, s.refused), (true, true, None));
+    assert!(ask(&mut b, PushOp::State, None, DEVICE).await.skip_linked, "kept");
+    assert_eq!(skip(&mut b, None, DEVICE).await.refused, Some(PhonePushRefusal::Shape));
+    assert_eq!(skip(&mut b, Some(true), "ph-not-paired-00").await.refused, Some(PhonePushRefusal::Device));
+    assert!(!skip(&mut b, Some(false), DEVICE).await.skip_linked);
     let other = Browser::new(9);
     assert!(ask(&mut b, PushOp::Subscribe, Some(other.subscription(format!("http://127.0.0.1:{port}/push/gone"))), OTHER).await.on);
 
@@ -384,5 +399,182 @@ async fn a_paired_phone_subscribes_and_is_pushed_minimal_words_encrypted_and_rev
         for needle in [format!("{MARKER}-token"), sub.p256dh.clone(), sub.auth.clone()] {
             assert!(!bytes.windows(needle.len()).any(|w| w == needle.as_bytes()), "{needle} is plain in {f}");
         }
+    }
+}
+
+// ---- Phone approvals, the Claude path (the ACP plan's §2.7, Task X9; gates PA1, PA2, PA4) ----
+//
+// In process: the real Web Push hub (real encryption and VAPID, a real state database), a stand-in
+// session manager whose tabs' facts each case plants (the Spy's tool and waiting, the sealed link),
+// and the stand-in push service above. A Needs you takes 60 s settled in the real feed; here the
+// stand-in hands the hub's sink the trigger itself.
+
+mod approvals {
+    use std::collections::HashMap;
+
+    use kaava_ipc::{PushWait, TriggerKind, push::Trigger};
+    use kaava_supervisor::{
+        notify::{Host, TabFacts, triggers::Sink},
+        phone_push::Hub,
+        state::Store,
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Tabs {
+        sink: Mutex<Option<Sink>>,
+        tabs: Mutex<HashMap<SessionId, TabFacts>>,
+    }
+
+    impl Host for Tabs {
+        fn watch_triggers(&self, sink: Sink) -> u64 {
+            *self.sink.lock().unwrap() = Some(sink);
+            1
+        }
+        fn unwatch_triggers(&self, _: u64) {
+            *self.sink.lock().unwrap() = None;
+        }
+        fn push_facts(&self, id: SessionId) -> Option<TabFacts> {
+            self.tabs.lock().unwrap().get(&id).cloned()
+        }
+    }
+
+    impl Tabs {
+        fn fire(&self, session_id: SessionId, kind: TriggerKind) {
+            let sink = self.sink.lock().unwrap().clone().expect("the hub listens");
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            assert!(sink(Trigger { session_id, kind, at }));
+        }
+    }
+
+    /// The fields a push may carry, and nothing else.
+    const FIELDS: [&str; 6] = ["title", "body", "session", "tool", "kind", "link"];
+
+    fn link_cases() -> Vec<(String, bool)> {
+        let raw: serde_json::Value = serde_json::from_str(include_str!("../../kaava-ipc/fixtures/bridge_msgs.json")).unwrap();
+        raw["remote_link_cases"].as_array().unwrap().iter().map(|c| (c["url"].as_str().unwrap().to_owned(), c["ok"].as_bool().unwrap())).collect()
+    }
+
+    fn tab(n: u32, waiting: Option<&str>, tool: Option<&str>, link: Option<&str>) -> TabFacts {
+        // Each case its own project (the rate is one per project per 2 minutes); markers in its paths.
+        TabFacts {
+            cwd: Some(format!(r"C:\Users\{MARKER}\Work\P{n}")),
+            key: None,
+            files: vec![format!(r"C:\Users\{MARKER}\secret.rs")],
+            tests: None,
+            waiting: waiting.map(str::to_owned),
+            tool: tool.map(str::to_owned),
+            link: link.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_needs_you_names_the_tool_and_carries_only_a_good_link_and_the_skip_switch_skips_only_covered_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let (port, got, conns, server) = push_service().await;
+        let (mine, skipper) = (Browser::new(4), Browser::new(5));
+        let (sub_mine, sub_skip) = (mine.subscription(format!("http://127.0.0.1:{port}/push/mine")), skipper.subscription(format!("http://127.0.0.1:{port}/push/skipper")));
+        store
+            .exec(move |db| {
+                let wrap = db.wrap().unwrap();
+                for id in [DEVICE, OTHER] {
+                    phone::add(db, &*wrap, &BridgeDevice { id: id.into(), name: "Test iPhone".into(), suite: Suite::X25519, public: B64.encode([7u8; 32]) })?;
+                }
+                phone::push_set(db, &*wrap, DEVICE, &sub_mine)?;
+                phone::push_set(db, &*wrap, OTHER, &sub_skip)?;
+                // OTHER's skip switch is on (it is off by default: DEVICE's never was set).
+                assert!(phone::set_skip_linked(db, OTHER, true)?);
+                Ok(())
+            })
+            .unwrap();
+        let key = store
+            .exec(|db| {
+                let wrap = db.wrap().unwrap();
+                webpush::Vapid::from_secret(&phone::vapid(db, &*wrap)?)
+            })
+            .unwrap()
+            .public_b64();
+        let tabs = Arc::new(Tabs::default());
+        let hub = Hub::start_with(Arc::clone(&store), Arc::clone(&tabs) as Arc<dyn Host>, true, vec![Duration::from_millis(10); 2], true).await.unwrap();
+
+        let open = |n: usize| -> Vec<(&'static str, serde_json::Value)> {
+            got.lock().unwrap()[..n]
+                .iter()
+                .map(|g| {
+                    let (who, b) = if g.head.contains("/push/mine") { ("mine", &mine) } else { ("skipper", &skipper) };
+                    (who, opened(g, port, &key, b))
+                })
+                .collect()
+        };
+        let mut sent = 0;
+
+        // PA2: each link fixture as the session's sealed link. Only a good one is carried; the
+        // skipping device gets no push for a session with one (Claude's own covers it).
+        let cases = link_cases();
+        assert!(cases.iter().any(|c| c.1) && cases.iter().any(|c| !c.1));
+        for (i, (url, ok)) in cases.iter().enumerate() {
+            let n = i as u32 + 1;
+            tabs.tabs.lock().unwrap().insert(n, tab(n, Some("permission prompt"), Some("Bash"), Some(url)));
+            tabs.fire(n, TriggerKind::NeedsYou);
+            let want = if *ok { 1 } else { 2 };
+            sent += want;
+            wait_posts(&got, sent).await;
+            still(&got, sent, Duration::from_millis(150)).await;
+            for (who, p) in &open(sent)[sent - want..] {
+                assert_eq!(p["body"], format!("P{n} · a tab needs you · Bash"), "{url}");
+                assert_eq!((p["session"].as_u64(), p["tool"].as_str(), p["kind"].as_str()), (Some(n as u64), Some("Bash"), Some("permission")));
+                assert_eq!(p.get("link").and_then(|l| l.as_str()), ok.then_some(url.as_str()), "{url}");
+                if *ok {
+                    assert_eq!(*who, "mine", "the skip switch: no push to the skipping device for a covered session");
+                }
+            }
+        }
+
+        // PA1: the words and kinds, a hostile tool name left out; a session with no link reaches both.
+        let base = cases.len() as u32 + 1;
+        let long = "W".repeat(25);
+        let words = [
+            (Some("permission prompt"), Some("Bash; rm -rf ~ <img src=x>"), "needs you", None, Some(PushWait::Permission)),
+            (Some("permission prompt"), Some(long.as_str()), "needs you", None, Some(PushWait::Permission)),
+            (Some("input needed"), Some("AskUserQuestion"), "has a question", None, Some(PushWait::Question)),
+            (Some("plan approval"), Some("ExitPlanMode"), "needs you", None, Some(PushWait::Dialog)),
+            (None, Some("Edit"), "needs you", None, None),
+            (Some("permission prompt"), Some("WebFetch"), "needs you · WebFetch", Some("WebFetch"), Some(PushWait::Permission)),
+        ];
+        for (i, (waiting, tool, says, sent_tool, kind)) in words.iter().enumerate() {
+            let n = base + i as u32;
+            tabs.tabs.lock().unwrap().insert(n, tab(n, *waiting, *tool, None));
+            tabs.fire(n, TriggerKind::NeedsYou);
+            sent += 2;
+            wait_posts(&got, sent).await;
+            for (_, p) in &open(sent)[sent - 2..] {
+                assert_eq!(p["body"], format!("P{n} · a tab {says}"));
+                assert_eq!(p.get("tool").and_then(|t| t.as_str()), *sent_tool);
+                assert_eq!(p.get("kind").cloned(), kind.map(|k| serde_json::to_value(k).unwrap()));
+                assert!(p.get("link").is_none(), "no link: none sent");
+            }
+        }
+        // A Done names no tool and carries no link, even for a session with one; the skipping device gets it.
+        let n = base + words.len() as u32;
+        tabs.tabs.lock().unwrap().insert(n, tab(n, Some("permission prompt"), Some("Bash"), Some("https://claude.ai/code/session_01AbC?from=cli")));
+        tabs.fire(n, TriggerKind::Done);
+        sent += 2;
+        wait_posts(&got, sent).await;
+        for (_, p) in &open(sent)[sent - 2..] {
+            assert_eq!(p, &serde_json::json!({ "title": "Kaava", "body": format!("P{n} · a tab Done"), "session": n }));
+        }
+
+        // Every payload: only the known fields, and never a marker (no command, path, title or prompt).
+        for (_, p) in open(sent) {
+            assert!(p.as_object().unwrap().keys().all(|k| FIELDS.contains(&k.as_str())), "{p}");
+            assert!(!p.to_string().contains(MARKER), "{p}");
+        }
+        // PA4: no new egress. Every connection went to the one push service, one per push.
+        still(&got, sent, Duration::from_millis(200)).await;
+        assert_eq!(conns.load(std::sync::atomic::Ordering::SeqCst), sent, "one connection per push, to the push service only");
+        drop(hub);
+        server.abort();
     }
 }

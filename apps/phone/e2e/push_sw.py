@@ -11,7 +11,13 @@ Chromium only (WebKit isn't installed and isn't downloaded); loopback only; ever
   worker once it has decrypted them. The worker must show exactly their title and words, tagged by
   session, with the session in its data; a payload it can't read still shows one plain notification.
 - Taps one (a `notificationclick` dispatched in the worker): the open page is told that session.
-- Any request to anything but this origin fails the run.
+- PA3 (phone approvals, the ACP plan's §2.7): a Needs you with a Remote Control link. Its link is
+  never shown; one tap makes exactly one `openWindow`, to the link. Where the browser hands off (a
+  tap with the user's activation), one new page at the link and no other window; where it refuses
+  (a dispatched tap has no user activation), the app's own page is told the session with Open in
+  Claude first, and no window opens. claude.ai is never reached: the link's page is answered here.
+- Any other request to anything but this origin fails the run.
+- Headless always: no window ever appears.
 """
 import functools
 import http.server
@@ -69,12 +75,16 @@ def main() -> int:
         try:
             with sync_playwright() as pw:
                 # The new headless mode (the same Chromium build): its headless shell reports notifications denied.
-                browser = pw.chromium.launch(channel="chromium")
+                browser = pw.chromium.launch(channel="chromium", headless=True)
                 try:
                     context = browser.new_context()
                     context.set_default_timeout(T * 1000)
                     context.grant_permissions(["notifications"], origin=origin)
-                    context.on("request", lambda r: None if r.url.startswith(origin + "/") or r.url.startswith(f"ws://127.0.0.1:{port}/") else outside.append(r.url))
+                    link = payload("needs_you_permission")["link"]
+                    handed: list[str] = []
+                    # The link's page is answered here: nothing reaches claude.ai.
+                    context.route("https://claude.ai/**", lambda route: (handed.append(route.request.url), route.fulfill(status=200, content_type="text/html", body="stand-in")))
+                    context.on("request", lambda r: None if r.url.startswith(origin + "/") or r.url.startswith(f"ws://127.0.0.1:{port}/") or r.url == link else outside.append(r.url))
                     page = context.new_page()
                     page.on("websocket", lambda ws: None if ws.url.startswith(f"ws://127.0.0.1:{port}/") else outside.append(ws.url))
                     cdp = context.new_cdp_session(page)
@@ -121,6 +131,40 @@ def main() -> int:
                     got = until(lambda: page.evaluate("window.__opened"), "the page told of the tap")
                     assert got == [{"type": "kaava-open", "session": 7}], got
                     until(lambda: not [n for n in notes() if n["tag"] == "kaava-7"], "the tapped notification closed")
+
+                    # PA3: a Needs you with a link. The words name the tool; the link is in the data only.
+                    page.evaluate("window.__opened = []")
+                    push(json.dumps(payload("needs_you_permission")))
+                    needs = until(lambda: [n for n in notes() if n["tag"] == "kaava-3"], "the Needs you notification")
+                    assert [(n["title"], n["body"]) for n in needs] == [("Kaava", "App · S03 needs you · Bash")], needs
+                    assert needs[0]["data"] == {"session": 3, "kind": "permission", "link": link}, needs
+                    assert "claude.ai" not in needs[0]["title"] + needs[0]["body"]
+                    pages_before = len(context.pages)
+                    # Count the worker's openWindow calls, then tap once.
+                    worker.evaluate(
+                        "self.__ow = []; const ow = self.clients.openWindow.bind(self.clients); self.clients.openWindow = (u) => { self.__ow.push(u); return ow(u); };"
+                        " self.registration.getNotifications({ tag: 'kaava-3' }).then(([n]) => self.dispatchEvent(new NotificationEvent('notificationclick', { notification: n })))"
+                    )
+                    until(lambda: not [n for n in notes() if n["tag"] == "kaava-3"], "the Needs you notification closed")
+                    calls = until(lambda: worker.evaluate("self.__ow.length ? self.__ow : null"), "the tap's openWindow")
+                    time.sleep(1.0)
+                    calls = worker.evaluate("self.__ow")
+                    told = page.evaluate("window.__opened")
+                    new_pages = context.pages[pages_before:]
+                    if new_pages:
+                        # Handed off: one page, at the link; the app was told nothing.
+                        assert calls == [link], calls
+                        assert [p.url for p in new_pages] == [link], [p.url for p in new_pages]
+                        assert handed == [link] and told == [], (handed, told)
+                        pa3 = "handed off: one page at the link"
+                    else:
+                        # Refused (no user activation for a dispatched tap): one try at the link, then the
+                        # app's page told the session with Open in Claude first; no window, nothing fetched.
+                        assert calls == [link], calls
+                        assert told == [{"type": "kaava-open", "session": 3, "claude": True}], told
+                        assert handed == [], handed
+                        pa3 = "not handed off: the app told, Open in Claude first"
+                    print(f"push_sw: PA3 {pa3}")
                 finally:
                     browser.close()
         finally:
@@ -129,7 +173,7 @@ def main() -> int:
     if outside:
         print(f"FAIL: requests outside this origin: {outside}")
         return 1
-    print("push_sw: PASS (6 checks: words exact, test words, no extra field, plain for unreadable, tap tells the page, tap closes)")
+    print("push_sw: PASS (7 checks: words exact, test words, no extra field, plain for unreadable, tap tells the page, tap closes, PA3 one tap one window)")
     return 0
 
 

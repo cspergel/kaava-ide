@@ -24,5 +24,5 @@ export type { ReviewMark, ReviewServerMsg } from '../../desktop/src/review';
 export { segment, clock } from '../../desktop/src/state/usage';
 export { checkUsage } from '../../desktop/src/usage-check';
 export type { UsageState } from '../../desktop/src/usage';
-export { minimal } from '../../desktop/src/osNotify';
+export { minimal, needsYou, toolOk } from '../../desktop/src/osNotify';
 export type { ReceiptState, ReceiptReason } from '../../desktop/src/compose';

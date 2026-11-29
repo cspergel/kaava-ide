@@ -105,6 +105,12 @@ export interface PhoneSession {
   resume?: { conversation: string; folder: string };
   /** Its own Remote Control link (Open in Claude), of the strict shape. */
   remote?: string;
+  /**
+   * While it needs you and its agent waits (the Spy's lead tool, `waiting`; phone approvals): what
+   * for, the tool, and its command's first line (agent text: shown inside the app only, with any
+   * hidden character made visible; never in a push).
+   */
+  waiting?: { kind: 'permission' | 'question' | 'dialog'; tool: string; command?: string };
   /** Started or resumed from a phone: the device's name. */
   fromPhone?: string;
   /** Its folder (the Build Map's plan is watched by it). */
@@ -184,6 +190,8 @@ export class PhoneModel {
   optionsRev = 0;
   /** Each session's Remote Control link (`remote_link`, already of the strict shape). */
   private remote = new Map<SessionId, string>();
+  /** Each session's lead tool call now, while its agent waits (the Spy's `spy`). */
+  private waits = new Map<SessionId, { name: string; target?: string; waiting: string }>();
   /** The messages this phone sent, by session: the latest one's latest receipt. */
   private receipts = new Map<SessionId, PhoneReceipt>();
   /** The Build Map's plans, by project. */
@@ -258,6 +266,7 @@ export class PhoneModel {
           this.facts.delete(id);
           this.marks.delete(id);
           this.remote.delete(id);
+          this.waits.delete(id);
           this.revs.delete(id);
           this.receipts.delete(id);
           this.status.apply({ type: 'removed', at: now, session: id });
@@ -302,6 +311,13 @@ export class PhoneModel {
       case 'usage':
         if (checkUsage(m.usage)) this.usage = m.usage;
         return;
+      // The Spy: only what the lead waits on (the waiting card); the rest is the PC's rail's.
+      case 'spy':
+        this.spyLead(m.session_id, m.spy.lead.tool);
+        return;
+      case 'spies':
+        for (const s of m.spies) this.spyLead(s.session_id, s.spy.lead.tool);
+        return;
       case 'peek':
         if (this.peekOpen === m.session_id) this.peekFrame = { session: m.session_id, screen: m.screen };
         return;
@@ -325,6 +341,11 @@ export class PhoneModel {
       default:
         return;
     }
+  }
+
+  private spyLead(id: SessionId, tool: { name: string; target?: string; waiting?: string } | undefined): void {
+    if (tool && typeof tool.waiting === 'string') this.waits.set(id, { name: tool.name, ...(tool.target !== undefined ? { target: tool.target } : {}), waiting: tool.waiting });
+    else this.waits.delete(id);
   }
 
   /** The channel ended at `now`: the last workspace stays, greyed, with the bridge's last word or none. */
@@ -436,6 +457,7 @@ export class PhoneModel {
         ...(this.revs.has(f.id) ? { rev: this.revs.get(f.id)! } : {}),
         ...(resumable.has(f.id) && !f.alive ? { resume: { conversation: resumable.get(f.id)!.conversation_id, folder: resumable.get(f.id)!.folder } } : {}),
         ...(this.remote.has(f.id) ? { remote: this.remote.get(f.id)! } : {}),
+        ...(v.state === 'needsYou' && this.waits.has(f.id) ? { waiting: waitingOf(this.waits.get(f.id)!) } : {}),
         ...(f.fromPhone !== undefined ? { fromPhone: f.fromPhone } : {}),
         ...(f.cwd !== undefined ? { cwd: f.cwd } : {}),
         ...(this.receipts.has(f.id) ? { message: this.receipts.get(f.id)! } : {}),
@@ -497,4 +519,18 @@ export function linkWords(link: Link, clock: (at: number) => string = desktopClo
     case 'version':
       return link.words;
   }
+}
+
+/**
+ * Agent text made safe to show as it is (AX9's rule): control, zero-width and bidi characters as
+ * visible `\u{…}` escapes, so what is shown is what the agent would run.
+ */
+export function visibleText(t: string): string {
+  return t.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+}
+
+/** A waiting lead tool as the card shows it: the kind (the push's rule), the tool, its command. */
+function waitingOf(w: { name: string; target?: string; waiting: string }): NonNullable<PhoneSession['waiting']> {
+  const kind = w.waiting.trim() === 'permission prompt' ? 'permission' : w.waiting.trim() === 'input needed' ? 'question' : 'dialog';
+  return { kind, tool: visibleText(w.name), ...(w.target ? { command: visibleText(w.target) } : {}) };
 }

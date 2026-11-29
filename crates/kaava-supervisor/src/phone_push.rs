@@ -14,6 +14,14 @@
 //!   endpoint's origin only. Per device, the channels' rate: one per project per 2 minutes, 30 an
 //!   hour; a repeat is dropped, never queued. Up to 3 tries, as the channels. A push service's 404 or
 //!   410 (the subscription is gone) deletes it.
+//! - **A Needs you** (the ACP plan's §2.7, phone approvals) also names what it waits for and the
+//!   lead's tool, from the Spy ("App · S03 needs you · Bash"; a tool name not of
+//!   [`kaava_ipc::push_tool_ok`]'s shape is left out), and carries the session's Remote Control link
+//!   (`link`, never shown) only when it passes [`kaava_ipc::bridge::remote_link_matches`] here, at
+//!   send time. The command is never in a push: the phone shows it inside the app, over the channel.
+//!   Kaava answers nothing: the phone's tap only opens the link.
+//! - **The skip switch** ([`kaava_ipc::PushOp::SkipLinked`], per device, off by default): while on,
+//!   that device gets no Needs you for a session with a link (Claude's own push covers the dialog).
 //! - **Off is zero:** while Phone is off or no device has a subscription there is no HTTP client, no
 //!   sink on the trigger feed and no task.
 //! - **Revoke and Unpair all** delete the device's subscription (`state/phone.rs`, then
@@ -30,7 +38,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use kaava_ipc::{DevicePush, PairRefusal, PhonePush, PhonePushRefusal, PhonePushState, PushLast, PushLevel, PushOp, PushPayload, PushState, PushSubscription, ServerMsg, TriggerKind, push::Trigger};
+use kaava_ipc::{DevicePush, PairRefusal, PhonePush, PhonePushRefusal, PhonePushState, PushLast, PushLevel, PushOp, PushPayload, PushState, PushSubscription, ServerMsg, TriggerKind, bridge::remote_link_matches, push::Trigger};
 
 use crate::{
     backlog::Backlog,
@@ -55,6 +63,8 @@ struct Sub {
 #[derive(Default)]
 struct St {
     subs: BTreeMap<String, Sub>,
+    /// The devices whose skip switch is on (`state/phone.rs`'s `skip_linked`).
+    skip: std::collections::BTreeSet<String>,
     /// Phone is on (the `phone` setting).
     phone: bool,
     sink: Option<u64>,
@@ -85,14 +95,14 @@ impl Hub {
 
     /// As [`Self::start`], with other waits between tries, and whether loopback endpoints are a test's.
     pub async fn start_with(store: Arc<Store>, host: Arc<dyn Host>, phone_on: bool, backoff: Vec<Duration>, test: bool) -> Result<Arc<Self>> {
-        let kept = store
+        let (kept, skip) = store
             .exec_async(|db| {
                 let wrap = db.wrap().ok_or_else(|| anyhow!("state.db is read-only"))?;
-                phone::push_list(db, &*wrap)
+                Ok((phone::push_list(db, &*wrap)?, phone::skip_linked(db)?))
             })
             .await?;
         let subs = kept.into_iter().map(|(id, sub, since)| (id, Sub { sub, since, rate: Rate::default(), last: None })).collect();
-        let hub = Arc::new_cyclic(|me| Hub { store, host, st: Mutex::new(St { subs, phone: phone_on, sink: None, egress: None }), me: me.clone(), rt: tokio::runtime::Handle::try_current().ok(), backoff, test, on_change: OnceLock::new(), in_flight: AtomicUsize::new(0) });
+        let hub = Arc::new_cyclic(|me| Hub { store, host, st: Mutex::new(St { subs, skip, phone: phone_on, sink: None, egress: None }), me: me.clone(), rt: tokio::runtime::Handle::try_current().ok(), backoff, test, on_change: OnceLock::new(), in_flight: AtomicUsize::new(0) });
         hub.refresh();
         Ok(hub)
     }
@@ -170,8 +180,18 @@ impl Hub {
 
     /// Unpair all: every subscription goes.
     pub fn forget_all(&self) {
-        self.lock().subs.clear();
+        let mut st = self.lock();
+        st.subs.clear();
+        st.skip.clear();
+        drop(st);
         self.refresh();
+    }
+
+    /// Device `id` was revoked (the pairing hub's): its subscription and its skip switch went with
+    /// its row.
+    pub fn revoked(&self, id: &str) {
+        self.lock().skip.remove(id);
+        self.forget(id);
     }
 
     async fn vapid(&self) -> Result<Vapid> {
@@ -190,8 +210,10 @@ impl Hub {
     /// [`kaava_ipc::ClientMsg::PhonePush`], from the bridge's role with a valid device (`server.rs`
     /// checked both): the answer goes to `b`.
     pub async fn op(&self, b: &Arc<Backlog>, p: PhonePush) {
+        let skip_of = |me: &Self, id: Option<&str>| id.is_some_and(|id| me.lock().skip.contains(id));
+        let dev_id = p.device.as_ref().map(|d| d.id.clone());
         let reply = |on: bool, refused: Option<PhonePushRefusal>, key: String| {
-            b.send(ServerMsg::PhonePush(PhonePushState { key, on, refused }));
+            b.send(ServerMsg::PhonePush(PhonePushState { key, on, refused, skip_linked: skip_of(self, dev_id.as_deref()) }));
         };
         let key = match self.vapid().await {
             Ok(v) => v.public_b64(),
@@ -211,6 +233,27 @@ impl Hub {
         let on_now = |me: &Self| me.lock().subs.contains_key(&id);
         match p.op {
             PushOp::State => reply(on_now(self), None, key),
+            PushOp::SkipLinked => {
+                let Some(on) = p.skip_linked else { return reply(on_now(self), Some(PhonePushRefusal::Shape), key) };
+                let kept = {
+                    let id = id.clone();
+                    self.store.exec_async(move |db| phone::set_skip_linked(db, &id, on)).await
+                };
+                match kept {
+                    Ok(true) => {
+                        let mut st = self.lock();
+                        if on {
+                            st.skip.insert(id.clone());
+                        } else {
+                            st.skip.remove(&id);
+                        }
+                        drop(st);
+                        reply(on_now(self), None, key)
+                    }
+                    Ok(false) => reply(false, Some(PhonePushRefusal::Device), key),
+                    Err(_) => reply(on_now(self), Some(PhonePushRefusal::Store), key),
+                }
+            }
             PushOp::Unsubscribe => {
                 let gone = {
                     let id = id.clone();
@@ -287,7 +330,7 @@ impl Hub {
             Go::Send => {}
         }
         let m = levels::message(Event::Test, &Facts::default(), PushLevel::Minimal);
-        self.send(device_id, &PushPayload { title: m.title.into(), body: m.text, session: None }, Urgency::Normal).await;
+        self.send(device_id, &PushPayload::words(m.title, m.text, None), Urgency::Normal).await;
     }
 
     fn spawn_deliver(&self, t: Trigger) {
@@ -296,12 +339,20 @@ impl Hub {
         rt.spawn(async move { me.deliver(t).await });
     }
 
-    /// The payload for trigger `t`: the Minimal words and the session, nothing else.
+    /// The payload for trigger `t`: the Minimal words and the session; for a Needs you, also what
+    /// it waits for, the tool its words name, and the session's link if it passes the check now.
+    /// Nothing else (no command, path, title or prompt).
     pub async fn payload(&self, t: &Trigger) -> Option<PushPayload> {
         let tab = self.host.push_facts(t.session_id)?;
-        let facts = Facts { project: words::folder_name(tab.cwd.as_deref()), chip: notify::chip(&self.store, tab.key).await, ..Facts::default() };
-        let m = levels::message(Event::Trigger(t.kind), &facts, PushLevel::Minimal);
-        Some(PushPayload { title: m.title.into(), body: m.text, session: Some(t.session_id) })
+        let (project, chip) = (words::folder_name(tab.cwd.as_deref()), notify::chip(&self.store, tab.key).await);
+        if t.kind == TriggerKind::NeedsYou {
+            let (body, kind, tool) = words::needs_you(&project, chip, tab.waiting.as_deref(), tab.tool.as_deref());
+            // Checked again here, whatever kept it: only Remote Control's own shape is ever sent.
+            let link = tab.link.filter(|l| remote_link_matches(l));
+            return Some(PushPayload { title: "Kaava".into(), body, session: Some(t.session_id), tool, kind, link });
+        }
+        let m = levels::message(Event::Trigger(t.kind), &Facts { project, chip, ..Facts::default() }, PushLevel::Minimal);
+        Some(PushPayload::words(m.title, m.text, Some(t.session_id)))
     }
 
     /// Trigger `t` to every device with a subscription, each within its rate.
@@ -313,7 +364,10 @@ impl Hub {
             if !st.phone {
                 return;
             }
-            st.subs.iter_mut().filter_map(|(id, s)| s.rate.take(Some(&project), t.at).then(|| id.clone())).collect()
+            // The skip switch: a device that asked gets no Needs you that Claude's own push covers.
+            let covered = t.kind == TriggerKind::NeedsYou && payload.link.is_some();
+            let St { subs, skip, .. } = &mut *st;
+            subs.iter_mut().filter(|(id, _)| !(covered && skip.contains(*id))).filter_map(|(id, s)| s.rate.take(Some(&project), t.at).then(|| id.clone())).collect()
         };
         let urgency = if t.kind == TriggerKind::Done { Urgency::Normal } else { Urgency::High };
         for id in devices {

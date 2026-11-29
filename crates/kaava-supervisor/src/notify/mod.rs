@@ -62,6 +62,13 @@ pub struct TabFacts {
     pub key: Option<String>,
     pub files: Vec<String>,
     pub tests: Option<(u32, u32)>,
+    /// What its agent waits for (the Spy's `ToolNow.waiting`: Claude's `waitingFor`), if anything.
+    pub waiting: Option<String>,
+    /// The lead's tool now (the Spy's `ToolNow.name`).
+    pub tool: Option<String>,
+    /// Its Remote Control link (CP13), already of `remote_link_matches`'s shape. Only the phone's
+    /// push carries it (checked again at send), never in any words.
+    pub link: Option<String>,
 }
 
 /// The desktop's chip for the tab whose key is `key`, from its saved layout's `chips`.
@@ -196,7 +203,8 @@ impl Push {
     /// Tab `t`'s message through every live channel, each at its level and within its rate.
     async fn deliver(self: Arc<Self>, t: Trigger) {
         let Some(tab) = self.host.push_facts(t.session_id) else { return };
-        let facts = Facts { project: words::folder_name(tab.cwd.as_deref()), chip: chip(&self.store, tab.key).await, files: tab.files, tests: tab.tests };
+        // ntfy's and the webhook's words stay as they were: the tool is the phone's (ACP plan §2.7).
+        let facts = Facts { project: words::folder_name(tab.cwd.as_deref()), chip: chip(&self.store, tab.key).await, files: tab.files, tests: tab.tests, ..Facts::default() };
         let kinds: Vec<PushKind> = {
             let mut st = self.lock();
             let (h, m) = crate::state::keys::local_hour_minute(t.at as i64);

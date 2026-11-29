@@ -348,6 +348,8 @@ As the adapters plan (§5): scratch state (`KAAVA_TEST=1`), `$env:CARGO_TARGET_D
 
 **Tests:** PA1–PA4; a session with no link; a link that fails the check at send and again in the worker. **1.5 h.**
 
+*As built (2026-11-29):* `PushPayload` gained `tool?`, `kind?` (`permission | question | dialog`) and `link?`, only on a Needs you; Done and Failed are as before, and ntfy, the webhook and the Windows toast keep their words. The skip switch is `phone_push { op: skip_linked, skip_linked }`, answered with `skip_linked: true` while on; it is kept in the `settings` row `phone_push_skip_linked` (device ids only), and Revoke and Unpair all clear it. While on, that phone gets no Needs you for a session whose push would carry a link. The phone now sends `watch_spy` when the PC lists `spy`, for the waiting card only. Agent text in the card shows hidden characters as `\u{…}`. In headless Chromium a dispatched tap has no user activation, so PA3 checks one `openWindow` to the link and then the fallback (the app told, Open in Claude first, no window). H-PA1 checks the real hand-off.
+
 #### Task X10: Gates, docs and the hands-on rounds
 - AA1–AA12 and PA1–PA4, 4 rounds alternated.
 - DESIGN §2 and §13: ACP tabs, no provider logos.

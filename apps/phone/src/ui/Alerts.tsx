@@ -8,6 +8,9 @@
 //   encrypted channel (`phone_push { op: subscribe }`); the PC answers whether it kept it.
 // - **Turn off** drops the browser's subscription and tells the PC (`op: unsubscribe`).
 // - Nothing is sent while the channel is down: the buttons are off, and say why.
+// - **Skip when Claude covers it** (phone approvals; off by default, this phone only): while on, the PC
+//   sends this phone no Needs you for a session with Remote Control on, whose dialog Claude's own push
+//   ("Push when actions required") already names. Kaava's Done and Failed still come.
 import { useEffect, useState } from 'preact/hooks';
 import { pushOut, type PushRefusal, type PushSubscriptionJson } from '../alerts';
 import type { Phone } from '../phone';
@@ -140,6 +143,15 @@ export function Alerts({ phone, env }: { phone: Phone; env?: PushEnv }) {
         }
       });
   };
+  const toggleSkip = (): void => {
+    if (!state || !live) return;
+    setBusy(true);
+    setWords(null);
+    if (!phone.sendPush(pushOut.skipLinked(state.skip_linked !== true))) {
+      setBusy(false);
+      setWords("Not sent: the PC isn't connected.");
+    }
+  };
   return (
     <section class="alerts" aria-labelledby="g-alerts">
       <h2 id="g-alerts">Alerts</h2>
@@ -155,6 +167,12 @@ export function Alerts({ phone, env }: { phone: Phone; env?: PushEnv }) {
           Turn on alerts
         </button>
       )}
+      {state?.on ? (
+        <label class="skip">
+          <input type="checkbox" checked={state.skip_linked === true} disabled={!live || busy} onChange={toggleSkip} />{' '}
+          Skip Kaava's Needs you when Claude's own push covers it (a session with Remote Control on)
+        </label>
+      ) : null}
       {words ? <p class="note">{words}</p> : null}
     </section>
   );

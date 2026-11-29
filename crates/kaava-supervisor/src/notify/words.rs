@@ -7,7 +7,7 @@
 //! `fixtures/push_words.json` holds the cases both sides read (`ui/Push.test.tsx` too), so the
 //! two can't drift apart.
 
-use kaava_ipc::TriggerKind;
+use kaava_ipc::{PushWait, TriggerKind, push_tool_ok};
 
 /// What a tab's words say: the project's name, its chip (if the desktop has one), its state.
 pub fn minimal(project: &str, chip: Option<u32>, kind: TriggerKind) -> String {
@@ -23,6 +23,26 @@ pub fn minimal(project: &str, chip: Option<u32>, kind: TriggerKind) -> String {
         TriggerKind::Unknown => "changed",
     };
     format!("{project} · {tab} {state}")
+}
+
+/// A Needs you's words (the ACP plan's §2.7, phone approvals), from what the Spy knows: Claude's
+/// `waitingFor` and the lead's tool now. A permission prompt names the tool ("App · S03 needs you ·
+/// Bash"), a question says so ("App · S04 has a question"), any other wait is "needs you". A tool
+/// name not of [`push_tool_ok`]'s shape is left out. Never the command, a path or a title. The same
+/// rule as `osNotify.ts`'s `needsYou` (`fixtures/push_words.json`'s `needs`).
+///
+/// Returns the words, the waiting kind, and the tool the words name.
+pub fn needs_you(project: &str, chip: Option<u32>, waiting: Option<&str>, tool: Option<&str>) -> (String, Option<PushWait>, Option<String>) {
+    let base = minimal(project, chip, TriggerKind::NeedsYou);
+    let kind = PushWait::of(waiting);
+    match kind {
+        Some(PushWait::Permission) => match tool.filter(|t| push_tool_ok(t)) {
+            Some(t) => (format!("{base} · {t}"), kind, Some(t.to_owned())),
+            None => (base, kind, None),
+        },
+        Some(PushWait::Question) => (format!("{} has a question", base.strip_suffix(" needs you").unwrap_or(&base)), kind, None),
+        _ => (base, kind, None),
+    }
 }
 
 /// `C:\Work\App\` tidied as `state/projects.ts` does: `\` separators, no doubled or trailing one
@@ -93,6 +113,15 @@ mod tests {
             };
             let chip = c["chip"].as_u64().map(|n| n as u32);
             assert_eq!(minimal(c["project"].as_str().unwrap(), chip, kind), c["body"].as_str().unwrap(), "{c}");
+        }
+        let needs = raw["needs"].as_array().unwrap();
+        assert!(needs.len() >= 8);
+        for c in needs {
+            let chip = c["chip"].as_u64().map(|n| n as u32);
+            let (body, kind, tool) = needs_you(c["project"].as_str().unwrap(), chip, c["waiting"].as_str(), c["tool"].as_str());
+            assert_eq!(body, c["body"].as_str().unwrap(), "{c}");
+            assert_eq!(kind.map(|k| serde_json::to_value(k).unwrap()), c.get("kind").filter(|k| !k.is_null()).cloned(), "{c}");
+            assert_eq!(tool.as_deref(), c["sent_tool"].as_str(), "{c}");
         }
         for c in raw["folders"].as_array().unwrap() {
             assert_eq!(folder_name(c["folder"].as_str()), c["name"].as_str().unwrap(), "{c}");

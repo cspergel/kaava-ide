@@ -42,6 +42,8 @@ const WATCHES: ReadonlyArray<[feature: string, msg: OutMsg]> = [
   ['review', out.watchReviews()],
   ['collisions', out.watchCollisions()],
   ['usage', out.watchUsage()],
+  // Phone approvals: what a waiting session waits on ("Waiting: permission · Bash · `…`").
+  ['spy', out.watchSpy()],
   // Open in Claude: the sessions' Remote Control links.
   ['remote_link', starts.watchLinks()],
   // Start from phone: what the PC lets this phone start (answered again when the setting changes).
@@ -135,8 +137,13 @@ export interface Phone {
   push: ReadonlySignal<PushState | null>;
   /** Sends one `phone_push` while the channel is live; false (nothing sent) otherwise. */
   sendPush(m: PushOut): boolean;
-  /** A tapped notification asks for session `id`: its screen opens once the PC has named it. */
-  openWhenKnown(id: SessionId): void;
+  /**
+   * A tapped notification asks for session `id`: its screen opens once the PC has named it.
+   * `claude`: a Needs you's tap that didn't hand off to Claude: its screen shows Open in Claude first.
+   */
+  openWhenKnown(id: SessionId, claude?: boolean): void;
+  /** The session whose screen shows Open in Claude first and focused (a Needs you's tap), or null. */
+  claudeFirst: ReadonlySignal<SessionId | null>;
   /** The channel couldn't be opened: "PC unreachable since". */
   unreachable(): void;
   /** Closes the channel (Unpair on the phone). */
@@ -163,6 +170,7 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
   const sheet = signal<Sheet | null>(null);
   const drafts = signal<ReadonlyMap<SessionId, string>>(new Map());
   const push = signal<PushState | null>(null);
+  const claudeFirst = signal<SessionId | null>(null);
   /** A tapped notification's session, until the PC names it. */
   let wantOpen: SessionId | null = null;
   let acted = 0;
@@ -432,24 +440,27 @@ export function createPhone(deps: PhoneDeps = {}): Phone {
   };
 
   return {
-    view, open, review, peek, reviewing, peeking, model, clock, attach, sheet, drafts, sheetStale, push,
+    view, open, review, peek, reviewing, peeking, model, clock, attach, sheet, drafts, sheetStale, push, claudeFirst,
     sendPush: (m) => {
       if (!transport || !live) return false;
       send(m);
       return true;
     },
-    openWhenKnown: (id) => {
+    openWhenKnown: (id, claude = false) => {
+      claudeFirst.value = claude ? id : null;
       if (view.peek().sessions.has(id)) {
         open.value = id;
         wantOpen = null;
       } else wantOpen = id;
     },
     openSession: (id) => {
+      if (claudeFirst.peek() !== id) claudeFirst.value = null;
       open.value = id;
     },
     back: () => {
       hideReview();
       stopPeek();
+      claudeFirst.value = null;
       open.value = null;
     },
     showReview: (id) => {

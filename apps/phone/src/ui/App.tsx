@@ -12,7 +12,7 @@
 //
 // Accessible by default: every state is a word, never a colour or a glyph alone (the glyphs are
 // aria-hidden); tap targets are at least 44 px; the channel's state is a live region; no motion.
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, Ref } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Link } from '../channel/run';
 import { linkWords, type PhoneSession, type WorkspaceView } from '../model';
@@ -312,7 +312,11 @@ const reviewable = (s: PhoneSession, v: WorkspaceView): boolean =>
 function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: WorkspaceView }) {
   // A new screen: its heading takes the focus, so a screen reader starts there.
   const heading = useRef<HTMLHeadingElement>(null);
-  useLayoutEffect(() => heading.current?.focus(), [s.id]);
+  const claudeLink = useRef<HTMLAnchorElement>(null);
+  // Opened from a Needs you's tap that didn't hand off: Open in Claude first, and focused (one more
+  // tap, the platform's limit). Otherwise the heading.
+  const claudeFirst = phone.claudeFirst.value === s.id;
+  useLayoutEffect(() => (claudeFirst && claudeLink.current ? claudeLink.current : heading.current)?.focus(), [s.id, claudeFirst]);
   const banner = phone.model.bannerOf(s.id);
   const reviewing = phone.reviewing.value === s.id;
   const peeking = phone.peeking.value === s.id;
@@ -334,7 +338,9 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
         {s.held ? <span class="tag">Held</span> : null}
         {s.fromPhone !== undefined ? <span class="tag">Started from phone ({s.fromPhone})</span> : null}
       </p>
-      {s.remote ? (
+      {claudeFirst ? <ClaudeFirst s={s} link={claudeLink} /> : null}
+      {s.waiting ? <Waiting w={s.waiting} /> : null}
+      {s.remote && !claudeFirst ? (
         <a class="act open" href={s.remote} target="_blank" rel="noopener noreferrer">
           Open in Claude
         </a>
@@ -393,6 +399,36 @@ function SessionScreen({ phone, s, v }: { phone: Phone; s: PhoneSession; v: Work
         </section>
       ) : null}
     </article>
+  );
+}
+
+/** Phone approvals: what a waiting session waits on. The command is agent text, shown as text. */
+function Waiting({ w }: { w: NonNullable<PhoneSession['waiting']> }) {
+  return (
+    <p class="waiting note" aria-label="Waiting">
+      Waiting: {w.kind} · {w.tool}
+      {w.command ? (
+        <>
+          {' · '}
+          <code>{w.command}</code>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+/** Open in Claude first (a Needs you's tap): its dialog is waiting there. Kaava answers nothing. */
+function ClaudeFirst({ s, link }: { s: PhoneSession; link: Ref<HTMLAnchorElement> }) {
+  if (!s.remote)
+    return (
+      <p class="note" role="status">
+        Remote Control isn't on for this session. Turn it on in Claude (<code>/remote-control</code>) on the PC.
+      </p>
+    );
+  return (
+    <a class="act open" href={s.remote} target="_blank" rel="noopener noreferrer" ref={link}>
+      Open in Claude
+    </a>
   );
 }
 
