@@ -166,6 +166,7 @@ The user's words: "we should be able to work with all major providers and distri
       - One adapter covers all of them, with structured turns, tool calls and permission requests instead of screen signals.
       - Claude and Codex keep their real terminal tabs. ACP is for agents whose own TUI Kaava doesn't model, so an ACP tab is a Kaava-drawn conversation, not a terminal.
       - Not yet planned in detail. It needs a research step first (the protocol version, which agents, and whether its permission requests fit Kaava's "never answers for you" rule).
+      - **Researched and planned 2026-11-29:** `docs/research/2026-11-29-acp.md` and `docs/plans/2026-11-29-acp-adapter.md` (about 18 agent hours, phone approvals included as Task X9; its questions are at the end).
 - **Phone approvals (the user, 2026-11-29: "one tap to Remote Control").**
   - The phone companion's "Needs you" push says what's waiting: the session, the tool and the command.
   - One tap opens exactly that session's dialog in Claude's own Remote Control, where the user approves.
