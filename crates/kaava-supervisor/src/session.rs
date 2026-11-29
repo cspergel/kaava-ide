@@ -2730,15 +2730,24 @@ impl SessionManager {
     /// no spawn).
     pub fn timeline_tabs(&self) -> Vec<timeline::hub::Tab> {
         let Some(saver) = &self.saver else { return Vec::new() };
-        let ids: Vec<(SessionId, String)> = {
+        let ids: Vec<(SessionId, String, bool)> = {
             let sessions = self.sessions.lock().unwrap();
             let mut st = saver.state.lock().unwrap();
-            sessions.values().filter(|s| s.info.alive).filter_map(|s| Some((s.info.session_id, s.info.key.clone()?))).filter(|(id, _)| st.capture(*id).is_some()).collect()
+            sessions
+                .values()
+                .filter(|s| s.info.alive)
+                .filter_map(|s| {
+                    let id = s.info.session_id;
+                    let key = s.info.key.clone()?;
+                    let working = st.capture(id)?.working();
+                    Some((id, key, working))
+                })
+                .collect()
         };
         ids.into_iter()
-            .map(|(id, key)| {
+            .map(|(id, key, working)| {
                 let root = self.review_facts(id).and_then(|f| f.folder()).and_then(|f| crate::repo::GitFiles::find(&f)).map(|g| g.root);
-                timeline::hub::Tab { id, key, root }
+                timeline::hub::Tab { id, key, root, working }
             })
             .collect()
     }

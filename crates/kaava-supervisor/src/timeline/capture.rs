@@ -83,6 +83,11 @@ impl Capture {
         }
     }
 
+    /// Whether the session works now (its settled phase, as last told).
+    pub fn working(&self) -> bool {
+        self.phase == Some(Phase::Working)
+    }
+
     /// Output delivered up to stream offset `delivered`, at `now`.
     pub fn output(&mut self, delivered: u64, now: Instant) {
         self.output = delivered;

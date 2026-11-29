@@ -13,7 +13,9 @@
 //!   started and the commits since, from `diff-index --numstat` (twice: `git::diff_numstat`) and
 //!   `rev-list --count` through `git.rs`, below normal priority, on a thread of its own, at most
 //!   one round per [`Timing::numstat_gap`] per worktree (the turn ends of a busy minute share
-//!   the round at its end). A session with no start commit (`spawn_head`) gets no git run.
+//!   the round at its end). A session with no start commit (`spawn_head`) gets no git run. Once
+//!   no tab of the worktree works (the spell's last turn end), the waiting round goes at once: the
+//!   quiet after a busy minute runs no git (the radar plan's X2).
 //!
 //! No thread, wait or timer exists while nothing changes: a wait is started only by a change, and
 //! ends at its gap.
@@ -45,6 +47,9 @@ pub struct Tab {
     pub key: String,
     /// Its worktree's root (none outside a repository).
     pub root: Option<PathBuf>,
+    /// It works now (its turn under way). A worktree none of whose tabs works gets its waiting
+    /// turn-end round at once, not at the gap's end.
+    pub working: bool,
 }
 
 /// What the hub asks of the supervisor (the session manager; tests' own).
@@ -301,9 +306,15 @@ impl Hub {
 
     fn round_for(self: &Arc<Self>, id: SessionId) {
         let Some(host) = self.host.upgrade() else { return };
-        let Some(tab) = host.tabs().into_iter().find(|t| t.id == id) else { return };
+        let all = host.tabs();
+        let Some(tab) = all.iter().find(|t| t.id == id).cloned() else { return };
         let Some(root) = tab.root.clone() else { return };
         let key = root_key(&root);
+        let here = |t: &Tab| t.root.as_deref().map(root_key).as_deref() == Some(key.as_str());
+        // No agent of this worktree works now (each one's turn has ended): nothing more is coming,
+        // so the round waiting for its gap goes now, not at the gap's end in the quiet that follows
+        // (the radar plan's X2: an idle minute runs no git).
+        let quiet = !all.iter().any(|t| here(t) && t.working);
         let gap = self.timing.numstat_gap.as_millis() as u64;
         let now = self.now();
         let offer = {
@@ -317,18 +328,31 @@ impl Hub {
         };
         match offer {
             Offer::Now => self.round(&host, &[tab]),
-            Offer::Later(at) => {
-                std::thread::sleep(Duration::from_millis(at.saturating_sub(now)));
+            Offer::Later(_) | Offer::Joined if quiet => {
                 let ids = {
                     let mut inner = self.lock();
-                    let now = self.now();
                     let Some((gate, waiting)) = inner.rounds.get_mut(&key) else { return };
                     if !gate.fire(now) {
                         return;
                     }
                     std::mem::take(waiting)
                 };
-                let tabs: Vec<Tab> = host.tabs().into_iter().filter(|t| ids.contains(&t.id) && t.root.as_deref().map(root_key).as_deref() == Some(key.as_str())).collect();
+                let tabs: Vec<Tab> = all.into_iter().filter(|t| ids.contains(&t.id) && here(t)).collect();
+                self.round(&host, &tabs);
+            }
+            Offer::Later(at) => {
+                std::thread::sleep(Duration::from_millis(at.saturating_sub(now)));
+                let ids = {
+                    let mut inner = self.lock();
+                    let now = self.now();
+                    let Some((gate, waiting)) = inner.rounds.get_mut(&key) else { return };
+                    // A round that went early (above) leaves a later wait to its own gap.
+                    if !gate.fire_due(now, gap) {
+                        return;
+                    }
+                    std::mem::take(waiting)
+                };
+                let tabs: Vec<Tab> = host.tabs().into_iter().filter(|t| ids.contains(&t.id) && here(t)).collect();
                 self.round(&host, &tabs);
             }
             Offer::Joined => {}
@@ -492,7 +516,8 @@ mod tests {
                 })
                 .unwrap();
         }
-        let tabs = vec![Tab { id: 1, key: A.into(), root: Some(ROOT.into()) }, Tab { id: 2, key: B.into(), root: Some(r"C:\PROJ\".into()) }];
+        // Both counted as working (another turn under way): a turn end's round keeps its gap.
+        let tabs = vec![Tab { id: 1, key: A.into(), root: Some(ROOT.into()), working: true }, Tab { id: 2, key: B.into(), root: Some(r"C:\PROJ\".into()), working: true }];
         let host = Arc::new(FakeHost { tabs: Mutex::new(tabs), heads: HashMap::from_iter([(A.to_owned(), BASE.to_owned())].into_iter().chain(b_started.then(|| (B.to_owned(), BASE.to_owned())))), store });
         let git = Arc::new(FakeGit::default());
         let dyn_host: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
@@ -600,6 +625,29 @@ mod tests {
         assert_eq!((w.git.numstats.load(Ordering::SeqCst), w.git.commits.load(Ordering::SeqCst), w.git.heads.load(Ordering::SeqCst)), (2, 2, 2), "one read of each per round, not per tab");
         let b = stored(&w, B).pop().unwrap();
         assert_eq!((b.commits, b.files.unwrap().len()), (Some(2), 2));
+    }
+
+    /// X2: the turn ends of a busy spell wait for the gap only while another tab of the worktree
+    /// still works; the last turn end (no tab working) runs the waiting round at once, so the idle
+    /// minute after it runs no git.
+    #[test]
+    fn the_last_turn_end_of_a_spell_runs_the_waiting_round_at_once() {
+        let w = world_with(Timing { point_gap: Duration::from_millis(300), numstat_gap: Duration::from_secs(60) }, true);
+        w.hub.repo_changed(Path::new(ROOT), &status(3, "a1b2c3d"));
+        until("the counts points", || stored(&w, A).len() == 1 && stored(&w, B).len() == 1);
+        w.host.tabs.lock().unwrap()[0].working = false;
+        w.hub.turn_end(1);
+        until("A's turn end", || w.hub.stats().numstats.load(Ordering::SeqCst) == 1);
+        // A again within the gap while B works: it waits.
+        w.hub.turn_end(1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(w.hub.stats().numstats.load(Ordering::SeqCst), 1, "a round within the gap ran while a tab of the worktree worked");
+        // B's turn ends: no tab works, the waiting round (A and B) goes now, not in a minute.
+        w.host.tabs.lock().unwrap()[1].working = false;
+        w.hub.turn_end(2);
+        until("the spell's round, at once", || w.hub.stats().numstats.load(Ordering::SeqCst) == 3);
+        until("B's point", || stored(&w, B).last().is_some_and(|p| p.files.is_some()));
+        assert_eq!(w.git.numstats.load(Ordering::SeqCst), 2, "the two tabs started together share one read a round");
     }
 
     fn told(b: &Backlog) -> Vec<serde_json::Value> {

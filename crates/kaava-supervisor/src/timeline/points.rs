@@ -157,6 +157,15 @@ impl Gate {
         true
     }
 
+    /// [`Gate::fire`] only if the gap since the last go is over at `now`: a wait that outlived an
+    /// earlier go (one fired before its gap's end) leaves the next wait to its own end.
+    pub fn fire_due(&mut self, now: u64, gap: u64) -> bool {
+        if self.last.is_some_and(|l| now < l.saturating_add(gap)) {
+            return false;
+        }
+        self.fire(now)
+    }
+
     pub fn waiting(&self) -> bool {
         self.waiting
     }
@@ -284,5 +293,20 @@ mod tests {
         let mut g3 = Gate::default();
         g3.offer(0, 30_000);
         assert_eq!(g3.offer(30_000, 30_000), Offer::Now, "exactly the gap later");
+    }
+
+    /// A wait fired early (at 5 s) and a new wait after it (to 65 s): the first wait's end (30 s)
+    /// does not fire the new one; its own end does.
+    #[test]
+    fn a_wait_that_outlived_an_early_go_leaves_the_next_to_its_gap() {
+        let mut g = Gate::default();
+        assert_eq!(g.offer(0, 60_000), Offer::Now);
+        assert_eq!(g.offer(1_000, 60_000), Offer::Later(60_000));
+        assert!(g.fire(5_000), "the early go");
+        assert_eq!(g.offer(6_000, 60_000), Offer::Later(65_000));
+        assert!(!g.fire_due(60_000, 60_000), "the first wait's end fired the next wait early");
+        assert!(g.waiting());
+        assert!(g.fire_due(65_000, 60_000));
+        assert!(!g.fire_due(130_000, 60_000), "fired with nothing waiting");
     }
 }
