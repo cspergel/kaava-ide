@@ -114,6 +114,22 @@ describe('the summary', () => {
     await vi.waitFor(() => (li.textContent!.includes('This plan could not be read.') ? true : Promise.reject(new Error(li.textContent!))), WAIT);
   });
 
+  it('reads a plan after a change request (reopened, cancelled), the cancelled counted in neither done nor total', async () => {
+    // The relay passes the states through; the PC's own checkPlan names them now (CM-B3).
+    const { phone, t } = live();
+    t.deliver({ type: 'plan', path: APP, versions: [], plan: { title: 'Settings page', phases: [{ id: 'S1', name: 'Settings' }], tasks: [
+      { id: 'T01', phase: 'S1', name: 'Shell', state: 'done' },
+      { id: 'T05', phase: 'S1', name: 'Themes UI', state: 'reopened' },
+      { id: 'T06', phase: 'S1', name: 'Preview', state: 'working' },
+      { id: 'T07', phase: 'S1', name: 'Font picker', state: 'cancelled' },
+    ] } });
+    render(<App phone={phone} />, root);
+    const li = await vi.waitFor(() => root.querySelector<HTMLElement>('[data-plan]') ?? Promise.reject(new Error('no plan')), WAIT);
+    expect(li.textContent).not.toContain('This plan could not be read.');
+    expect(li.querySelector('.plan-facts')!.textContent).toBe('Phase 1/1 Settings · 1/3 done · all phases 1/3 done · 1 cancelled');
+    expect([...li.querySelectorAll<HTMLElement>('[data-task-state]')].map((e) => e.dataset.taskState)).toEqual(['working']);
+  });
+
   it('nothing without the feature, whatever arrives', async () => {
     const { phone, t } = live(['signals']);
     t.deliver(summed(fx('plan_full')));

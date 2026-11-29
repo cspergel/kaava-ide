@@ -89,13 +89,13 @@ describe("today's readers, from before this plan", () => {
     expect(f?.blocked.length).toBe(4);
   });
 
-  it('refuse a plan with the two new states, until the Build Map names them (CM-B3)', () => {
+  it('read a plan with the two new states, now that the Build Map names them (CM-B3; the phone too)', () => {
     // The Build Map checks a plan whole, and a state it doesn't name refuses it (buildmap.test.ts):
-    // a desktop that shows a plan with `reopened` or `cancelled` must list them first.
-    expect(checkPlan(server('plan_changes').plan)).toBeNull();
-    const plan = server('plan_changes').plan as { tasks: { state: string }[] };
-    const before = { ...plan, tasks: plan.tasks.map((t) => ({ ...t, state: ['reopened', 'cancelled'].includes(t.state) ? 'unknown' : t.state })) };
-    expect(checkPlan(before)).not.toBeNull();
+    // CM-B3 lists `reopened` and `cancelled`, so the plan is read, its states kept as they are.
+    const p = checkPlan(server('plan_changes').plan);
+    expect(p).not.toBeNull();
+    expect(p!.tasks.filter((t) => t.state === 'reopened' || t.state === 'cancelled').map((t) => t.id)).toEqual(['T04', 'T05', 'T06', 'T07']);
+    expect(checkPlan({ ...(server('plan_changes').plan as O), tasks: [{ id: 'X', phase: 'S1', name: 'x', state: 'paused' }] })).toBeNull();
   });
 
   it('skip the new message types (no envelope known), and take `cos` and `plan` as before', () => {

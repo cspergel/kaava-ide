@@ -51,6 +51,10 @@ export const graphCounters = { graph: 0 };
 /** The most `kaava:cosgraph` measures kept: older ones are cleared (a long session's timeline stays small). */
 const MARKS_KEPT = 200;
 
+/** ui/GraphDetail.tsx, once loaded (the first pick, cancelled tickets or a nudge to show). */
+let D: typeof import('./GraphDetail') | undefined;
+let extra: Promise<void> | undefined;
+
 /** When the client first saw each lead (`project\nlead`): its "no reports yet" grace, lacking the sheet's pick. */
 const seen = new Map<string, number>();
 
@@ -70,9 +74,7 @@ export function GraphView(p: GraphProps): JSX.Element {
   useCosWatch(store, project, folder);
   const [phase, setPhase] = useState<string | undefined>(undefined);
   const [sel, setSel] = useState<string | null>(null);
-  // A picked ticket's detail (CM-B0): its own chunk, loaded at the first pick.
-  const [Detail, setDetail] = useState<typeof import('./GraphDetail').GraphDetail | null>(null);
-  useEffect(() => void (sel && !Detail && import('./GraphDetail').then((m) => setDetail(() => m.GraphDetail))), [sel]);
+  const [, loaded] = useState(0);
   const cos = cosOf(store.cos.byProject.value.get(project));
   const pc = (p.raw.cos ?? {}) as { folder?: string; integration?: string };
   const goal = cos ? goalOf(cos, pc.folder) : undefined;
@@ -90,6 +92,7 @@ export function GraphView(p: GraphProps): JSX.Element {
   if (!tasks || !fr) return <p class="note">This plan's graph can't be read (a newer or damaged message). Nothing is shown rather than a guess.</p>;
   const g = graphView(p.plan, tasks, fr, {
     cos, ...(goal ? { goal } : {}), now, clock: clockTime, ...(caps ? { caps } : {}), ...(phase ? { phase } : {}),
+    ...(Array.isArray(p.raw.changes) ? { changes: (p.raw.changes as { id?: unknown }[]).map((c) => String(c.id)) } : {}),
     tabWorking: (lead) => states.get(tabs.get(lead) ?? -1)?.state === 'working',
     since: (lead) => {
       const k = `${project}\n${lead}`;
@@ -105,6 +108,10 @@ export function GraphView(p: GraphProps): JSX.Element {
   const leadState = states.get(lead ?? fallback ?? -1)?.state;
   const lane = cos?.folder ?? 'docs/cos';
   const picked = g.columns.flatMap((c) => c.cards).find((c) => c.id === sel);
+  // Nudge only once the build is under way: the named lead's grace starts at the build prompt (none before the team is approved).
+  const nudge = g.ready.length > 0 && (leadState === 'idle' || leadState === 'done') && (named === undefined || named.since !== undefined);
+  // The on-demand parts (CM-B0): a picked ticket's detail, the Cancelled row and the nudges, their own chunk.
+  if ((sel || nudge || g.noScouts || g.cancelled.length) && !extra) extra = import('./GraphDetail').then((m) => ((D = m), loaded(1)));
   const branch = cos?.merges.find((m) => m.task === sel)?.branch;
   return (
     <div class="cg" data-graph ref={box}>
@@ -143,23 +150,7 @@ export function GraphView(p: GraphProps): JSX.Element {
           </section>
         ))}
       </div>
-      {g.noScouts && (
-        <p class="cg-nudge bm-stale" role="status">
-          {g.noScouts}
-          <button type="button" class="btn" onClick={() => fill(store, say.rescout(lane, ['modules', 'interfaces', 'conventions', 'rules', 'commands', 'pitfalls']), lead)}>
-            Ask the lead to run the scouts
-          </button>
-        </p>
-      )}
-      {/* Nudge only once the build is under way: the named lead's grace starts at the build prompt (none before the team is approved). */}
-      {g.ready.length > 0 && (leadState === 'idle' || leadState === 'done') && (named === undefined || named.since !== undefined) && (
-        <p class="cg-nudge">
-          {`${g.ready.join(', ')} ready while the lead is idle.`}
-          <button type="button" class="btn" onClick={() => fill(store, say.nudge(g.ready), lead)}>
-            Nudge the lead
-          </button>
-        </p>
-      )}
+      {D && <D.Extras store={store} g={g} lane={lane} nudge={nudge} {...(lead !== undefined ? { lead } : {})} />}
       <ul class="cg-leads" aria-label="Leads">
         {g.leads.map((l) => (
           <li key={l.lead} data-state={l.state}>
@@ -176,7 +167,7 @@ export function GraphView(p: GraphProps): JSX.Element {
         {g.scouts && <li class="bm-sub">{g.scouts}</li>}
       </ul>
       {Spend && goal && <Spend store={store} runs={p.runs} folder={folder} reports={goal.reports} tabs={tabs} lead={lead} />}
-      {picked && Detail && <Detail key={picked.id} store={store} actions={actions} project={project} picked={picked} lane={lane} {...(lead !== undefined ? { lead } : {})} {...(branch ? { branch } : {})} />}
+      {picked && D && <D.GraphDetail key={picked.id} store={store} actions={actions} project={project} picked={picked} lane={lane} {...(lead !== undefined ? { lead } : {})} {...(branch ? { branch } : {})} />}
     </div>
   );
 }
@@ -191,6 +182,7 @@ function TicketCard({ c, on, onPick }: { c: GraphCard; on: boolean; onPick: () =
       {c.meta && <span class="bm-after">{c.meta}</span>}
       <span class={c.scout.state === 'stale' || c.scout.state === 'unscouted' ? 'bm-after cg-warn' : 'bm-after'}>{c.scout.words}</span>
       {c.stale && <span class="bm-stale">{c.stale}</span>}
+      {c.marks.length > 0 && <span class="bm-after cg-warn" data-marks>{c.marks.join(' · ')}</span>}
     </button>
   );
 }

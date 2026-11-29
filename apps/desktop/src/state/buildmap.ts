@@ -14,8 +14,9 @@ import type { SessionId } from '../protocol';
 import type { SessionFacts } from './store';
 import type { SessionState, SessionView } from './status';
 
-export type TaskState = 'not_started' | 'working' | 'needs_you' | 'in_review' | 'done' | 'failed' | 'unknown';
-const STATES: readonly TaskState[] = ['not_started', 'working', 'needs_you', 'in_review', 'done', 'failed', 'unknown'];
+/** `reopened` and `cancelled`: a change request's (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.1). */
+export type TaskState = 'not_started' | 'working' | 'needs_you' | 'in_review' | 'done' | 'failed' | 'reopened' | 'cancelled' | 'unknown';
+const STATES: readonly TaskState[] = ['not_started', 'working', 'needs_you', 'in_review', 'done', 'failed', 'reopened', 'cancelled', 'unknown'];
 
 export interface Phase {
   id: string;
@@ -88,11 +89,11 @@ export function checkCommits(raw: unknown): TaskCommits[] {
 }
 
 export const STATE_WORD: Record<TaskState, string> = {
-  not_started: 'Not started', working: 'Working', needs_you: 'Needs you', in_review: 'In review', done: 'Done', failed: 'Failed', unknown: 'unknown',
+  not_started: 'Not started', working: 'Working', needs_you: 'Needs you', in_review: 'In review', done: 'Done', failed: 'Failed', reopened: 'Reopened', cancelled: 'Cancelled', unknown: 'unknown',
 };
 /** The status vocabulary's glyph for a task's state. */
 export const STATE_GLYPH: Record<TaskState, SessionState> = {
-  not_started: 'idle', working: 'working', needs_you: 'needsYou', in_review: 'done', done: 'done', failed: 'failed', unknown: 'idle',
+  not_started: 'idle', working: 'working', needs_you: 'needsYou', in_review: 'done', done: 'done', failed: 'failed', reopened: 'idle', cancelled: 'idle', unknown: 'idle',
 };
 
 export interface Owner {
@@ -220,14 +221,18 @@ export function boardView(plan: Plan, ctx: Ctx): Board {
   const phases: Phase[] = [...plan.phases];
   for (const t of plan.tasks) if (!phases.some((p) => p.id === t.phase)) phases.push({ id: t.phase, name: `Phase ${t.phase} (not in the plan's list)` });
   const groups = phases.map((p) => ({ p, tasks: plan.tasks.filter((t) => t.phase === p.id) }));
-  const allDone = (ts: Task[]): boolean => ts.length > 0 && ts.every((t) => t.state === 'done');
+  // A cancelled task counts in neither a phase's done nor its total (§3.1: "6 of 9 · 1 cancelled").
+  const live = (ts: Task[]): Task[] => ts.filter((t) => t.state !== 'cancelled');
+  const allDone = (ts: Task[]): boolean => live(ts).length > 0 && live(ts).every((t) => t.state === 'done');
   let nowAt = groups.findIndex((g) => !allDone(g.tasks));
   if (nowAt < 0) nowAt = groups.length; // every phase done: none is now
   const columns: Column[] = groups.map((g, i) => {
     const done = g.tasks.filter((t) => t.state === 'done').length;
+    const total = live(g.tasks).length;
+    const gone = g.tasks.length - total;
     const when: Column['when'] = i < nowAt ? 'done' : i === nowAt ? 'now' : i === nowAt + 1 ? 'next' : 'later';
     const tag = { done: '✓', now: 'NOW', next: 'Next', later: 'Later' }[when];
-    return { id: g.p.id, name: g.p.name, ...(g.p.goal ? { goal: g.p.goal } : {}), when, label: `Phase ${g.p.id} · ${tag} · ${done} of ${g.tasks.length}`, done, total: g.tasks.length, cards: g.tasks.map(card) };
+    return { id: g.p.id, name: g.p.name, ...(g.p.goal ? { goal: g.p.goal } : {}), when, label: `Phase ${g.p.id} · ${tag} · ${done} of ${total}${gone ? ` · ${gone} cancelled` : ''}`, done, total, cards: g.tasks.map(card) };
   });
   const chipCol = columns[Math.min(nowAt, columns.length - 1)];
   const chip = chipCol ? `Phase ${Math.min(nowAt, columns.length - 1) + 1} of ${columns.length} · ${chipCol.name} · Task ${chipCol.done} of ${chipCol.total} done` : null;

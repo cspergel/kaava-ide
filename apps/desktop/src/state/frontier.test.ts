@@ -153,6 +153,6 @@ describe('the v2 fields (CS4)', () => {
     expect(checkFrontier(undefined)).toBeNull();
     expect(checkFrontier({ ready: 'T01' })).toBeNull();
     expect(checkFrontier({ blocked: [{ task: 'A' }] })).toBeNull();
-    expect(checkFrontier({})).toEqual({ ready: [], blocked: [], cycles: [], dangling: [], duplicates: [], areas: [], large: [] });
+    expect(checkFrontier({})).toEqual({ ready: [], blocked: [], cycles: [], dangling: [], duplicates: [], areas: [], large: [], cancelled: [], waits_on_cancelled: [] });
   });
 });

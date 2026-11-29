@@ -8,7 +8,7 @@
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { say } from '../state/cosView';
-import type { GraphCard } from '../state/frontier';
+import type { Graph, GraphCard } from '../state/frontier';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { fill } from './cosFill';
@@ -40,6 +40,7 @@ export function GraphDetail({ store, actions, project, picked, branch, lead, lan
         {picked.id} {picked.name}
       </h3>
       {picked.stale && <p class="bm-stale">{picked.stale}</p>}
+      {picked.marks.length > 0 && <p class="bm-sub">{picked.marks.join(' · ')}</p>}
       <p class="bm-sub">Evidence: {picked.evidence.length ? picked.evidence.join(' · ') : 'none seen'}</p>
       <p class="bm-sub">
         Pack: {picked.scout.words}
@@ -76,5 +77,42 @@ export function GraphDetail({ store, actions, project, picked, branch, lead, lan
         </ul>
       )}
     </aside>
+  );
+}
+
+/** The Graph's on-demand rows: the collapsed Cancelled row (§2.4 of the change-requests plan), the scouts' and the Nudge's. */
+export function Extras({ store, g, lane, lead, nudge }: { store: Store; g: Graph; lane: string; lead?: number; nudge: boolean }): JSX.Element {
+  return (
+    <>
+      {g.cancelled.length > 0 && (
+        <details class="bm-sub" data-cancelled>
+          <summary>{`Cancelled (${g.cancelled.length})`}</summary>
+          <ul>
+            {g.cancelled.map((t) => (
+              <li key={t.id} data-task-cancelled={t.id}>
+                <s>{`${t.id} ${t.name}`}</s>
+                {t.why && ` · ${t.why}`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {g.noScouts && (
+        <p class="cg-nudge bm-stale" role="status">
+          {g.noScouts}
+          <button type="button" class="btn" onClick={() => fill(store, say.rescout(lane, ['modules', 'interfaces', 'conventions', 'rules', 'commands', 'pitfalls']), lead)}>
+            Ask the lead to run the scouts
+          </button>
+        </p>
+      )}
+      {nudge && (
+        <p class="cg-nudge">
+          {`${g.ready.join(', ')} ready while the lead is idle.`}
+          <button type="button" class="btn" onClick={() => fill(store, say.nudge(g.ready), lead)}>
+            Nudge the lead
+          </button>
+        </p>
+      )}
+    </>
   );
 }
