@@ -7,6 +7,9 @@
 // The goal's own words go only into the composer (the interview prompt), never into a file Kaava
 // writes or a row it keeps (CS12): the agent files name the goal's folder, its slug.
 import type { CosRole, Leeway, QuestionsReply, TeamSpec } from '../runs';
+import { attachmentsText, copyTo, FEASIBILITY, LOOK_NOWHERE_ATTACHED, MOCKUPS_RULE, mockupsParagraph, withMockups, type Attachment } from './mockupText';
+
+export { LOOK_NOWHERE_ATTACHED, MOCKUPS_RULE, mockupsParagraph, withMockups } from './mockupText';
 
 /** The Chief of Staff's folder when the project has none set (crates/kaava-ipc/src/cos.rs `DEFAULT_FOLDER`). */
 export const DEFAULT_ROOT = 'docs/cos';
@@ -66,13 +69,15 @@ const sentence = (goal: string): string => {
 };
 
 /** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder. */
-export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT): string {
+export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT, mockups: readonly Attachment[] = []): string {
   const use = skills.includes('grilling') ? ' Use your grilling skill for the rounds, in the format below.' : '';
+  const att = mockups.length > 0;
   return [
     `You are the Chief of Staff for this goal: ${sentence(goal)} You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
     `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up in this project yourself (start a read-only subagent if needed); ask me only for decisions.`,
     `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm: my confirmation brings the file formats.`,
-    `${LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
+    `${att ? LOOK_NOWHERE_ATTACHED : LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
+    ...(att ? [mockupsParagraph(mockups, root)] : []),
   ].join('\n\n');
 }
 
@@ -99,7 +104,7 @@ const STOP: Record<Leeway, string> = {
 };
 
 /** The panel's Confirm (§2.2 step 5), and with the skills chosen (§2.9): the formats inline, the stop by leeway. */
-export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask', scouts = true): string {
+export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask', scouts = true, mockups: readonly Attachment[] = []): string {
   const use = skills.filter((s) => s === 'to-spec' || s === 'to-tickets');
   const how = use.length > 0 ? ` Use your ${use.join(' and ')} skill${use.length > 1 ? 's' : ''} for them, in the formats below.` : '';
   const root = rootOfGoal(folder);
@@ -107,6 +112,7 @@ export function confirmText(folder: string, skills: readonly string[] = [], leew
     `Confirmed. Write the spec and the tickets as agreed.${how} ${LOOK_NOWHERE}`,
     `The files: ${folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes); ${folder}/contracts.md (dated decisions); ${folder}/tickets/NN-slug.md, one tracer-bullet ticket each; later ${folder}/reports/ (with a .gitignore of *) and ${folder}/reviews/. Beside them: ${root}/log/ (index.md and dated pages) and ${root}/context/ (the context pack: modules, interfaces, conventions, rules, commands, pitfalls .md)${scouts ? ": leave it to the scouts, whom the build prompt starts; don't write it yourself" : ''}.`,
     `A ticket file:\n${TICKET_TEMPLATE}`,
+    ...(mockups.length > 0 ? [`The mockups (${attachmentsText(mockups)}): ${copyTo(root)}. The spec gets a ## Mockups section from index.md, and each ticket that touches a screen its \`mockups\` (screen names) in its front matter and in the plan. ${FEASIBILITY}`] : []),
     `The task graph: the first \`\`\`json block of docs/BUILD-PLAN.md (start the file if there is none; else keep what is there, add the phase and its tasks, and set "schema" to kaava.build-plan/2), in this shape: ${planSkeleton(folder)}. A task per ticket; after lists the ids it waits on; state is not_started, working, needs_you, in_review, done (merged) or failed; size S (under an hour), M (one context window) or L (split it).`,
     STOP[leeway],
   ].join('\n\n');
@@ -263,6 +269,7 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
     ...(smart ? [smart] : []),
     `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, and for a tool denied to you or a subagent (a "blocked" line naming the denied action), write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack". Never re-run a refused command, or a way round it, without my answer.`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
+    ...(withMockups.has(folder) ? [`${MOCKUPS_RULE(root)} The Spec reviewer adds the look list and the look scores to its block; the Standards reviewer the usability scores.`] : []),
     `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,
     'Never merge into main, never push, and ask me before anything outside the spec.',
   ].join('\n\n')}`;
