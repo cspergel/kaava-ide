@@ -17,6 +17,7 @@ pub mod db;
 pub mod expiry;
 pub mod guard;
 pub mod keys;
+pub mod mockups;
 pub mod phone;
 pub mod policy;
 pub mod profiles;

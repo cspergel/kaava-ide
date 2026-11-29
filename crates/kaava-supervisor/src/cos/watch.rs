@@ -200,7 +200,26 @@ impl CosHub {
         let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
         let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
         let inputs = Inputs { project: at, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref(), routing };
+        // Kaava's first hashes of the frozen spec revisions, once per cache (CM-A2).
+        if !cache.spec_known_loaded {
+            cache.spec_known_loaded = true;
+            if let Some(s) = &self.store {
+                let k = key.to_owned();
+                cache.spec_known = s.exec(move |db| crate::state::mockups::spec_revs(db, &k)).unwrap_or_default();
+            }
+        }
         let (mut state, runs) = super::build(&inputs, cache);
+        let seen = std::mem::take(&mut cache.spec_seen);
+        if !seen.is_empty()
+            && let Some(s) = &self.store
+        {
+            let k = key.to_owned();
+            s.submit(move |db| {
+                if let Err(e) = crate::state::mockups::note_spec_revs(db, &k, &seen) {
+                    eprintln!("a frozen spec revision was not noted: {e:#}");
+                }
+            });
+        }
         // Part S: the spawns the new report lines named, into the routing ledger (one row each).
         let rows = std::mem::take(&mut cache.ledger);
         if !rows.is_empty()
@@ -646,7 +665,8 @@ impl CosHub {
         for slug in super::dirs(&root).into_iter().filter(|d| !super::SHARED.iter().any(|s| s.eq_ignore_ascii_case(d))).take(super::GOALS_MAX) {
             let g = root.join(&slug);
             add(&g, false, Box::new(files));
-            for sub in ["tickets", "reports", "reviews"] {
+            // The change-request plan's (§3.2): the frozen spec revisions and the change records.
+            for sub in ["tickets", "reports", "reviews", "spec-revs", "changes"] {
                 let d = g.join(sub);
                 if d.is_dir() {
                     add(&d, false, Box::new(files));

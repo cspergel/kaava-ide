@@ -10,12 +10,14 @@
 //! `diff-tree --name-only` per pack rev (git.rs's `Ahead` and `TreeDiffNames`, read-only, S1).
 
 pub mod blocks;
+pub mod changes;
 pub mod ledger;
 pub mod log;
 pub mod pack;
 pub mod questions;
 pub mod reports;
 pub mod roots;
+pub mod specrev;
 pub mod watch;
 
 use std::{
@@ -98,6 +100,14 @@ pub struct Cache {
     /// The routing ledger's rows since the last build's were taken (Part S, [`ledger`]): the
     /// spawns the report files' new lines named, for the watch to record.
     pub ledger: Vec<ledger::Row>,
+    /// The frozen spec revisions' hashes (CM-A2, [`specrev`]).
+    pub frozen: specrev::Frozen,
+    /// Kaava's first hash of each frozen revision, `(goal, rev, sha256)`: `state.db`'s `spec_revs`,
+    /// loaded by the watch ([`Cache::spec_known_loaded`]), with what this run first saw.
+    pub spec_known: Vec<(String, u32, String)>,
+    pub spec_known_loaded: bool,
+    /// Frozen revisions first seen since the last build's were taken, for the watch to record.
+    pub spec_seen: Vec<(String, u32, String)>,
 }
 
 impl Cache {
@@ -287,6 +297,17 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         let tasks = goal_tasks(i.plan, &rel);
         let plan_ids: HashSet<&str> = i.plan.map(|p| p.tasks.iter().map(|t| t.id.as_str()).collect()).unwrap_or_default();
         let mut goal = CosGoal { slug: slug.clone(), spec: dir.join("spec.md").is_file().then(|| format!("{rel}/spec.md")), contracts: dir.join("contracts.md").is_file(), tickets: vec![], missing: vec![], reports: vec![], reviews: CosReviews::default(), ..CosGoal::default() };
+        // The spec's revision and its frozen copies (the change-request plan, §3.2).
+        if goal.spec.is_some() {
+            let text = log::small_text(&dir.join("spec.md"), FILE_MAX);
+            let known: Vec<(u32, String)> = cache.spec_known.iter().filter(|(g, _, _)| g == slug).map(|(_, r, h)| (*r, h.clone())).collect();
+            let mut seen = Vec::new();
+            goal.spec_rev = specrev::read(Some(text.as_deref().unwrap_or("")), &dir, &rel, &known, &mut cache.frozen, &mut seen);
+            for (r, h) in seen {
+                cache.spec_known.push((slug.clone(), r, h.clone()));
+                cache.spec_seen.push((slug.clone(), r, h));
+            }
+        }
         // Tickets.
         for n in names(&dir.join("tickets"), ".md").into_iter().take(TICKETS_MAX) {
             let file = format!("{rel}/tickets/{n}");
@@ -358,6 +379,9 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             }
             goal.reports.push(reports::report(&lead, file, tail.as_ref(), st, leeway, i.plan));
         }
+        // The change requests (the change-request plan, §2.4, §3.1, §3.2).
+        let records = changes::records(&dir, &rel);
+        (goal.changes, goal.dangling_changes) = changes::entries(i.plan, &rel, this_goal, &records, &goal.reports, goal.spec_rev.as_ref(), &tasks);
         // A finished run (a `final` line): its numbers, recorded once (§2.10's Effect).
         let tails: Vec<&Tail> = goal.reports.iter().filter_map(|r| r.file.as_ref()).filter_map(|f| cache.tails.get(&i.project.join(f.replace('/', "\\")))).collect();
         if let Some(final_at) = tails.iter().filter_map(|t| t.final_seen.then_some(t.final_at.unwrap_or(0))).max() {
@@ -455,5 +479,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
     (state, runs)
 }
 
+#[cfg(test)]
+mod change_tests;
 #[cfg(test)]
 mod tests;
