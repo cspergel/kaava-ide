@@ -12,7 +12,8 @@
 //!   folder: never one inside `<id>/`, which Claude moves on a worktree's exit. Its filter
 //!   ([`classify`]) keeps only the tracked conversations' own files and drops the rest (the
 //!   plugin's transcripts, `tool-results/`, a `.tmp`) before anything wakes; it tells each session
-//!   what changed ([`hint`]), and the read takes only that part. A read comes [`DEBOUNCE`] after a
+//!   what changed ([`hint`]), and the read takes only that part: a child's own transcript named
+//!   is that child's read alone, never a listing and a stat of every child (SM1). A read comes [`DEBOUNCE`] after a
 //!   change, and no sooner than [`COALESCE`] after the last one, or [`MINOR_EVERY`] when only a
 //!   child's transcript changed.
 //! - **Messages:** a state change ([`significant`]: a child come or gone, its state, the folded
@@ -36,7 +37,7 @@
 //!   book ([`SpyWatch::on_checks`]): the same reads, counts and states only.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, Weak},
     time::{Duration, Instant, SystemTime},
@@ -93,6 +94,9 @@ pub struct Reader {
     /// Stats of the lead's transcript and of its folder (a test's counter: each a file open on
     /// Windows).
     stats: std::cell::Cell<u64>,
+    /// Looks at the children's files: listings of `subagents/` and stats of a child's transcript
+    /// (a test's counter: SM1, their cost is to grow with the children that changed only).
+    child_looks: u64,
     /// Files the lead's and the children's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` calls
     /// named since the last [`Self::take_edits`]: the repo watcher's hint (repo safety §7, step 4).
     edits: Vec<String>,
@@ -157,6 +161,7 @@ impl Reader {
             searched: false,
             lead_seen: false,
             stats: std::cell::Cell::new(0),
+            child_looks: 0,
             edits: Vec::new(),
             touches: Vec::new(),
             open_edits: std::collections::VecDeque::new(),
@@ -283,6 +288,11 @@ impl Reader {
     /// Stats of the lead's transcript and of its folder so far (see the field).
     pub fn stats(&self) -> u64 {
         self.stats.get()
+    }
+
+    /// Listings of `subagents/` and stats of the children's transcripts so far (see the field).
+    pub fn child_looks(&self) -> u64 {
+        self.child_looks
     }
 
     /// Files opened so far (transcripts and meta files).
@@ -412,6 +422,25 @@ impl Reader {
         }
     }
 
+    /// Reads what the watch's notices named ([`hint`] bits `h`; `named`: the children whose own
+    /// transcripts they named). SM1: a child's notice reads that child only (no listing of the
+    /// folder, no stat of the others); a meta file's lists the folder and reads its metas, new
+    /// children and the named ones; only [`hint::EVERY`] (a first read, an overflow, a look with no
+    /// notice), or a child's notice with no name, looks at every child.
+    pub fn refresh_hinted(&mut self, h: u32, named: &HashSet<String>) {
+        if h & hint::LEAD != 0 {
+            self.refresh_lead();
+        }
+        let child = h & hint::CHILD != 0;
+        if h & hint::EVERY != 0 || (child && named.is_empty()) {
+            self.refresh_subs_in(None, true);
+        } else if h & hint::META != 0 {
+            self.refresh_subs_in(Some(named), true);
+        } else if child {
+            self.refresh_subs_in(Some(named), false);
+        }
+    }
+
     /// A lead found outside the tab's own folders (where Claude moved it on an exit) goes on in the
     /// tab's folder once Claude writes it there (E2E run 3: a Resume in the lead's worktree, and the
     /// build prompt's receipt "not seen" for 20 s): followed there, a stat per candidate, only then.
@@ -466,16 +495,31 @@ impl Reader {
     }
 
     fn refresh_subs(&mut self) {
+        self.refresh_subs_in(None, true);
+    }
+
+    /// The subagents' folder: listed (`list`: its meta files read when changed, and each child's
+    /// transcript looked at, or with `named` only the named ones and those not seen before), or
+    /// only the `named` children's transcripts looked at (no listing).
+    fn refresh_subs_in(&mut self, named: Option<&HashSet<String>>, list: bool) {
         let Some(dir) = self.subagents() else { return };
+        if !list {
+            for agent in named.into_iter().flatten() {
+                let path = dir.join(format!("agent-{agent}.jsonl"));
+                self.read_child(agent, path);
+            }
+            return;
+        }
+        self.child_looks += 1;
         let Ok(entries) = std::fs::read_dir(&dir) else { return };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Some((agent, kind)) = child_file(&name) else { continue };
-            let Ok(m) = e.metadata() else { continue };
-            let stamp = (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
-            let at = m.modified().ok().map(clock::ms);
             match kind {
                 ChildFile::Meta => {
+                    let Ok(m) = e.metadata() else { continue };
+                    let stamp = (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+                    let at = m.modified().ok().map(clock::ms);
                     if self.metas.get(&name) == Some(&stamp) {
                         continue;
                     }
@@ -485,22 +529,37 @@ impl Reader {
                     self.spy.meta(agent, read, at);
                 }
                 ChildFile::Transcript => {
-                    let t = self.tails.entry(agent.to_owned()).or_insert_with(|| Tail::new(e.path(), &self.conversation));
-                    if !t.changed() {
+                    // Known and not named: unchanged as far as the notices tell (SM1).
+                    if named.is_some_and(|n| !n.contains(agent)) && self.tails.contains_key(agent) {
                         continue;
                     }
-                    if let Ok(mut batch) = t.read() {
-                        Self::usage_of(&mut self.usage, t, &mut batch);
-                        if batch.restarted {
-                            self.spy.child_restarted(agent);
-                        }
-                        edited(&batch.events, &mut self.edits);
-                        self.ran(std::mem::take(&mut batch.checks));
-                        self.spy.child(agent, &batch.events, at);
-                        self.touched(Some(agent), &batch);
-                    }
+                    self.read_child(agent, e.path());
                 }
             }
+        }
+    }
+
+    /// Child `agent`'s transcript at `path`: looked at (one stat), and read if it changed.
+    fn read_child(&mut self, agent: &str, path: PathBuf) {
+        self.child_looks += 1;
+        let t = self.tails.entry(agent.to_owned()).or_insert_with(|| Tail::new(path.clone(), &self.conversation));
+        if t.path() != path {
+            t.moved_to(path);
+        }
+        let stamp = t.stamp();
+        if !t.differs(stamp) {
+            return;
+        }
+        let at = stamp.map(|(_, m)| clock::ms(m));
+        if let Ok(mut batch) = t.read() {
+            Self::usage_of(&mut self.usage, t, &mut batch);
+            if batch.restarted {
+                self.spy.child_restarted(agent);
+            }
+            edited(&batch.events, &mut self.edits);
+            self.ran(std::mem::take(&mut batch.checks));
+            self.spy.child(agent, &batch.events, at);
+            self.touched(Some(agent), &batch);
         }
     }
 }
@@ -551,8 +610,19 @@ pub mod hint {
     pub const META: u32 = 2;
     /// A subagent's own transcript.
     pub const CHILD: u32 = 4;
+    /// Every child's files, not only the ones a notice named (a first read, an overflow, a look
+    /// with no notification): never a notice's own bit.
+    pub const EVERY: u32 = 8;
     /// Anything (a first read, an overflow, a look with no notification).
-    pub const ALL: u32 = LEAD | META | CHILD;
+    pub const ALL: u32 = LEAD | META | CHILD | EVERY;
+}
+
+/// The child whose own transcript `rel` is (a path [`classify`] kept as [`hint::CHILD`]).
+fn child_named(rel: &str) -> Option<&str> {
+    match child_file(rel.rsplit('\\').next()?)? {
+        (id, ChildFile::Transcript) => Some(id),
+        _ => None,
+    }
 }
 
 /// What a change at `rel` (a path under a project folder, `\`-separated, as Windows names it)
@@ -604,6 +674,8 @@ struct Tracked {
     due: Option<Instant>,
     /// What the notifications since the last read named ([`hint`]).
     hint: u32,
+    /// The children whose own transcripts they named (SM1: only those are looked at).
+    named: HashSet<String>,
     /// Looked at then with no notification (nothing to watch yet, or a subagent's folder awaited).
     poll_at: Option<Instant>,
     /// A state held back (only minor changes, [`MINOR_EVERY`] not over): sent then.
@@ -634,7 +706,7 @@ const WAITS_KEPT: usize = 8;
 
 impl Tracked {
     fn new(reader: Reader) -> Self {
-        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default(), read_ms: 0, reading_ms: None }
+        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, named: HashSet::new(), poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default(), read_ms: 0, reading_ms: None }
     }
 
     fn next(&self) -> Option<Instant> {
@@ -666,7 +738,8 @@ fn handed_over(st: &mut State, read: &[SessionId]) {
 #[derive(Default)]
 struct Folder {
     convs: Vec<String>,
-    hits: Vec<(String, u32)>,
+    /// Each a conversation, what changed, and the child whose own transcript it was.
+    hits: Vec<(String, u32, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -920,10 +993,12 @@ impl SpyWatch {
                     t.reading_ms = Some(now_ms);
                     read_now.push(id);
                     refreshes += 1;
-                    // What the watch named, only: a lead's call reads the lead, a child's the
-                    // subagents' folder. Nothing named (a look, a fact): everything.
+                    // What the watch named, only: a lead's call reads the lead, a child's that
+                    // child's transcript (SM1), a meta file's the folder's listing. Nothing named
+                    // (a look, a fact): everything.
                     let h = if h == 0 { hint::ALL } else { h };
-                    t.reader.refresh_parts(h & hint::LEAD != 0, h & (hint::META | hint::CHILD) != 0);
+                    let named = std::mem::take(&mut t.named);
+                    t.reader.refresh_hinted(h, &named);
                     edits.extend(t.reader.take_edits());
                     let touched = t.reader.take_touches();
                     if !touched.is_empty() {
@@ -1009,7 +1084,8 @@ impl SpyWatch {
                         let mut f = f1.lock().unwrap();
                         let Some((at, bits)) = classify(rel, &f.convs) else { return 0 };
                         let conv = f.convs[at].clone();
-                        f.hits.push((conv, bits));
+                        let child = (bits == hint::CHILD).then(|| child_named(rel)).flatten().map(str::to_owned);
+                        f.hits.push((conv, bits, child));
                         bits
                     });
                     let on_change: crate::repo::fs_watch::OnChange = Box::new(move |bits| {
@@ -1162,14 +1238,25 @@ fn rewatch(me: &Weak<SpyWatch>, id: SessionId, t: &mut Tracked) -> Vec<((PathBuf
 
 /// The shared watch of project folder `dir` saw `hits` (each a conversation and what changed), or
 /// lost track (`bits` has [`OVERFLOW`] or [`GONE`]: every conversation there is read in full).
-fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32)]) {
+fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32, Option<String>)]) {
     let Some(w) = me.upgrade() else { return };
     let mut st = w.state.lock().unwrap();
     let now = Instant::now();
     let mut woke = false;
     let all = bits & (OVERFLOW | GONE) != 0;
     for t in st.tracked.values_mut().filter(|t| t.tree.as_deref() == Some(dir)) {
-        let mine = hits.iter().filter(|(c, _)| c == t.reader.conversation()).fold(0, |a, (_, b)| a | b);
+        let mut mine = 0;
+        for (c, b, child) in hits.iter().filter(|(c, _, _)| c == t.reader.conversation()) {
+            mine |= b;
+            match child {
+                Some(a) => {
+                    t.named.insert(a.clone());
+                }
+                // A child's transcript with no name (never, by `classify`): every child.
+                None if *b & hint::CHILD != 0 => mine |= hint::EVERY,
+                None => {}
+            }
+        }
         let named = if all { hint::ALL } else { mine };
         if named != 0 {
             woke |= mark(t, now, named);
@@ -1512,6 +1599,57 @@ mod tests {
         assert_eq!(r.stats() - base, 1);
     }
 
+    /// SM1 (2026-11-29: `smart40`'s supervisor +0.33 against `smart4`, its switches level): a read
+    /// after one of 40 subagents wrote looks at that one's transcript only, not a stat of each of
+    /// the 40 and a listing of their folder. A meta file's change lists the folder, and reads its
+    /// own child and new ones only; a first read (or an overflow) still looks at everything.
+    #[test]
+    fn a_read_after_one_of_40_subagents_wrote_looks_at_that_one_only() {
+        use std::io::Write;
+        let claude = tempfile::tempdir().unwrap();
+        let cwd = r"C:\work\App";
+        let dir = claude.path().join("projects").join(folder::encode(cwd));
+        let subs = dir.join("c").join("subagents");
+        std::fs::create_dir_all(&subs).unwrap();
+        let call = |id: &str, agent: Option<&str>| {
+            let side = agent.map_or(String::new(), |a| format!(r#","isSidechain":true,"agentId":"{a}""#));
+            format!("{{\"type\":\"assistant\",\"sessionId\":\"c\"{side},\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"C:\\\\w\\\\{id}.ts\"}}}}]}}}}\n")
+        };
+        let meta = |a: &str| format!(r#"{{"agentType":"general-purpose","description":"Job {a}","toolUseId":"toolu_{a}","spawnDepth":1}}"#);
+        std::fs::write(dir.join("c.jsonl"), call("l0", None)).unwrap();
+        let ids: Vec<String> = (0..40).map(|k| format!("a{k:02}")).collect();
+        for a in &ids {
+            std::fs::write(subs.join(format!("agent-{a}.meta.json")), meta(a)).unwrap();
+            std::fs::write(subs.join(format!("agent-{a}.jsonl")), call(&format!("{a}-0"), Some(a))).unwrap();
+        }
+        let mut r = Reader::new(claude.path(), "c", Some(cwd.into()), None);
+        r.refresh_hinted(hint::ALL, &HashSet::new());
+        assert_eq!(r.spy.state().children.len(), 40);
+        let tools = |r: &Reader, a: &str| r.spy.state().children.iter().find(|c| c.id == a).map(|c| c.tools);
+        let before = tools(&r, "a07");
+        let (looks, reads) = (r.child_looks(), r.reads());
+        std::fs::OpenOptions::new().append(true).open(subs.join("agent-a07.jsonl")).unwrap().write_all(call("a07-1", Some("a07")).as_bytes()).unwrap();
+        let named: HashSet<String> = ["a07".to_owned()].into();
+        r.refresh_hinted(hint::CHILD, &named);
+        assert_eq!(tools(&r, "a07"), before.map(|n| n + 1), "the named child's call is read");
+        assert_eq!((r.child_looks() - looks, r.reads() - reads), (1, 1), "one look and one read for the one child that changed, not a listing and 40 stats");
+        // Named again, unchanged: one look, no read.
+        r.refresh_hinted(hint::CHILD, &named);
+        assert_eq!((r.child_looks() - looks, r.reads() - reads), (2, 1));
+        // A new child's meta file: the folder listed once, the new child read, the 40 others not statted.
+        std::fs::write(subs.join("agent-b00.meta.json"), meta("b00")).unwrap();
+        std::fs::write(subs.join("agent-b00.jsonl"), call("b00-0", Some("b00"))).unwrap();
+        let (looks, reads) = (r.child_looks(), r.reads());
+        r.refresh_hinted(hint::META, &HashSet::new());
+        assert_eq!(r.spy.state().children.len(), 41);
+        assert_eq!(r.child_looks() - looks, 2, "a listing and the new child's look");
+        assert_eq!(r.reads() - reads, 2, "its meta file and its transcript");
+        // A notice that names nothing (a first read, an overflow): every child looked at, none read again.
+        let (looks, reads) = (r.child_looks(), r.reads());
+        r.refresh_hinted(hint::ALL, &HashSet::new());
+        assert_eq!((r.child_looks() - looks, r.reads() - reads), (42, 0));
+    }
+
     #[test]
     fn a_filetime_is_unix_ms() {
         assert_eq!(filetime_ms(116_444_736_000_000_000), Some(0));
@@ -1571,6 +1709,8 @@ mod tests {
         assert_eq!(classify("c1.jsonl", &convs), Some((0, hint::LEAD)));
         assert_eq!(classify("c2\\subagents\\agent-a1.meta.json", &convs), Some((1, hint::META)));
         assert_eq!(classify("c2\\subagents\\agent-a1.jsonl", &convs), Some((1, hint::CHILD)));
+        assert_eq!(child_named("c2\\subagents\\agent-a1.jsonl"), Some("a1"), "the child it names (SM1: only it is read)");
+        assert_eq!(child_named("c2\\subagents\\agent-a1.meta.json"), None);
         assert_eq!(classify("c2\\subagents", &convs), Some((1, hint::META)));
         assert_eq!(classify("c1", &convs), Some((0, hint::LEAD | hint::META)), "the folder itself: a move");
         for drop in ["agent-1a2b3c4.jsonl", "ff2a0f5f-7243-4497-aea1-9e06b7773326.jsonl", "c3.jsonl", "c1\\subagents\\agent-a1.meta.json.tmp", "c1\\tool-results\\toolu_1.txt", "c1\\subagents\\x\\y", "memory\\notes.md", "c1.jsonl.tmp"] {
