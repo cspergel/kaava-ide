@@ -261,6 +261,10 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM runs", [])?;
         // Smart mode's routing ledger (Part S, §S.5: Clear all deletes it).
         crate::cos::ledger::clear(c)?;
+        // The inbox's staged files and the captures (the change-request plan, §3.6, §3.7): their
+        // rows here, their files once this commits.
+        c.execute("DELETE FROM inbox", [])?;
+        c.execute("DELETE FROM captures", [])?;
         c.execute("UPDATE sessions SET title_sealed = NULL, cmdline_sealed = NULL, remote_link_sealed = NULL", [])?;
         c.execute("UPDATE agent_links SET brief_sealed = NULL, brief_at = NULL", [])?;
         c.execute("DELETE FROM keys", [])?;
@@ -292,6 +296,11 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         }
     }
     remove_set_aside_files(db);
+    if let Some(data) = db.path().parent() {
+        for which in [crate::mockups::INBOX_DIR, crate::mockups::CAPTURES_DIR] {
+            let _ = std::fs::remove_dir_all(data.join(which));
+        }
+    }
     truncate_wal(db)?;
     db.conn().execute_batch("PRAGMA incremental_vacuum;")?;
     Ok(())

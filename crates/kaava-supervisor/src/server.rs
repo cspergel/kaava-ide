@@ -304,6 +304,9 @@ struct Shared {
     plans: Arc<crate::plan_watch::PlanHub>,
     /// The Chief of Staff folders watched ([`kaava_ipc::FEATURE_COS`]; its plan, §5).
     cos: Arc<crate::cos::watch::CosHub>,
+    /// The inbox, the image reads and Capture ([`kaava_ipc::FEATURE_MOCKUPS`]; the change-request
+    /// plan, §5): only with `state.db`.
+    mockups: Option<Arc<crate::mockups::Hub>>,
     /// Agent teams, read-only, when the user runs them ([`kaava_ipc::FEATURE_AGENT_TEAMS`]; M3.1).
     teams: Arc<crate::agents::claude::teams::TeamsHub>,
     /// Project binders ([`kaava_ipc::FEATURE_BINDERS`]; their plan, Task 4): only with `state.db`.
@@ -628,7 +631,20 @@ pub async fn serve_with(
     if toasts.is_some() {
         features.push(kaava_ipc::FEATURE_OS_NOTIFY.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
+    // Change requests and mockups (their plan, §5): the inbox, the image reads and Capture, with
+    // `state.db` (their rows are there); listed once built.
+    let mockups = manager.store().and_then(|store| match crate::mockups::Hub::new(Arc::clone(store)) {
+        Ok(hub) => Some(hub),
+        Err(e) => {
+            eprintln!("the inbox is off: {e:#}");
+            None
+        }
+    });
+    if let Some(m) = &mockups {
+        cos.use_mockups(Arc::clone(m));
+        features.push(kaava_ipc::FEATURE_MOCKUPS.into());
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -1175,9 +1191,19 @@ impl Conn {
                 })?;
             }
             // Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md,
-            // §5): the contract is in (CM-A0); the supervisor doesn't list FEATURE_MOCKUPS until
-            // the inbox, the image reads and Capture are built (CM-A4 to CM-A6), and says so.
-            m @ (ClientMsg::InboxStage { .. } | ClientMsg::InboxRemove { .. } | ClientMsg::ImageRead { .. } | ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
+            // §5; FEATURE_MOCKUPS): Kaava's own data folder only (R3), every file read and copy off
+            // this thread.
+            ClientMsg::InboxStage { project, from, name } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "inbox_stage: not an absolute folder");
+                anyhow::ensure!(!name.is_empty() && name.chars().count() <= 260, "inbox_stage: no file name");
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.stage(&project, &from, &name));
+            }
+            ClientMsg::InboxRemove { id } => {
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.remove(&id).unwrap_or_else(|e| ServerMsg::Error { message: format!("{e:#}") }));
+            }
+            m @ (ClientMsg::ImageRead { .. } | ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
                 let kind = serde_json::to_value(&m).ok().and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_default();
                 bail!("{kind}: not built in this supervisor yet ({} is not listed)", kaava_ipc::FEATURE_MOCKUPS);
             }
@@ -1729,6 +1755,11 @@ impl Conn {
 
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
+    }
+
+    /// The inbox, the image reads and Capture (only with `state.db`).
+    fn mockups(&self) -> Result<Arc<crate::mockups::Hub>> {
+        self.shared.mockups.clone().ok_or_else(|| anyhow!("the inbox needs the state database, which is not open"))
     }
 
     /// The push channels (only with `state.db`: their settings and keys live there).

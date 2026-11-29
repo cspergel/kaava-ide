@@ -11,9 +11,57 @@ pub mod capture;
 pub mod image;
 pub mod inbox;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::SystemTime,
+};
 
+use anyhow::Result;
 use kaava_ipc::mockups::MockupFileKind;
+
+use crate::state::Store;
+
+/// A file's modification time and size, and its sha256 then.
+type Hashed = (Option<SystemTime>, u64, String);
+
+/// The inbox's and the captures' one hub (only with `state.db`: their rows are there). Its data
+/// folder is the state folder's.
+pub struct Hub {
+    store: Arc<Store>,
+    data: PathBuf,
+    /// Each staged file's original name, in memory only (never in a path or a row).
+    names: Mutex<HashMap<String, String>>,
+    /// The copies hashed to confirm a staged file (by size and time): each file once.
+    hashed: Mutex<HashMap<PathBuf, Hashed>>,
+    /// Files hashed to confirm a copy (CM6's counter).
+    hashes: AtomicU64,
+    /// Capture's state (the Edge found, the processes running).
+    pub(crate) capture: capture::State,
+}
+
+impl Hub {
+    /// The hub over `store`, its data folder the state folder.
+    pub fn new(store: Arc<Store>) -> Result<Arc<Self>> {
+        let data = store.exec(|db| Ok(db.path().parent().map(Path::to_path_buf).unwrap_or_default()))?;
+        anyhow::ensure!(data.is_absolute(), "the state folder is not known");
+        Ok(Arc::new(Hub { store, data, names: Mutex::default(), hashed: Mutex::default(), hashes: AtomicU64::new(0), capture: capture::State::default() }))
+    }
+
+    /// Kaava's data folder (the state folder).
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
+    /// Files hashed so far to confirm a lead's copy (tests: CM6).
+    pub fn hashes(&self) -> u64 {
+        self.hashes.load(Ordering::Relaxed)
+    }
+}
 
 /// The inbox's folder in the data folder `data`.
 pub const INBOX_DIR: &str = "inbox";

@@ -133,6 +133,9 @@ pub struct CosHub {
     tabs: OnceLock<TabsFn>,
     reviews: OnceLock<ReviewsFn>,
     roots: OnceLock<RootsFn>,
+    /// The inbox (the change-request plan, §3.6): each build confirms the lead's copies of staged
+    /// files, and its watchers get the project's `inbox_state` after its `cos`.
+    mockups: OnceLock<Arc<crate::mockups::Hub>>,
 }
 
 /// The project's plan, read now (its first plan file that parses), or none.
@@ -158,7 +161,12 @@ pub fn reviews_at(goals: &[kaava_ipc::cos::CosGoal]) -> Option<u64> {
 
 impl CosHub {
     pub fn new(store: Option<Arc<Store>>, git: Arc<dyn CosGit>) -> Arc<Self> {
-        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new(), roots: OnceLock::new() })
+        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new(), roots: OnceLock::new(), mockups: OnceLock::new() })
+    }
+
+    /// From now on, each build confirms the inbox's copies and sends its state (set once).
+    pub fn use_mockups(&self, hub: Arc<crate::mockups::Hub>) {
+        let _ = self.mockups.set(hub);
     }
 
     /// From now on, where a watched project is read comes from `roots` (set once).
@@ -609,6 +617,11 @@ impl CosHub {
             (std::mem::take(&mut w.cache), std::mem::take(&mut w.recorded), leads)
         };
         let state = self.build_with(key, project, root, &leads, &mut cache, &mut recorded);
+        // The inbox (§3.6): the lead's copies confirmed by size then hash, and its state after.
+        let inbox = self.mockups.get().and_then(|m| {
+            m.confirm(&state.project, root.unwrap_or(project), &state.folder);
+            m.state(&state.project).ok()
+        });
         let mut st = self.st.lock().unwrap();
         st.builds += 1;
         let Some(w) = st.projects.get_mut(key) else { return };
@@ -618,6 +631,9 @@ impl CosHub {
         let msg = ServerMsg::Cos { cos: Box::new(state) };
         for (b, _) in &w.listeners {
             b.send(msg.clone());
+            if let Some(i) = &inbox {
+                b.send(i.clone());
+            }
         }
     }
 

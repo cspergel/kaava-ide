@@ -30,6 +30,68 @@ pub fn note_spec_revs(db: &mut Db, project: &str, rows: &[(String, u32, String)]
     Ok(())
 }
 
+/// One staged file's row (§3.6): no file name, no content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxRow {
+    pub id: String,
+    pub project: String,
+    /// The staged file, in Kaava's data folder.
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub kind: String,
+    pub at: i64,
+    /// `staged` or `copied`.
+    pub state: String,
+    pub copied_to: Option<String>,
+}
+
+const INBOX_COLS: &str = "id, project, path, sha256, bytes, kind, at, state, copied_to";
+
+fn inbox_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InboxRow> {
+    Ok(InboxRow { id: r.get(0)?, project: r.get(1)?, path: r.get(2)?, sha256: r.get(3)?, bytes: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0), kind: r.get(5)?, at: r.get(6)?, state: r.get(7)?, copied_to: r.get(8)? })
+}
+
+pub fn inbox_insert(db: &mut Db, r: &InboxRow) -> Result<()> {
+    db.conn()
+        .execute(
+            &format!("INSERT INTO inbox ({INBOX_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+            params![r.id, r.project, r.path, r.sha256, r.bytes as i64, r.kind, r.at, r.state, r.copied_to],
+        )
+        .context("stage a file")?;
+    Ok(())
+}
+
+/// Project `project`'s rows, oldest first.
+pub fn inbox_rows(db: &mut Db, project: &str) -> Result<Vec<InboxRow>> {
+    let mut stmt = db.conn().prepare(&format!("SELECT {INBOX_COLS} FROM inbox WHERE project = ?1 ORDER BY at, id"))?;
+    let rows = stmt.query_map([project], inbox_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn inbox_get(db: &mut Db, id: &str) -> Result<Option<InboxRow>> {
+    use rusqlite::OptionalExtension;
+    Ok(db.conn().query_row(&format!("SELECT {INBOX_COLS} FROM inbox WHERE id = ?1"), [id], inbox_row).optional()?)
+}
+
+/// The lead's copy was seen at `to` (relative to the project): the row says so.
+pub fn inbox_copied(db: &mut Db, id: &str, to: &str) -> Result<()> {
+    db.conn().execute("UPDATE inbox SET state = 'copied', copied_to = ?2 WHERE id = ?1", params![id, to])?;
+    Ok(())
+}
+
+pub fn inbox_delete(db: &mut Db, id: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM inbox WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// The rows staged before `before` (Unix ms): what expiry deletes.
+pub fn inbox_older(db: &mut Db, before: i64) -> Result<Vec<InboxRow>> {
+    let mut stmt = db.conn().prepare(&format!("SELECT {INBOX_COLS} FROM inbox WHERE at < ?1"))?;
+    let rows = stmt.query_map([before], inbox_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// The word `look_history` keeps for a verdict.
 fn verdict_word(v: LookVerdict) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into())

@@ -513,4 +513,4 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
 #[cfg(test)]
 mod change_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
