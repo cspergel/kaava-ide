@@ -98,15 +98,15 @@ You review on one axis only: the spec.
 
 ## leeway: ask
 
-Leeway is Ask: do nothing beyond your tickets. For a replan, scope, reroute, budget, outside or phase change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
+Leeway is Ask: do nothing beyond your tickets. For a replan, scope, reroute, budget, outside or phase change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack". Change requests: "change_plan" always waits; "look_question" always waits (its ticket only); "feasibility" never waits.
 
 ## leeway: plan
 
-Leeway is Plan, then go: you may re-split a ticket, add follow-up tickets inside the spec's scope, re-route models within the allowlist and reorder the frontier, within the caps and budget. For a scope, budget or outside change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
+Leeway is Plan, then go: you may re-split a ticket, add follow-up tickets inside the spec's scope, re-route models within the allowlist and reorder the frontier, within the caps and budget. For a scope, budget or outside change, write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack". Change requests: "change_plan" waits only if it cancels a ticket or reopens a merged one; "look_question" always waits (its ticket only); "feasibility" never waits.
 
 ## leeway: goal
 
-Leeway is Goal-level: you may write and revise the spec and tickets and reshape the team's slots within the caps. For a budget change, or anything beyond the goal or the guardrails (outside), write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".
+Leeway is Goal-level: you may write and revise the spec and tickets and reshape the team's slots within the caps. For a budget change, or anything beyond the goal or the guardrails (outside), write the report line with "ack": true and an "id", and stop that branch of work until the user sends "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack". Change requests: "change_plan" never waits; "look_question" always waits (its ticket only); "feasibility" never waits.
 
 ## models: fixed
 

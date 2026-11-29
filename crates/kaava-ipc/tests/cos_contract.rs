@@ -443,5 +443,31 @@ fn the_role_bodies_fixture_holds_its_shape() {
             let word = serde_json::to_value(kind).unwrap().as_str().unwrap().to_owned();
             assert_eq!(waits.contains(&word), level.waits(kind), "{k}: {word}");
         }
+        // The change-request kinds (docs/plans/2026-11-29-change-requests-and-mockups.md, §2.4):
+        // the level's "Change requests:" sentence says what `Leeway::waits_line` decides.
+        let changes = b.split("Change requests: ").nth(1).unwrap_or_else(|| panic!("{k}: no change-request line"));
+        let clause = |kind: &str| changes.split("; ").find(|c| c.starts_with(&format!("\"{kind}\" "))).unwrap_or_else(|| panic!("{k}: no {kind} clause")).to_owned();
+        let line = |kind: ReportKind, reopened: &[&str], cancelled: &[&str]| ReportLine {
+            kind,
+            reopened: reopened.iter().map(|s| (*s).to_owned()).collect(),
+            cancelled: cancelled.iter().map(|s| (*s).to_owned()).collect(),
+            ..ReportLine::default()
+        };
+        let plan = BuildPlan { tasks: vec![PlanTask::new("T01", "S1", "done", TaskState::Done), PlanTask::new("T03", "S1", "working", TaskState::Working)], ..BuildPlan::default() };
+        let p = Some(&plan);
+        let (cuts, reopens_merged, reopens_open) = (line(ReportKind::ChangePlan, &[], &["T03"]), line(ReportKind::ChangePlan, &["T01"], &[]), line(ReportKind::ChangePlan, &["T03"], &[]));
+        let cp = clause("change_plan");
+        let want = match (level.waits_line(&cuts, p), level.waits_line(&reopens_merged, p), level.waits_line(&reopens_open, p)) {
+            (true, true, true) => "always waits",
+            (true, true, false) => "waits only if it cancels a ticket or reopens a merged one",
+            (false, false, false) => "never waits",
+            other => panic!("{k}: no words for {other:?}"),
+        };
+        assert!(cp.contains(want), "{k}: {cp}");
+        for (kind, word) in [(ReportKind::LookQuestion, "look_question"), (ReportKind::Feasibility, "feasibility")] {
+            let c = clause(word);
+            let waits = level.waits_line(&line(kind, &[], &[]), p);
+            assert!(c.contains(if waits { "always waits" } else { "never waits" }), "{k}: {c}");
+        }
     }
 }
