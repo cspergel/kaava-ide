@@ -118,13 +118,24 @@ async fn collect(c: &mut Client, for_: Duration) -> Vec<ServerMsg> {
     out
 }
 
-/// Every message until entries for each of `ids` have come (bounded: 15 s), then 700 ms more, so a
-/// loaded machine's slower pass is waited for and anything sent after it is still seen.
+/// [`collect`], after the messages a request's reply was waited past since the last take (see
+/// [`collect_entries`]): what a change sent is counted whether it came before that reply or after.
+async fn collect_after(c: &mut Client, for_: Duration) -> Vec<ServerMsg> {
+    let mut all = c.take_passed();
+    all.extend(collect(c, for_).await);
+    all
+}
+
+/// Every message since the last collect until entries for each of `ids` have come, then 700 ms
+/// more, so anything sent after them is still seen. It starts with the messages a request's reply
+/// was waited past (`save`'s `expect`): on a loaded machine the hub's pass may send a `membership`
+/// before that reply, and it is sent once. Bounded by `common::T` only as a guard against a hang:
+/// the wait ends when the entries have come.
 async fn collect_entries(c: &mut Client, ids: &[SessionId]) -> Vec<ServerMsg> {
-    let end = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut all = Vec::new();
+    let end = tokio::time::Instant::now() + common::T;
+    let mut all = c.take_passed();
     while !ids.iter().all(|id| entry_of(&entries(&all), *id).is_some()) {
-        assert!(tokio::time::Instant::now() < end, "no entry for {ids:?} within 15 s: {all:?}");
+        assert!(tokio::time::Instant::now() < end, "no entry for {ids:?} within {:?}: {all:?}", common::T);
         all.extend(collect(c, Duration::from_millis(200)).await);
     }
     all.extend(collect(c, Duration::from_millis(700)).await);
@@ -168,7 +179,7 @@ async fn a_root_added_sends_the_list_and_only_the_entries_it_changes() {
 
     // A third root, with no tab in it: the list, and no membership at all.
     save(&mut c, Some(&shop), None, &[p(&work, "api"), p(&work, "web"), p(&work, "infra")]).await;
-    let after = collect(&mut c, Duration::from_millis(1500)).await;
+    let after = collect_after(&mut c, Duration::from_millis(1500)).await;
     let lists = after.iter().filter(|m| matches!(m, ServerMsg::Binders { .. })).count();
     assert_eq!(lists, 1, "{after:?}");
     assert_eq!(entries(&after), [], "a root no tab is in moved a tab");
@@ -228,7 +239,7 @@ async fn close_and_reopen_answer_exactly_the_binders_tabs_and_a_moved_tab_stays(
         c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs, layout: serde_json::json!({}) }).await;
         // Notes's roots change: the moved tab stays in Shop (no entry for it).
         save(&mut c, Some(&notes), None, &[p(&work, "notes"), p(&work, "web")]).await;
-        let es = entries(&collect(&mut c, Duration::from_millis(1200)).await);
+        let es = entries(&collect_after(&mut c, Duration::from_millis(1200)).await);
         assert!(entry_of(&es, m).is_none(), "a moved tab moved back: {es:?}");
         for id in [a, b, m] {
             c.send(&ClientMsg::Kill { session_id: id }).await;
@@ -353,7 +364,7 @@ async fn a_client_that_does_not_watch_is_sent_none_of_it() {
     save(&mut c, Some(&shop), None, &[p(&work, "api"), p(&work, "web")]).await;
     let watched = collect_entries(&mut c, &[a]).await;
     assert!(watched.iter().any(|m| matches!(m, ServerMsg::Membership { .. })), "the watcher heard nothing: {watched:?}");
-    let heard = collect(&mut v1, Duration::from_millis(500)).await;
+    let heard = collect_after(&mut v1, Duration::from_millis(500)).await;
     let binders: Vec<&ServerMsg> = heard
         .iter()
         .filter(|m| matches!(m, ServerMsg::Binders { .. } | ServerMsg::Membership { .. } | ServerMsg::BinderSaved { .. } | ServerMsg::BinderRefused { .. } | ServerMsg::Worktrees { .. }))

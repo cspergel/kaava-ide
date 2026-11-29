@@ -157,7 +157,9 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
         let at = out.rfind("fake-claude ready ").unwrap() + "fake-claude ready ".len();
         out[at..at + 36].to_owned()
     };
-    c.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked && link.cwd.is_some())).await;
+    // The fake writes its session file before its first output, so its link may come before that
+    // output (or the attach's reply) on a loaded machine: one passed over meanwhile counts.
+    c.expect_kept(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::Linked && link.cwd.is_some())).await;
     c.input(id, "prompt\r").await;
     c.output_until(id, "fake-claude now ").await;
     c.input(id, "exit\r").await;
@@ -191,7 +193,7 @@ async fn a_resumed_isolated_session_keeps_its_worktree_and_its_repositorys_binde
     assert_eq!(plain.worktree, None, "a plain tab carries no marker");
     c.attach(plain.session_id).await;
     c.output_until(plain.session_id, "fake-claude ready ").await;
-    c.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == plain.session_id && link.state == LinkState::Linked)).await;
+    c.expect_kept(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == plain.session_id && link.state == LinkState::Linked)).await;
     c.input(plain.session_id, "prompt\r").await;
     c.output_until(plain.session_id, "fake-claude now ").await;
     c.input(plain.session_id, "exit\r").await;

@@ -233,6 +233,11 @@ pub struct Client {
     output: HashMap<SessionId, String>,
     raw: HashMap<SessionId, Vec<u8>>,
     cursor: HashMap<SessionId, usize>,
+    /// The messages [`Self::expect`] and [`Self::output_until`] passed over while they waited for
+    /// something else, oldest first, until [`Self::take_passed`] or [`Self::expect_kept`] takes
+    /// them: a message that came while a test waited on another (a `link` before its tab's output,
+    /// a `membership` before a request's reply) is not lost to a test that waits for it after.
+    passed: Vec<ServerMsg>,
 }
 
 impl Client {
@@ -247,7 +252,7 @@ impl Client {
             req.headers_mut().insert("Origin", HeaderValue::from_str(origin).unwrap());
         }
         let (ws, _) = connect_async(req).await?;
-        Ok(Self { ws, output: HashMap::new(), raw: HashMap::new(), cursor: HashMap::new() })
+        Ok(Self { ws, output: HashMap::new(), raw: HashMap::new(), cursor: HashMap::new(), passed: Vec::new() })
     }
 
     pub async fn connect(port: u16, token: &str) -> Self {
@@ -289,11 +294,27 @@ impl Client {
                     if let ServerMsg::Error { message } = &m {
                         panic!("unexpected error from supervisor: {message}");
                     }
+                    self.passed.push(m);
                 }
                 Frame::Output(id, data) => self.record(id, &data),
                 Frame::Closed => panic!("connection closed while waiting"),
             }
         }
+    }
+
+    /// As [`Self::expect`], but a matching message already passed over (while waiting on something
+    /// else) counts: the oldest such is taken first. For a message whose order against the others
+    /// is not what the test is about (a `link`, which may come before the tab's first output).
+    pub async fn expect_kept(&mut self, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        match self.passed.iter().position(&pred) {
+            Some(i) => self.passed.remove(i),
+            None => self.expect(pred).await,
+        }
+    }
+
+    /// The messages passed over since the last take (see `passed`), oldest first.
+    pub fn take_passed(&mut self) -> Vec<ServerMsg> {
+        std::mem::take(&mut self.passed)
     }
 
     /// The next server message, which must be an error; output frames meanwhile are buffered.
@@ -336,7 +357,7 @@ impl Client {
             match timeout_at(deadline, self.next()).await {
                 Ok(Frame::Output(sid, data)) => self.record(sid, &data),
                 Ok(Frame::Msg(ServerMsg::Error { message })) => panic!("supervisor error: {message}"),
-                Ok(Frame::Msg(_)) => {}
+                Ok(Frame::Msg(m)) => self.passed.push(m),
                 Ok(Frame::Closed) => panic!("closed before {needle:?}; output: {}", self.output(id)),
                 Err(_) => panic!("timed out waiting for {needle:?}; output: {}", self.output(id)),
             }

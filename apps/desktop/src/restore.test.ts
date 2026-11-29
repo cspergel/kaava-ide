@@ -71,6 +71,22 @@ describe('planRestore with the tabs a supervisor kept (Phase 1, Task 6)', () => 
     expect(plan.create.map((x) => x.session_id)).toEqual([1, 2]);
   });
 
+  // A non-Claude agent's tab (FEATURE_AGENTS, AP14) is a shell on the wire with `agent` set: it comes
+  // back ended, as a Claude tab does (its Resume is its adapter's, on the user's click), and is never
+  // continued as a shell: a `reopen` of it would put PowerShell where Codex was.
+  it("a restored Codex tab comes back ended, never as a fresh shell; a plain shell beside it is continued", () => {
+    const codex: SessionInfo = { ...k(3, 'shell', true, 'C:\\codex'), agent: 'codex' };
+    const other: SessionInfo = { ...k(4, 'shell', true), agent: 'some-other-agent' };
+    const sessions = [codex, k(2, 'shell', true, 'C:\\work'), other];
+    for (const mode of ['tabs', 'tabs_and_screens'] as const) {
+      const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved(mode, tab(3, 0), tab(2, 1), tab(4, 2)) });
+      expect(plan.fresh, mode).toEqual([{ replaces: 2, cwd: 'C:\\work' }]);
+      expect(plan.create.map((x) => [x.session_id, x.alive, x.agent]), mode).toEqual([[3, false, 'codex'], [2, false, undefined], [4, false, 'some-other-agent']]);
+      expect([plan.spawn, plan.drop], mode).toEqual([[], []]);
+      expect(plan.attach, 'shown ended: attached, as a Claude tab is').toEqual([3, 2, 4]);
+    }
+  });
+
   it('Nothing: spawns one Claude as today, and removes what was kept', () => {
     const sessions = [k(1, 'claude', true), k(2, 'shell', true)];
     const plan = planRestore({ first: true, tabIds: [], sessions, pending: [], saved: saved('nothing', tab(1, 0), tab(2, 1)) });
@@ -107,6 +123,12 @@ describe('planRestore scoped to one reopened binder', () => {
     expect(plan.spawn, 'no Claude started').toEqual([]);
     expect(plan.orphan).toEqual([]);
     expect(plan.fresh).toEqual([{ replaces: 7, cwd: 'C:\\p7' }]);
+  });
+
+  it("a reopened binder's Codex tab comes back ended too, never continued as a shell", () => {
+    const plan = planRestore({ first: false, tabIds: [], sessions: [{ ...k(9, 'shell', true), agent: 'codex' }], pending: [], saved: saved('tabs', tab(9, 0)) });
+    expect(plan.create.map((x) => [x.session_id, x.alive])).toEqual([[9, false]]);
+    expect([plan.fresh, plan.spawn]).toEqual([[], []]);
   });
 
   it('with Nothing as the restore mode, its kept sessions are removed and nothing is spawned either', () => {
