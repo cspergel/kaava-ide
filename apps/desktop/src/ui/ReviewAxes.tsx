@@ -8,7 +8,7 @@
 // Shown only on the lead's card: the tab the Chief of Staff sheet named, or the one on the plan's
 // integration branch. Its folder is watched while it shows; no timer.
 import type { JSX } from 'preact';
-import { citeWords, cosOf, goalOf, say, type CosReview } from '../state/cosView';
+import { cosOf, goalOf, say, type CosGoal, type CosReview } from '../state/cosView';
 import type { SessionFacts, Store } from '../state/store';
 import { fill, useCosWatch } from './cosFill';
 
@@ -76,4 +76,13 @@ function Axis({ name, r, kaava }: { name: string; r: CosReview | undefined; kaav
       {kaava && <p class="rv-line" data-kaava>Kaava's check: {kaava}</p>}
     </section>
   );
+}
+
+/** "5 of 6 reports cite the pack; T04 cites none" (Kaava's check: from the text, never inferred; §2.6). */
+export function citeWords(g: CosGoal): string | null {
+  const with_ = g.tickets.filter((t) => t.report);
+  if (with_.length === 0) return null;
+  const none = with_.filter((t) => t.cites.length === 0).map((t) => t.id ?? t.file.split('/').pop()!);
+  const head = `${with_.length - none.length} of ${with_.length} report${with_.length === 1 ? '' : 's'} cite the pack`;
+  return none.length ? `${head}; ${none.slice(0, 3).join(', ')}${none.length > 3 ? ` and ${none.length - 3} more` : ''} cite${none.length === 1 ? 's' : ''} none` : head;
 }

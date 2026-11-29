@@ -193,6 +193,13 @@ export function take(raw: string): boolean {
     case 'agent_files_refused':
       l.files.value = m as AgentFilesReply;
       break;
+    // Mockups (FEATURE_MOCKUPS; the change-requests plan, §5): the inbox, an image read, a capture.
+    case 'inbox_staged':
+    case 'inbox_state':
+    case 'image':
+    case 'captured':
+      l.mockups?.(m);
+      break;
     // Smart mode's drill-down (FEATURE_SMART): read once on the click; the Spend view checks it.
     case 'spawn_facts':
       l.spawns.value = m;

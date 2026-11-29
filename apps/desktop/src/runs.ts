@@ -291,6 +291,8 @@ export const runsLink = {
   send: null as ((m: RunMsg) => void) | null,
   /** The chunk's reader of the messages main's own parse doesn't know (set when it loads). */
   take: null as ((raw: string) => boolean) | null,
+  /** The inbox's, an image's and a capture's replies (FEATURE_MOCKUPS), for state/mockups.ts once a view loads it. */
+  mockups: null as ((m: Record<string, unknown>) => void) | null,
 };
 
 export type RunsLink = typeof runsLink;

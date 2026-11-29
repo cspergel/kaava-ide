@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Smart mode's UI (the Chief of Staff plan, Part S): Team Builder's Models: Fixed · Smart row
 // (ui/SmartLead.tsx), the Build Map's Spend view (ui/CosSpend.tsx), and a routing ledger offer's
-// Accept (ui/Offers.tsx `withNote`): opt-in per lead, Fixed the default; Smart only with per-agent
+// Accept (ui/briefTweak.ts `withNote`): opt-in per lead, Fixed the default; Smart only with per-agent
 // models and for a lead without a tab; the allowlist and budget edit the tree only; the budget's
 // marks; Ask the lead to wrap up fills the composer and sends nothing; Read its spawns sends one
 // `spawn_facts` and shows the reply with its honest comparison.
@@ -13,7 +13,7 @@ import type { LeadReport } from '../state/cosView';
 import type { Store } from '../state/store';
 import { byRole, mount } from '../testing/render';
 import { CosSpend, spendCounters } from './CosSpend';
-import { withNote } from './Offers';
+import { withNote } from './briefTweak';
 import { budgetOf, SmartLead, toggle } from './SmartLead';
 
 let unmount: (() => void) | null = null;
