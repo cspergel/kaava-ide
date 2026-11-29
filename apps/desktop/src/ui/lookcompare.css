@@ -1,0 +1,18 @@
+/* Mockups (docs/plans/2026-11-29-change-requests-and-mockups.md): the drop zone and staging rows of
+   the Change or add… sheet and the Chief of Staff sheet, the Look row's thumbnails, the compare
+   overlay. Its chunks add it through adopt-css. Tokens only (K11); static, no animation. */
+.mk-zone { display: grid; gap: var(--k-space-2); padding: var(--k-space-3); border: 1px dashed var(--k-border-default); border-radius: var(--k-radius-md); }
+.mk-zone ul, .mk-look { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--k-space-2); }
+.mk-zone li, .mk-look li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2); }
+.mk-zone input[type='file'] { max-width: 200px; }
+.mk-thumb { width: 48px; height: 32px; object-fit: cover; border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-sm); background: var(--k-surface-2); }
+.mk-cmp { position: fixed; top: 56px; right: 24px; z-index: 46; width: min(960px, calc(100vw - 32px)); max-height: min(600px, calc(100vh - 80px)); overflow: auto; box-sizing: border-box; display: grid; gap: var(--k-space-3); padding: var(--k-space-4); border: 1px solid var(--k-border-accent); border-radius: var(--k-radius-lg); background: var(--k-surface-1); color: var(--k-text-secondary); box-shadow: var(--k-shadow-raised); font-size: var(--k-fs-sm); }
+.mk-cmp p, .mk-cmp h2 { margin: 0; }
+.mk-views { display: grid; grid-template-columns: 1fr 1fr; gap: var(--k-space-3); }
+.mk-views figure { margin: 0; display: grid; gap: var(--k-space-1); min-width: 0; }
+.mk-views img, .mk-views iframe, .mk-stack img { width: 100%; height: auto; border: 1px solid var(--k-border-subtle); background: var(--k-surface-2); }
+.mk-views iframe { height: 360px; }
+.mk-stack { position: relative; }
+.mk-stack img + img { position: absolute; inset: 0; }
+.mk-stack[data-view='difference'] img + img { mix-blend-mode: difference; }
+.mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2); }

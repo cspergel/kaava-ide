@@ -193,11 +193,13 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_AGENT_TEAMS])
         // The Chief of Staff (its plan, §5): its settings and dismissals are rows in `state.db`.
         .chain([kaava_ipc::FEATURE_COS, kaava_ipc::FEATURE_COS_WORKTREE])
+        // Change requests (docs/plans/2026-11-29-change-requests-and-mockups.md, §5): only with `cos`.
+        .chain([kaava_ipc::FEATURE_COS_CHANGES])
         // Smart mode (the Chief of Staff plan, Part S): its ledger is rows in `state.db` too.
         .chain([kaava_ipc::FEATURE_SMART])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_SMART)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
         .map(String::from)
         .collect()
 }
@@ -302,6 +304,9 @@ struct Shared {
     plans: Arc<crate::plan_watch::PlanHub>,
     /// The Chief of Staff folders watched ([`kaava_ipc::FEATURE_COS`]; its plan, §5).
     cos: Arc<crate::cos::watch::CosHub>,
+    /// The inbox, the image reads and Capture ([`kaava_ipc::FEATURE_MOCKUPS`]; the change-request
+    /// plan, §5): only with `state.db`.
+    mockups: Option<Arc<crate::mockups::Hub>>,
     /// Agent teams, read-only, when the user runs them ([`kaava_ipc::FEATURE_AGENT_TEAMS`]; M3.1).
     teams: Arc<crate::agents::claude::teams::TeamsHub>,
     /// Project binders ([`kaava_ipc::FEATURE_BINDERS`]; their plan, Task 4): only with `state.db`.
@@ -626,7 +631,20 @@ pub async fn serve_with(
     if toasts.is_some() {
         features.push(kaava_ipc::FEATURE_OS_NOTIFY.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
+    // Change requests and mockups (their plan, §5): the inbox, the image reads and Capture, with
+    // `state.db` (their rows are there); listed once built.
+    let mockups = manager.store().and_then(|store| match crate::mockups::Hub::new(Arc::clone(store)) {
+        Ok(hub) => Some(hub),
+        Err(e) => {
+            eprintln!("the inbox is off: {e:#}");
+            None
+        }
+    });
+    if let Some(m) = &mockups {
+        cos.use_mockups(Arc::clone(m));
+        features.push(kaava_ipc::FEATURE_MOCKUPS.into());
+    }
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -1173,11 +1191,47 @@ impl Conn {
                 })?;
             }
             // Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md,
-            // §5): the contract is in (CM-A0); the supervisor doesn't list FEATURE_MOCKUPS until
-            // the inbox, the image reads and Capture are built (CM-A4 to CM-A6), and says so.
-            m @ (ClientMsg::InboxStage { .. } | ClientMsg::InboxRemove { .. } | ClientMsg::ImageRead { .. } | ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
-                let kind = serde_json::to_value(&m).ok().and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_default();
-                bail!("{kind}: not built in this supervisor yet ({} is not listed)", kaava_ipc::FEATURE_MOCKUPS);
+            // §5; FEATURE_MOCKUPS): Kaava's own data folder only (R3), every file read and copy off
+            // this thread.
+            ClientMsg::InboxStage { project, from, name } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "inbox_stage: not an absolute folder");
+                anyhow::ensure!(!name.is_empty() && name.chars().count() <= 260, "inbox_stage: no file name");
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.stage(&project, &from, &name));
+            }
+            ClientMsg::InboxRemove { id } => {
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.remove(&id).unwrap_or_else(|e| ServerMsg::Error { message: format!("{e:#}") }));
+            }
+            // Read where the goal is read (the lead's worktree when the watch follows one), in the
+            // project's Chief of Staff folder: its mockups\ and shots\ only.
+            ClientMsg::ImageRead { project, path } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "image_read: not an absolute folder");
+                let hub = self.mockups()?;
+                let store = Arc::clone(self.store()?);
+                let root = self.shared.cos.root_of(&project);
+                self.blocking(move |_| {
+                    let key = crate::plan_watch::key_of(&project);
+                    let folder = store.exec(move |db| crate::state::cos::settings(db, &key)).map(|s| s.folder).unwrap_or_else(|_| kaava_ipc::cos::DEFAULT_FOLDER.into());
+                    let read_root = root.unwrap_or_else(|| std::path::PathBuf::from(&project));
+                    hub.image_read(&project, &path, &crate::mockups::image::Roots { read_root: &read_root, folder: &folder })
+                });
+            }
+            // Capture (§3.7): this PC's own pages only, in a hidden headless Edge; the in-page OK is
+            // the user's ("Allow for this project" kept here, "Just this once" sends `capture` alone).
+            ClientMsg::CaptureAllow { project, origin } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "capture_allow: not an absolute folder");
+                self.mockups()?.capture_allow(&project, &origin)?;
+            }
+            ClientMsg::Capture { project, target, w, h, screen } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "capture: not an absolute folder");
+                let hub = self.mockups()?;
+                let worktree = self.shared.cos.root_of(&project);
+                self.blocking(move |_| hub.capture(&project, &target, w, h, screen.as_deref(), worktree.as_deref()));
+            }
+            ClientMsg::CaptureHand { id } => {
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.capture_hand(&id).unwrap_or_else(|e| ServerMsg::Error { message: format!("capture_hand: {e:#}") }));
             }
             // Smart mode's drill-down (Part S): a tab's Agent calls, read once, on this request.
             ClientMsg::SpawnFacts { session_id } => self.blocking(move |m| m.spawn_facts(session_id)),
@@ -1237,6 +1291,15 @@ impl Conn {
                 manager.watch_spy(&self.backlog, true);
             }
             ClientMsg::WatchSpy | ClientMsg::WatchSpyBatched => {}
+            // What this client reads (the change-request plan, CM-A1): the plans it watches are
+            // sent again as it reads them.
+            ClientMsg::ClientFeatures { features } => {
+                let on = features.iter().any(|f| f == kaava_ipc::FEATURE_COS_CHANGES);
+                if on != self.backlog.reads_plan_changes() {
+                    self.backlog.set_plan_changes(on);
+                    self.shared.plans.resend(&self.backlog);
+                }
+            }
             ClientMsg::SpyDetail { session_id, child } => {
                 self.backlog.send(manager.spy_detail(session_id, &child));
             }
@@ -1720,6 +1783,11 @@ impl Conn {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
     }
 
+    /// The inbox, the image reads and Capture (only with `state.db`).
+    fn mockups(&self) -> Result<Arc<crate::mockups::Hub>> {
+        self.shared.mockups.clone().ok_or_else(|| anyhow!("the inbox needs the state database, which is not open"))
+    }
+
     /// The push channels (only with `state.db`: their settings and keys live there).
     /// Pairing (phone_pair.rs), only with `state.db`.
     fn pairing(&self) -> Result<&Arc<crate::phone_pair::Hub>> {
@@ -2141,9 +2209,10 @@ mod tests {
     #[test]
     fn persist_is_offered_only_with_a_state_database() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        // `review` (its marks are rows in the database) with `persist`, and never without it (above).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "smart"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "smart"]);
+        // `review` (its marks are rows in the database) with `persist`, and never without it (above);
+        // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart"]);
     }
 
     #[test]

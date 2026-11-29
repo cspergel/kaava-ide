@@ -66,6 +66,7 @@ describe('K7: the built bundle', () => {
     ['src/ui/CosBoard.tsx', "the Build Map's Chief of Staff part"],
     ['src/ui/Offers.tsx', 'the leeway chip, the Acknowledge and offer cards, the Effect line'],
     ['src/ui/BuildMapGraph.tsx', 'the Graph view'],
+    ['src/ui/GraphDetail.tsx', "the Graph view's ticket detail (CM-B0)"],
     ['src/state/frontier.ts', "the Graph view's model"],
     ['src/ui/CosLog.tsx', 'the Log panel'],
     ['src/state/cosView.ts', "the Chief of Staff's message checked, and its words"],
@@ -75,6 +76,14 @@ describe('K7: the built bundle', () => {
     ['src/ui/SmartLead.tsx', "Team Builder's Models: Fixed · Smart, budget and allowlist"],
     ['src/ui/CosSpend.tsx', "the Build Map's Spend view"],
     ['src/state/spend.ts', "Smart mode's spend, budgets and drill-down words"],
+    // Change requests and mockups (the change-requests plan, CM12).
+    ['src/ui/CosChange.tsx', 'the Change or add… sheet and the mockups zone'],
+    ['src/ui/CosChanges.tsx', "the Build Map's change chip, cards and history"],
+    ['src/state/changes.ts', 'the change-request prompt, chip and history words'],
+    ['src/state/mockups.ts', 'the mockups, shots, look pairs and the inbox hub'],
+    ['src/state/mockupText.ts', 'the words a staged mockup brings into a prompt'],
+    ['src/ui/briefTweak.ts', "a brief tweak's Accept (moved out of the Build Map's cards)"],
+    ['src/ui/MockupCompare.tsx', "the compare overlay, Capture… and the review card's Look row"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);
@@ -82,7 +91,7 @@ describe('K7: the built bundle', () => {
   });
 
   it("keeps the signals, the protocol and the main module out of the Chief of Staff's chunks", () => {
-    for (const name of ['CosBoard', 'BuildMapGraph', 'CosLog', 'cosFill', 'CosSpend', 'SmartLead', 'spend']) {
+    for (const name of ['CosBoard', 'BuildMapGraph', 'GraphDetail', 'CosChange', 'CosChanges', 'MockupCompare', 'mockups', 'CosLog', 'cosFill', 'CosSpend', 'SmartLead', 'spend']) {
       expect(m.modules[name], `${name} is built`).toBeDefined();
       expect(m.modules[name].filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts|src\/state\/cos\.ts/.test(id)), name).toEqual([]);
     }

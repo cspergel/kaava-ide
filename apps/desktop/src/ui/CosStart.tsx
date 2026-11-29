@@ -23,12 +23,18 @@
 //   Kaava never does) and **Try again**, and the composer is no longer addressed to the dead tab.
 // - **Its own steps** (B12): Interview, Team approved, Build, from what the sheet and its links saw.
 //
+// Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md, §2.1, §2.2):
+// with FEATURE_MOCKUPS, a **Mockups** row at the start stages files in Kaava's inbox (the
+// `CosChange` chunk's zone), and the prompts carry them; with FEATURE_COS_CHANGES, the run step's
+// **Change or add…** opens that chunk's sheet. Both load on first use.
+//
 // No timer: a turn's end, a click or a message moves it on.
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type Leeway, type TeamSpec } from '../runs';
 import { askQuestions, bind, tabWord } from '../state/runs';
-import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf } from '../state/cosPrompts';
+import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf, withMockups } from '../state/cosPrompts';
+import type { Staged } from '../state/mockups';
 import { looksSmall, shapeFromGraph } from '../state/teamShape';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
@@ -71,6 +77,10 @@ export interface CosDraft {
   started?: number;
   /** The small-goal hint was dismissed for this goal (Use Chief of Staff anyway). */
   big?: boolean;
+  /** The mockups staged at its start (the change-requests plan, §2.1). */
+  mockups?: Staged[];
+  /** The run step's Change or add… sheet is open. */
+  change?: boolean;
 }
 
 /** Where "Never for this project" of the small-goal hint is kept (this browser; none: shown again). */
@@ -107,6 +117,9 @@ function cap(): number {
   return Math.min(16, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
 }
 
+/** ui/CosChange.tsx (the mockups zone, the Change or add… sheet), once loaded. */
+let M: typeof import('./CosChange') | undefined;
+
 export function CosStart(props: Props): JSX.Element | null {
   adoptCss('studio', studioCss);
   adoptCss('team', css);
@@ -131,6 +144,11 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const baseLeeway = saved?.settings?.leeway ?? 'ask';
   const fresh = (): CosDraft => ({ goal: '', typed: null, pick: tabs.find((t) => !working(t))?.id ?? NEW, skills: false, chosen: null, lead: null, after: 0 });
   const [d, setDraft] = useState<CosDraft>(() => cosDrafts.get(project) ?? fresh());
+  const feats = store.plans.features.value;
+  const [, loaded] = useState(0);
+  const want = (d.lead === null && feats.includes('mockups')) || !!d.change;
+  useEffect(() => void (want && !M && import('./CosChange').then((m) => loaded(+!!(M = m)))), [want]);
+  const att = M ? M.attached(d.mockups ?? []) : [];
   const set = (patch: Partial<CosDraft>): void => {
     const next = { ...(cosDrafts.get(project) ?? d), ...patch };
     cosDrafts.set(project, next);
@@ -200,7 +218,8 @@ function Sheet({ store, actions }: Props): JSX.Element {
     if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
     // `started`: this goal's start (E2E run 3): an earlier goal's Approve is not this one's.
     set({ lead: d.pick, leadKey: undefined, confirmed: undefined, approved: undefined, team: undefined, started: Date.now() });
-    fill(interviewPrompt(d.goal, use, r), d.pick);
+    if (att.length) withMockups.add(folder);
+    fill(interviewPrompt(d.goal, use, r, att), d.pick);
     // Exactly `claude --worktree kaava-s<NN>-cos-<slug>` (the supervisor builds it), on this click.
     if (d.pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `cos-${slug}`, cols: 120, rows: 32 }));
   };
@@ -217,7 +236,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const live = store.sessions.value.filter((f) => f.program === 'claude' && f.alive && !f.before).length;
   const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway, ...(saved?.settings?.heartbeat_min ? { heartbeat: saved.settings.heartbeat_min } : {}) }) : null;
   const who = id ? tabWord(store, id) : 'the new tab';
-  const confirm = confirmText(folder, use, leeway, !d.team || [d.team.lead, ...d.team.teams].some((n) => n.picks?.some((p) => p.role === 'scout')));
+  const confirm = confirmText(folder, use, leeway, !d.team || [d.team.lead, ...d.team.teams].some((n) => n.picks?.some((p) => p.role === 'scout')), att);
   const since = store.cos.leads(project).find((l) => l.lead === LEAD_NAME)?.since;
   const running = Array.isArray(plan?.tasks) && (plan.tasks as Array<{ state?: unknown }>).some((t) => t.state === 'working');
   const steps = `Interview ${d.confirmed || reply?.block?.done ? '✓' : '…'} · Team approved ${d.approved ? '✓' : '…'} · Build ${running ? 'running' : since ? `prompt filled ${clockTime(since)}` : '…'}`;
@@ -286,6 +305,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
               ))}
             </select>
           </p>
+          {M && feats.includes('mockups') && <M.MockupsRow project={open.folder} rows={d.mockups ?? []} onRows={(mockups) => set({ mockups })} />}
           {found.length > 0 && (
             <p class="st-row">
               <span class="st-note">{`Found in this project: ${found.join(', ')} skills`}</span>
@@ -347,10 +367,16 @@ function Sheet({ store, actions }: Props): JSX.Element {
             <button type="button" class="btn" title="A new goal: the interview prompt can be filled again" onClick={over}>
               Start over
             </button>
+            {feats.includes('cos_changes') && plan && (
+              <button type="button" class="btn" aria-pressed={!!d.change} onClick={() => set({ change: !d.change })}>
+                Change or add…
+              </button>
+            )}
             <button type="button" class="btn btn-quiet" disabled={!shape && !d.team} title={!shape && d.team ? 'Every ticket is merged: the team as it was, read-only' : undefined} onClick={toShape}>
               {d.team ? 'Back to the team' : 'Shape the team'}
             </button>
           </footer>
+          {M && d.change && plan && <M.ChangeSheet store={store} project={project} plan={plan as Record<string, unknown>} onClose={() => set({ change: false })} />}
         </>
       )}
     </section>

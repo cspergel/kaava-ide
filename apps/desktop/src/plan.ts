@@ -116,7 +116,8 @@ export function chipFacts(plan: Record<string, unknown> | undefined): ChipFacts 
   const phases = Array.isArray(plan?.phases) ? (plan.phases as unknown[]).filter(isObj) : [];
   const tasks = Array.isArray(plan?.tasks) ? (plan.tasks as unknown[]).filter(isObj) : [];
   if (phases.length === 0) return null;
-  const of = (id: unknown) => tasks.filter((t) => t.phase === id);
+  // A cancelled task (a change request's) counts in neither the done nor the total.
+  const of = (id: unknown) => tasks.filter((t) => t.phase === id && t.state !== 'cancelled');
   let at = phases.findIndex((p) => {
     const ts = of(p.id);
     return ts.length === 0 || ts.some((t) => t.state !== 'done');

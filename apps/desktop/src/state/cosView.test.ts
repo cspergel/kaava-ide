@@ -4,7 +4,9 @@
 // true`; Effect only from 2 runs), the pack's freshness per ticket, the log's lint, the citation count.
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
-import { acks, checkCos, citeWords, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, lintWords, say, scouted, WAITS, type LeadReport } from './cosView';
+import { lintWords } from '../ui/CosLog';
+import { citeWords } from '../ui/ReviewAxes';
+import { acks, checkCos, cosOf, effectWords, fillAt, goalOf, leadNow, leadWords, say, scouted, WAITS, type LeadReport } from './cosView';
 import { LEEWAY } from './cosPrompts';
 
 const raw = (name: string): Record<string, unknown> => (fixtures.server.find((e) => e.name === name)!.json as { cos: Record<string, unknown> }).cos;
@@ -117,7 +119,14 @@ describe('leeway (CS13)', () => {
     expect(at('ask')).toEqual(['B01', 'R02', 'S03', 'O04']);
     expect(at('plan')).toEqual(['B01', 'S03', 'O04']);
     expect(at('goal')).toEqual(['B01', 'O04']);
-    for (const [lv, kinds] of Object.entries(WAITS)) expect([...kinds].sort()).toEqual([...LEEWAY[lv as 'ask'].waits].sort());
+    // A change: its change_plan waits at Ask always, at Plan, then go only when it cancels a ticket, at Goal-level never; a look question at every level.
+    const ch = [{ ...line('change_plan', 'C1'), cancelled: [] }, { ...line('change_plan', 'C2'), cancelled: ['T07'] }, line('look_question', 'Q4')];
+    const at2 = (level: 'ask' | 'plan' | 'goal') => acks({ ...g, reports: [{ ...g.reports[0], recent: ch }] }, level).cards.map((c) => c.id);
+    expect([at2('ask'), at2('plan'), at2('goal')]).toEqual([['C1', 'C2', 'Q4'], ['C2', 'Q4'], ['Q4']]);
+    // The build prompt's leeway line names the build's kinds; a change's two are the change prompt's and the role bodies' (the change-requests plan, §2.4).
+    for (const [lv, kinds] of Object.entries(WAITS)) expect(kinds.filter((k) => k !== 'change_plan' && k !== 'look_question').sort()).toEqual([...LEEWAY[lv as 'ask'].waits].sort());
+    expect(WAITS.ask).toContain('change_plan');
+    for (const kinds of Object.values(WAITS)) expect(kinds).toContain('look_question');
     // Answered (a later line carries its id without ack): no card.
     expect(acks({ ...g, reports: [{ ...g.reports[0], recent: [...recent, line('heartbeat', 'B01')] }] }, 'goal').cards.map((c) => c.id)).toEqual(['O04']);
   });

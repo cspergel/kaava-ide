@@ -78,19 +78,39 @@ pub enum Leeway {
 }
 
 impl Leeway {
-    /// The report kinds that wait for the user's Acknowledge at this level (§2.10's table).
+    /// The report kinds that wait for the user's Acknowledge at this level (§2.10's table), whatever
+    /// the line says. The change-request plan (§2.4): `change_plan` always waits at Ask, and a
+    /// `look_question` at every level; at Plan, then go, a `change_plan` may wait by what it says
+    /// ([`Leeway::waits_line`]).
     pub fn waiting(self) -> &'static [ReportKind] {
         use ReportKind as K;
         match self {
-            Leeway::Ask => &[K::Replan, K::Scope, K::Reroute, K::Budget, K::Outside, K::Phase],
-            Leeway::Plan => &[K::Scope, K::Budget, K::Outside],
-            Leeway::Goal => &[K::Budget, K::Outside],
+            Leeway::Ask => &[K::Replan, K::Scope, K::Reroute, K::Budget, K::Outside, K::Phase, K::ChangePlan, K::LookQuestion],
+            Leeway::Plan => &[K::Scope, K::Budget, K::Outside, K::LookQuestion],
+            Leeway::Goal => &[K::Budget, K::Outside, K::LookQuestion],
         }
     }
 
     /// Whether a line of kind `kind` waits for the user at this level (`budget` always does).
     pub fn waits(self, kind: ReportKind) -> bool {
         self.waiting().contains(&kind)
+    }
+
+    /// Whether `line` waits for the user at this level, by its kind and, for a `change_plan` at
+    /// Plan, then go, by what it says (§2.4's table): it waits when it cancels a ticket, or reopens
+    /// one that is merged (`done` in `plan`, or with a `merged` commit). With no plan, a reopened
+    /// ticket's state is not known, and only the cancellations decide.
+    pub fn waits_line(self, line: &ReportLine, plan: Option<&crate::plan::BuildPlan>) -> bool {
+        if self.waits(line.kind) {
+            return true;
+        }
+        match (self, line.kind) {
+            (Leeway::Plan, ReportKind::ChangePlan) => {
+                let merged = |id: &String| plan.is_some_and(|p| p.tasks.iter().any(|t| t.id == *id && (t.state == crate::plan::TaskState::Done || t.merged.is_some())));
+                !line.cancelled.is_empty() || line.reopened.iter().any(merged)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -114,7 +134,7 @@ pub enum ReportKind {
     Outside,
     Phase,
     // The change-request kinds (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.4;
-    // FEATURE_COS_CHANGES). Which of them wait is not in `Leeway::waiting` yet (CM-A7).
+    // FEATURE_COS_CHANGES). Which of them wait: `Leeway::waiting` and `Leeway::waits_line`.
     /// The lead's sorting of a change request's tickets (may wait: `"ack": true`).
     ChangePlan,
     /// What each affected implementer's team lead did (`tickets[].how`).

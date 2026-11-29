@@ -25,6 +25,8 @@ export function BuildPlans({ plans, sessions, clock }: { plans: PlanLine[]; sess
           const facts = plan ? chipFacts(p.plan) : null;
           const open = plan ? plan.tasks.filter((t) => t.state === 'needs_you' || t.state === 'working' || t.state === 'failed') : [];
           const done = plan ? plan.tasks.filter((t) => t.state === 'done').length : 0;
+          // A change request's `cancelled` tasks count in neither (the PC's own rule, state/buildmap.ts).
+          const gone = plan ? plan.tasks.filter((t) => t.state === 'cancelled').length : 0;
           return (
             <li key={p.project} data-plan={p.project}>
               <p class="plan-head">
@@ -39,7 +41,7 @@ export function BuildPlans({ plans, sessions, clock }: { plans: PlanLine[]; sess
                 <>
                   <p class="plan-facts">
                     {facts ? `Phase ${facts.phase}/${facts.phases}${facts.name ? ` ${facts.name}` : ''} · ${facts.done}/${facts.tasks} done` : 'No phases yet'}
-                    <span class="note"> · all phases {done}/{plan.tasks.length} done</span>
+                    <span class="note"> · all phases {done}/{plan.tasks.length - gone} done{gone ? ` · ${gone} cancelled` : ''}</span>
                   </p>
                   {open.length > 0 ? (
                     <ul class="plain plan-tasks">

@@ -39,6 +39,8 @@ import type { Ui } from './CosBoard';
 
 /** The Chief of Staff's part of the board (FEATURE_COS; its chunk, ui/CosBoard.tsx), once loaded. */
 let cosBoard: typeof import('./CosBoard') | undefined;
+/** A Chief of Staff build's change requests (FEATURE_COS_CHANGES; its chunk, ui/CosChanges.tsx), once loaded. */
+let cosChanges: typeof import('./CosChanges') | undefined;
 /** An agent team's task list (M3.1; its chunk, ui/TeamTasks.tsx), once loaded. */
 let teamTasks: typeof import('./TeamTasks') | undefined;
 
@@ -216,6 +218,10 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
   const cosOn = feats.includes('cos') && msg?.plan?.cos !== undefined;
   useEffect(() => void (cosOn && !cosBoard && import('./CosBoard').then((m) => loaded(+!!(cosBoard = m)))), [cosOn]);
   const K = cosOn && plan ? cosBoard : undefined;
+  // Its change requests (the change-requests plan, §2.4): the chip, Change or add…, the history, the cards.
+  const changesOn = cosOn && feats.includes('cos_changes');
+  useEffect(() => void (changesOn && !cosChanges && import('./CosChanges').then((m) => loaded(+!!(cosChanges = m)))), [changesOn]);
+  const C = K && changesOn && !here ? cosChanges : undefined;
   // Agent teams' task lists, a second source (M3.1): only while the supervisor reads them.
   const teamsOn = feats.includes('agent_teams');
   useEffect(() => void (teamsOn && !teamTasks && import('./TeamTasks').then((m) => loaded(+!!(teamTasks = m)))), [teamsOn]);
@@ -228,6 +234,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
         <h2>Build Map · {name}</h2>
         {board?.chip && <span class="bm-chip">{board.chip}</span>}
         {K && <K.CosHead {...cp} />}
+        {C && <C.ChangeHead {...cp} />}
         <button type="button" class="icon-btn" aria-label="Close the Build Map" onClick={() => close(props)}>
           <Icon name="x" />
         </button>
@@ -304,6 +311,7 @@ function BuildMap(props: Props & { project: string }): JSX.Element {
               ))}
             </div>
           ))}
+          {C && <C.ChangeBody {...cp} />}
           {sel && <TaskDetail c={sel} {...props} files={!here && feats.includes(FEATURE_PLAN_FILES)} onClose={() => setSelected(null)} />}
           {timeline && <PlanTimeline events={events} cursor={cursor} onMove={setCursor} note={note || undefined} />}
         </>

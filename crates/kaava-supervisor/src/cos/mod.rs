@@ -10,12 +10,15 @@
 //! `diff-tree --name-only` per pack rev (git.rs's `Ahead` and `TreeDiffNames`, read-only, S1).
 
 pub mod blocks;
+pub mod changes;
 pub mod ledger;
 pub mod log;
+pub mod look;
 pub mod pack;
 pub mod questions;
 pub mod reports;
 pub mod roots;
+pub mod specrev;
 pub mod watch;
 
 use std::{
@@ -98,6 +101,21 @@ pub struct Cache {
     /// The routing ledger's rows since the last build's were taken (Part S, [`ledger`]): the
     /// spawns the report files' new lines named, for the watch to record.
     pub ledger: Vec<ledger::Row>,
+    /// The frozen spec revisions' hashes (CM-A2, [`specrev`]).
+    pub frozen: specrev::Frozen,
+    /// Kaava's first hash of each frozen revision, `(goal, rev, sha256)`: `state.db`'s `spec_revs`,
+    /// loaded by the watch ([`Cache::spec_known_loaded`]), with what this run first saw.
+    pub spec_known: Vec<(String, u32, String)>,
+    pub spec_known_loaded: bool,
+    /// Frozen revisions first seen since the last build's were taken, for the watch to record.
+    pub spec_seen: Vec<(String, u32, String)>,
+    /// The mockups' and shots' header sizes (CM-A3, [`look::Headers`]).
+    pub headers: look::Headers,
+    /// The look history (`state.db`'s `look_history`, loaded by the watch with
+    /// [`Cache::look_loaded`]), with the rows this run made; and those not yet recorded.
+    pub look_known: Vec<look::Row>,
+    pub look_loaded: bool,
+    pub look_seen: Vec<look::Row>,
 }
 
 impl Cache {
@@ -254,6 +272,9 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         return (state, Vec::new());
     }
     let head = i.git.head(i.project);
+    // The mockups index and the shots (the change-request plan, §3.3): project-wide, as the folder.
+    (state.mockups, state.mockups_error) = look::index(&root, &mut cache.headers);
+    state.shots = look::shots(&root, &state.mockups, &mut cache.headers, &look::local_to_unix);
     // The pack, first: its sections are what a report may cite.
     let ctx = root.join("context");
     let mut section_names: Vec<String> = SECTIONS.iter().map(|s| (*s).to_owned()).collect();
@@ -287,6 +308,17 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         let tasks = goal_tasks(i.plan, &rel);
         let plan_ids: HashSet<&str> = i.plan.map(|p| p.tasks.iter().map(|t| t.id.as_str()).collect()).unwrap_or_default();
         let mut goal = CosGoal { slug: slug.clone(), spec: dir.join("spec.md").is_file().then(|| format!("{rel}/spec.md")), contracts: dir.join("contracts.md").is_file(), tickets: vec![], missing: vec![], reports: vec![], reviews: CosReviews::default(), ..CosGoal::default() };
+        // The spec's revision and its frozen copies (the change-request plan, §3.2).
+        if goal.spec.is_some() {
+            let text = log::small_text(&dir.join("spec.md"), FILE_MAX);
+            let known: Vec<(u32, String)> = cache.spec_known.iter().filter(|(g, _, _)| g == slug).map(|(_, r, h)| (*r, h.clone())).collect();
+            let mut seen = Vec::new();
+            goal.spec_rev = specrev::read(Some(text.as_deref().unwrap_or("")), &dir, &rel, &known, &mut cache.frozen, &mut seen);
+            for (r, h) in seen {
+                cache.spec_known.push((slug.clone(), r, h.clone()));
+                cache.spec_seen.push((slug.clone(), r, h));
+            }
+        }
         // Tickets.
         for n in names(&dir.join("tickets"), ".md").into_iter().take(TICKETS_MAX) {
             let file = format!("{rel}/tickets/{n}");
@@ -312,20 +344,40 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             goal.tickets.push(t);
         }
         goal.missing = tasks.iter().filter(|t| t.ticket.as_deref().is_some_and(|k| !i.project.join(k.replace('/', "\\")).is_file())).map(|t| t.id.clone()).collect();
-        // Reviews.
-        let review = |axis: &str| -> Option<CosReview> {
+        // Reviews, with the change-request plan's Look row and scores (§3.5, "Decided 2026-11-29").
+        let review = |axis: &str| -> Option<(CosReview, Vec<kaava_ipc::cos::LookPair>)> {
             let p = dir.join("reviews").join(format!("{axis}.md"));
             let meta = std::fs::metadata(&p).ok()?;
             let file = format!("{rel}/reviews/{axis}.md");
             let at = meta.modified().ok().map(crate::agents::clock::ms);
             let text = log::small_text(&p, FILE_MAX);
-            Some(match text.map(|t| blocks::review(&t, axis)) {
-                Some(Ok((findings, more, summary))) => CosReview { file, at, findings, more, summary, error: None, scores: vec![] },
-                Some(Err(e)) => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(e), scores: vec![] },
-                None => CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(kaava_ipc::cos::BlockError { line: None, message: "larger than 64 KiB: not read".into() }), scores: vec![] },
+            Some(match text.map(|t| blocks::review_full(&t, axis)) {
+                Some(Ok(b)) => (CosReview { file, at, findings: b.findings, more: b.more, summary: b.summary, error: None, scores: b.scores }, b.look),
+                Some(Err(e)) => (CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(e), scores: vec![] }, vec![]),
+                None => (CosReview { file, at, findings: vec![], more: 0, summary: None, error: Some(kaava_ipc::cos::BlockError { line: None, message: "larger than 64 KiB: not read".into() }), scores: vec![] }, vec![]),
             })
         };
-        goal.reviews = CosReviews { standards: review("standards"), spec: review("spec"), look: vec![] };
+        let (standards, spec) = (review("standards"), review("spec"));
+        // The Look row: the Spec review's `look`, or a separate Look review's (`reviews/look.md`).
+        let (mut look, look_at) = match &spec {
+            Some((r, l)) if !l.is_empty() => (l.clone(), r.at),
+            _ => review("look").map_or((vec![], None), |(r, l)| (l, r.at)),
+        };
+        look::found(&root, &mut look);
+        // Its look history: one row per screen each time the review is read (counts only).
+        if let Some(at) = look_at {
+            let none: Vec<kaava_ipc::cos::ReviewScore> = Vec::new();
+            let spec_scores = spec.as_ref().map_or(&none, |(r, _)| &r.scores);
+            let std_scores = standards.as_ref().map_or(&none, |(r, _)| &r.scores);
+            for row in look::rows(slug, at, goal.spec_rev.as_ref().map(|s| s.rev), &look, spec_scores, std_scores) {
+                if !cache.look_known.iter().any(|k| k.goal == row.goal && k.screen == row.screen && k.at == row.at) {
+                    cache.look_known.push(row.clone());
+                    cache.look_seen.push(row);
+                }
+            }
+        }
+        goal.look_history = look::history(&cache.look_known, slug);
+        goal.reviews = CosReviews { standards: standards.map(|(r, _)| r), spec: spec.map(|(r, _)| r), look };
         // Reports.
         let mut leads: Vec<(String, Option<String>, Option<PathBuf>)> = names(&dir.join("reports"), ".jsonl").into_iter().take(REPORT_FILES_MAX).map(|n| (stem(&n).to_owned(), Some(format!("{rel}/reports/{n}")), Some(dir.join("reports").join(&n)))).collect();
         let this_goal = plan_goal.as_deref().is_some_and(|f| f.trim_end_matches('/').eq_ignore_ascii_case(&rel)) || (plan_goal.is_none() && goal_dirs.len() == 1);
@@ -356,8 +408,11 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
             if st == ReportState::Late {
                 late.push(lead.clone());
             }
-            goal.reports.push(reports::report(&lead, file, tail.as_ref(), st, leeway));
+            goal.reports.push(reports::report(&lead, file, tail.as_ref(), st, leeway, i.plan));
         }
+        // The change requests (the change-request plan, §2.4, §3.1, §3.2).
+        let records = changes::records(&dir, &rel);
+        (goal.changes, goal.dangling_changes) = changes::entries(i.plan, &rel, this_goal, &records, &goal.reports, goal.spec_rev.as_ref(), &tasks);
         // A finished run (a `final` line): its numbers, recorded once (§2.10's Effect).
         let tails: Vec<&Tail> = goal.reports.iter().filter_map(|r| r.file.as_ref()).filter_map(|f| cache.tails.get(&i.project.join(f.replace('/', "\\")))).collect();
         if let Some(final_at) = tails.iter().filter_map(|t| t.final_seen.then_some(t.final_at.unwrap_or(0))).max() {
@@ -456,4 +511,6 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
 }
 
 #[cfg(test)]
-mod tests;
+mod change_tests;
+#[cfg(test)]
+pub(crate) mod tests;

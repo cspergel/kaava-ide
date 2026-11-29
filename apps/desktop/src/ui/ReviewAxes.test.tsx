@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import changeFixtures from '../../../../crates/kaava-ipc/fixtures/cos_change_msgs.json';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { PlanMsg } from '../plan';
 import type { CosMsg } from '../state/cos';
@@ -77,5 +78,21 @@ describe("the lead's review card", () => {
     const { root, send } = setup(false);
     expect(root.querySelector('.rv-axes')).toBeNull();
     expect(send.mock.calls.map((c) => c[0]).filter((m) => m.type === 'watch_cos')).toEqual([]);
+  });
+});
+
+describe("the lead's review card: the Look row (the change-requests plan, §2.6; CM-B4)", () => {
+  it('adds the Look row, its own row under the two columns, once the Spec review has a look list; none without', async () => {
+    const { w, root } = setup(true);
+    w.store.cos.take(COS);
+    await vi.waitFor(() => root.querySelector('.rv-axes') ?? Promise.reject(new Error('no axes')));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector('[data-look]')).toBeNull();
+    const cos = (changeFixtures.server.find((e) => e.name === 'cos_changes')!.json as unknown as CosMsg).cos;
+    w.store.cos.take({ type: 'cos', cos: { ...cos, goals: (cos.goals as Record<string, unknown>[]).map((g) => ({ ...g, slug: 'offline-reading' })) } } as CosMsg);
+    const look = await vi.waitFor(() => root.querySelector<HTMLElement>('[data-look]') ?? Promise.reject(new Error('no look row')));
+    expect(look.parentElement!.querySelector('.rv-axes')).not.toBeNull();
+    expect(look.closest('.rv-axes')).toBeNull(); // never merged into either column
+    expect(look.querySelector('[data-screen="themes"] summary')!.textContent).toBe('Look 4.0 · Usability 3.7 · Feasibility 3.8 (judged)');
   });
 });

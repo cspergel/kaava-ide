@@ -16,6 +16,8 @@ export interface Ui {
   /** Phases · Graph: null until the user picks (a v2 plan: Graph). */
   graph: boolean | null;
   log: boolean;
+  /** The change parts (ui/CosChanges.tsx): the Change or add… sheet, or the history, open. */
+  change?: 'sheet' | 'history' | null;
 }
 
 export interface BoardProps extends CosProps {

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { Leeway, QuestionsReply, TeamSpec } from '../runs';
-import { agentNames, answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, LOOK_NOWHERE, planSkeleton, QUESTIONS_EXAMPLE, REVIEW_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase, TICKET_TEMPLATE } from './cosPrompts';
+import { agentNames, answerText, buildPrompt, confirmText, folderOk, interviewPrompt, LEEWAY, LOOK_NOWHERE, LOOK_NOWHERE_ATTACHED, MOCKUPS_RULE, mockupsParagraph, planSkeleton, withMockups, QUESTIONS_EXAMPLE, REVIEW_EXAMPLE, rootOf, rootOfGoal, skillsFound, slugOf, specPhase, TICKET_TEMPLATE } from './cosPrompts';
 import { shapeFromGraph } from './teamShape';
 
 const roles = readFileSync('../../crates/kaava-ipc/fixtures/cos_roles.md', 'utf8').replace(/\r\n/g, '\n');
@@ -273,5 +273,62 @@ describe('E2E run 2: the prompts', () => {
 
   it('keeps the "look nothing up outside this project" line in every prompt', () => {
     for (const p of [interviewPrompt('x'), confirmText('docs/cos/g'), buildPrompt(shaped(), 'S1')]) expect(p).toContain(LOOK_NOWHERE);
+  });
+});
+
+// ---- Mockups as the source of truth for the look (docs/plans/2026-11-29-change-requests-and-mockups.md, §4; CM-B2) ----
+
+describe('the mockups in the briefs (§4)', () => {
+  const ATT = [{ path: 'C:\\Kaava\\data\\inbox\\p-3f2a\\20261129-140200-a1b2c3d4.png', screen: 'settings', sha256: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90' }];
+
+  it('the interview gains the Mockups paragraph and LOOK_NOWHERE its variant only when files are attached', () => {
+    const t = interviewPrompt('add a settings page', [], 'docs/cos', ATT);
+    expect(t).toContain(LOOK_NOWHERE_ATTACHED);
+    expect(t).not.toContain(LOOK_NOWHERE);
+    expect(t).toContain(mockupsParagraph(ATT, 'docs/cos'));
+    expect(t).toContain("Don't redesign them, don't \"improve\" them, and don't ask Claude to make new ones.");
+    expect(t).toContain('20261129-140200-a1b2c3d4.png (settings, sha256 a1b2c3d4e5f6…)');
+    expect(t).toContain('at Confirm, copy them into docs/cos/mockups/ as `YYYY-MM-DD-<screen>.<ext>` and write docs/cos/mockups/index.md with a ```kaava-mockups block');
+    expect(t).toContain('save a shot of each screen it touched into docs/cos/shots/ as `<screen>.<ticket>.<YYYYMMDD-HHMM>.png`');
+    expect(interviewPrompt('add a settings page')).not.toContain('Mockups.');
+  });
+
+  it('the Confirm copies them, points the spec and the tickets at the screens, and asks for the feasibility first', () => {
+    const c = confirmText('docs/cos/settings-page', [], 'plan', true, ATT);
+    expect(c).toContain('The mockups (in C:\\Kaava\\data\\inbox\\p-3f2a\\: 20261129-140200-a1b2c3d4.png (settings, sha256 a1b2c3d4e5f6…)): copy them into docs/cos/mockups/');
+    expect(c).toContain('The spec gets a ## Mockups section from index.md');
+    expect(c).toContain('one `feasibility` line');
+    expect(confirmText('docs/cos/settings-page')).not.toContain('mockups');
+  });
+
+  it('the build prompt says the mockup decides the look for a goal staged with mockups only, within its budget', () => {
+    const t = team('plan');
+    expect(buildPrompt(t, 'S1')).not.toContain('Mockups.');
+    withMockups.add(t.cos!.folder);
+    try {
+      const b = buildPrompt(t, 'S1');
+      expect(b).toContain(MOCKUPS_RULE('docs/cos'));
+      expect(b).toContain('the Standards reviewer the usability scores');
+      expect(b.length).toBeLessThanOrEqual(4700);
+    } finally {
+      withMockups.clear();
+    }
+  });
+
+  it('every role line of §4.3 and the decided scores are in the role bodies, each still within 2 000 characters', () => {
+    expect(section('architect')).toContain("never describe a look the mockups don't show; a contradiction between a mockup and the interview is a question for the lead, not your choice.");
+    expect(section('architect')).toContain('judge its feasibility for the lead: effort, platform, states, assets and design_system, each 1-5 with a one-line reason, and the gaps.');
+    expect(section('team_lead')).toContain('Pass each implementer its ticket\'s mockups by path. When it can\'t match one, write a `look_question` line with an "id" and "ack": true, and stop that ticket only.');
+    expect(section('team_lead')).toContain('report `change_notified`');
+    expect(section('implementer')).toContain("Your ticket's mockups decide the look. Match them; don't redesign.");
+    expect(section('implementer')).toContain('never into mockups/. Before reporting, save a shot of each screen you touched');
+    expect(section('reviewer_spec')).toContain('a "verdict" (matches, close, differs or no_shot) and at most 12 "notes"');
+    expect(section('reviewer_spec')).toContain('Notes are what differs, not opinions on the design.');
+    expect(section('reviewer_spec')).toContain('"axis": "look"');
+    expect(section('reviewer_spec')).toContain('layout, colour, type, spacing and components');
+    expect(section('reviewer_standards')).toContain('"axis": "usability"');
+    expect(section('reviewer_standards')).toContain('labels, affordances, keyboard, contrast, states and feedback, each 1-5 with a one-line reason');
+    for (const k of ['architect', 'team_lead', 'implementer', 'reviewer_spec', 'reviewer_standards']) expect(section(k).length, k).toBeLessThanOrEqual(2000);
+    expect(section('scout')).not.toContain('mockup');
   });
 });

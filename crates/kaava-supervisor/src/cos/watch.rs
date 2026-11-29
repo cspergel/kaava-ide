@@ -3,8 +3,10 @@
 //! read-only, and the result sent to its watchers.
 //!
 //! - **Never recursive:** one watch per folder the readers look in (the folder, each goal and its
-//!   `tickets\`, `reports\` and `reviews\`, `log\`, `log\retros\`, `context\`), each on its own
-//!   entries; only `.md` and `.jsonl` names wake a read, and a folder's name coming or going
+//!   `tickets\`, `reports\`, `reviews\`, `spec-revs\` and `changes\`, `log\`, `log\retros\`,
+//!   `context\`, and the change-request plan's `mockups\` and `shots\`), each on its own entries;
+//!   only `.md` and `.jsonl` names (and in `mockups\` and `shots\` an image's or HTML file's name:
+//!   its header only is read) wake a read, and a folder's name coming or going
 //!   re-arms the watches. Until the folder exists, its nearest existing parent's folder names are
 //!   watched for it to appear. `docs\`'s plan file names wake a read too (the plan's tickets).
 //! - **Coalesced, at most 2 a second:** a change arms a build [`SETTLE`] later, never sooner than
@@ -91,6 +93,8 @@ struct Watched {
     cache: Cache,
     /// Runs already recorded (by their id).
     recorded: Vec<String>,
+    /// The last `inbox_state` sent had entries (an empty one is sent only after one that had).
+    inbox_held: bool,
 }
 
 #[derive(Default)]
@@ -133,6 +137,9 @@ pub struct CosHub {
     tabs: OnceLock<TabsFn>,
     reviews: OnceLock<ReviewsFn>,
     roots: OnceLock<RootsFn>,
+    /// The inbox (the change-request plan, §3.6): each build confirms the lead's copies of staged
+    /// files, and its watchers get the project's `inbox_state` after its `cos`.
+    mockups: OnceLock<Arc<crate::mockups::Hub>>,
 }
 
 /// The project's plan, read now (its first plan file that parses), or none.
@@ -158,7 +165,12 @@ pub fn reviews_at(goals: &[kaava_ipc::cos::CosGoal]) -> Option<u64> {
 
 impl CosHub {
     pub fn new(store: Option<Arc<Store>>, git: Arc<dyn CosGit>) -> Arc<Self> {
-        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new(), roots: OnceLock::new() })
+        Arc::new_cyclic(|me| CosHub { me: me.clone(), st: Mutex::default(), wake: Condvar::new(), fs: OnceLock::new(), store, git, tabs: OnceLock::new(), reviews: OnceLock::new(), roots: OnceLock::new(), mockups: OnceLock::new() })
+    }
+
+    /// From now on, each build confirms the inbox's copies and sends its state (set once).
+    pub fn use_mockups(&self, hub: Arc<crate::mockups::Hub>) {
+        let _ = self.mockups.set(hub);
     }
 
     /// From now on, where a watched project is read comes from `roots` (set once).
@@ -200,7 +212,45 @@ impl CosHub {
         let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
         let tab = |id: SessionId| Some(tabs.iter().find(|(i, _)| *i == id).map_or(TabState::Ended, |(_, s)| *s));
         let inputs = Inputs { project: at, settings: &settings, plan: plan.as_ref(), leads, tab: &tab, now: crate::agents::clock::now_ms(), hidden: &hidden, effect, git: self.git.as_ref(), routing };
+        // Kaava's first hashes of the frozen spec revisions, once per cache (CM-A2).
+        if !cache.spec_known_loaded {
+            cache.spec_known_loaded = true;
+            if let Some(s) = &self.store {
+                let k = key.to_owned();
+                cache.spec_known = s.exec(move |db| crate::state::mockups::spec_revs(db, &k)).unwrap_or_default();
+            }
+        }
+        // And the look history (CM-A3).
+        if !cache.look_loaded {
+            cache.look_loaded = true;
+            if let Some(s) = &self.store {
+                let k = key.to_owned();
+                cache.look_known = s.exec(move |db| crate::state::mockups::look_rows(db, &k)).unwrap_or_default();
+            }
+        }
         let (mut state, runs) = super::build(&inputs, cache);
+        let looks = std::mem::take(&mut cache.look_seen);
+        if !looks.is_empty()
+            && let Some(s) = &self.store
+        {
+            let k = key.to_owned();
+            s.submit(move |db| {
+                if let Err(e) = crate::state::mockups::note_look(db, &k, &looks) {
+                    eprintln!("a look history row was not noted: {e:#}");
+                }
+            });
+        }
+        let seen = std::mem::take(&mut cache.spec_seen);
+        if !seen.is_empty()
+            && let Some(s) = &self.store
+        {
+            let k = key.to_owned();
+            s.submit(move |db| {
+                if let Err(e) = crate::state::mockups::note_spec_revs(db, &k, &seen) {
+                    eprintln!("a frozen spec revision was not noted: {e:#}");
+                }
+            });
+        }
         // Part S: the spawns the new report lines named, into the routing ledger (one row each).
         let rows = std::mem::take(&mut cache.ledger);
         if !rows.is_empty()
@@ -292,7 +342,7 @@ impl CosHub {
             }
             None => {
                 anyhow::ensure!(mine < MAX_WATCHED_COS, "watch_cos: {MAX_WATCHED_COS} projects at most");
-                st.projects.insert(key, Watched { project: PathBuf::from(project), root, listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![] });
+                st.projects.insert(key, Watched { project: PathBuf::from(project), root, listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![], inbox_held: false });
             }
         }
         self.start(&mut st);
@@ -571,15 +621,31 @@ impl CosHub {
             (std::mem::take(&mut w.cache), std::mem::take(&mut w.recorded), leads)
         };
         let state = self.build_with(key, project, root, &leads, &mut cache, &mut recorded);
+        // The inbox (§3.6): the lead's copies confirmed by size then hash, and its state after.
+        let inbox = self.mockups.get().and_then(|m| {
+            m.confirm(&state.project, root.unwrap_or(project), &state.folder);
+            m.state(&state.project).ok()
+        });
         let mut st = self.st.lock().unwrap();
         st.builds += 1;
         let Some(w) = st.projects.get_mut(key) else { return };
         w.cache = cache;
         w.recorded = recorded;
+        // The inbox's state, when it holds something or just stopped holding anything: a project
+        // with no staged file costs its watchers no message.
+        let inbox = inbox.filter(|i| {
+            let held = matches!(i, ServerMsg::InboxState { entries, .. } if !entries.is_empty());
+            let send = held || w.inbox_held;
+            w.inbox_held = held;
+            send
+        });
         w.listeners.retain(|(b, _)| !b.is_finished());
         let msg = ServerMsg::Cos { cos: Box::new(state) };
         for (b, _) in &w.listeners {
             b.send(msg.clone());
+            if let Some(i) = &inbox {
+                b.send(i.clone());
+            }
         }
     }
 
@@ -639,6 +705,22 @@ impl CosHub {
                 add(&d, false, Box::new(files));
             }
         }
+        // The mockups and the shots (the change-request plan, §3.3): the index and each image's name
+        // wake a build (its header only is read, CM6; the inbox's copies are confirmed then).
+        for d in ["mockups", "shots"] {
+            let p = root.join(d);
+            if p.is_dir() {
+                add(
+                    &p,
+                    false,
+                    Box::new(|rel: &str| {
+                        let l = rel.to_ascii_lowercase();
+                        let image = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".html", ".htm"].iter().any(|e| l.ends_with(e));
+                        if !rel.contains(['\\', '/']) && (image || l.ends_with(".md")) { FILE } else { 0 }
+                    }),
+                );
+            }
+        }
         let retros = root.join("log").join("retros");
         if retros.is_dir() {
             add(&retros, false, Box::new(files));
@@ -646,7 +728,8 @@ impl CosHub {
         for slug in super::dirs(&root).into_iter().filter(|d| !super::SHARED.iter().any(|s| s.eq_ignore_ascii_case(d))).take(super::GOALS_MAX) {
             let g = root.join(&slug);
             add(&g, false, Box::new(files));
-            for sub in ["tickets", "reports", "reviews"] {
+            // The change-request plan's (§3.2): the frozen spec revisions and the change records.
+            for sub in ["tickets", "reports", "reviews", "spec-revs", "changes"] {
                 let d = g.join(sub);
                 if d.is_dir() {
                     add(&d, false, Box::new(files));

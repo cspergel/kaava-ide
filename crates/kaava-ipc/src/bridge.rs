@@ -232,6 +232,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::UnwatchAgentTeams
         // The Spy's batched states (SM1): the page's alone; the phone watches as `watch_spy`.
         | M::WatchSpyBatched
+        // A reader's features (the change-request plan, CM-A1): the bridge's connection reads plans
+        // for the phone, whose Build Map reads a plan with `reopened` or `cancelled` only once lane
+        // CM-B's phone change lands; until then the phone is sent plans as before.
+        | M::ClientFeatures { .. }
         // Change requests and mockups (their plan, §5): refused, every one, as every Chief of
         // Staff message is; the relay forwards none of their replies.
         | M::InboxStage { .. }

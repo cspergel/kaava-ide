@@ -996,6 +996,14 @@ pub enum ClientMsg {
     /// it), and the states the Spy publishes in one pass come as one [`ServerMsg::Spies`] (one
     /// state alone still comes as a [`ServerMsg::Spy`]).
     WatchSpyBatched,
+    /// Optional, once after `welcome` (before its watches, or they are sent again): the features of
+    /// `welcome` this client understands as a reader. Today only [`crate::FEATURE_COS_CHANGES`]
+    /// counts: with it, `plan` and `plan_version` carry the `reopened` and `cancelled` states and
+    /// the change-request fields (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.1).
+    /// Without it (every client from before), they are sent as an older supervisor sent them:
+    /// the two states `unknown` and the fields left out, since an older `checkPlan` refuses a whole
+    /// plan with a state it doesn't know. Words the supervisor doesn't know are ignored. No reply.
+    ClientFeatures { features: Vec<String> },
     // ---- Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md, §5;
     // FEATURE_MOCKUPS; mockups.rs) ----
     /// Optional ([`crate::FEATURE_MOCKUPS`]): stage one attached file for project `project` in

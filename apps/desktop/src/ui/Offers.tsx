@@ -11,12 +11,10 @@
 // its own. No timer.
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
-import type { PlaybookInfo, RunsLink, TeamSpec } from '../runs';
-import { savePreset } from '../state/runs';
+import type { RunsLink, TeamSpec } from '../runs';
 import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
-import { agentName } from '../state/spend';
 import { cosStyles } from './cos-css';
 import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { clockTime } from './names';
@@ -61,32 +59,7 @@ export function LeewayChip(p: CosProps): JSX.Element | null {
   );
 }
 
-type Node = TeamSpec['lead'];
-const join = (a: string | undefined, b: string): string => (a ? `${a}\n${b}` : b);
-
-/**
- * The team with `text` added to the notes of every node and subagent pick of `role` (null: none has
- * it); with `lead` (a routing ledger's offer, Part S), only that team lead's own notes.
- */
-export function withNote(spec: TeamSpec, role: string, text: string, lead?: string): TeamSpec | null {
-  let hit = false;
-  const add = (n: Node): Node => {
-    if (lead) return agentName(n.label) === lead && n.role === role ? ((hit = true), { ...n, notes: join(n.notes, text) }) : n;
-    const picks = n.picks?.map((p) => (p.role === role ? ((hit = true), { ...p, notes: join(p.notes, text) }) : p));
-    const own = n.role === role;
-    hit ||= own;
-    return { ...n, ...(own ? { notes: join(n.notes, text) } : {}), ...(picks ? { picks } : {}) };
-  };
-  const out = { ...spec, agent_files: true, lead: add(spec.lead), teams: spec.teams.map(add) };
-  return hit ? out : null;
-}
-
 type FilesComponent = typeof import('./AgentFiles').AgentFiles;
-
-/** The saved team `info` again with tree `spec` (its steps as saved): Team Builder's save, by its id. */
-export function saveTeam(info: PlaybookInfo, spec: TeamSpec): void {
-  savePreset(info.id, JSON.stringify({ schema: 'kaava.playbook/1', name: info.name, ...(info.project ? { project: info.project } : {}), team: spec, steps: info.steps }, null, 2));
-}
 
 export function CosFoot(p: CosProps): JSX.Element | null {
   cosStyles();
@@ -98,7 +71,9 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   if (!cos) return null;
   const lead = leadTab(store, project, p.cosPlan.integration);
   const level = cos.settings.leeway ?? 'ask';
-  const { cards, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level);
+  const { cards: all, mismatches } = acks(goalOf(cos, p.cosPlan.folder), level);
+  // A look question's card is the change parts' (ui/CosChanges.tsx: the mockup's thumbnail, Answer…).
+  const cards = all.filter((c) => c.kind !== 'look_question');
   // The user's answer went out (E2E run 3): the composer's last send answers a card, to its lead.
   const out = store.composer.sent.value;
   const offers = cos.offers.filter((o) => !gone.has(o.id));
@@ -108,15 +83,15 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   const accept = (o: Offer): void => {
     if (o.kind !== 'brief_tweak') return fill(store, say.offer(o.text), lead);
     const team = teamOf(runs, folder);
-    // A ledger's offer (Part S) names its lead and the brief's line; a retro's text is the line.
-    const spec = team && o.role ? withNote(team.spec, o.role, o.note ?? o.text, o.lead) : null;
-    if (!spec || !runs) {
-      setNote(team ? `No agent of the saved team has the ${o.role ?? 'named'} role: add the note in Team Builder.` : 'No saved team for this project: shape one in Team Builder first.');
-      return;
-    }
-    hide(o.id);
-    if (team) saveTeam(team.info, spec);
-    void import('./AgentFiles').then((m) => setFiles({ C: m.AgentFiles, spec }));
+    // Its note and save (ui/briefTweak.ts) load with the agent files' chunk, on this click.
+    void import('./briefTweak').then(({ withNote, saveTeam }) => {
+      // A ledger's offer (Part S) names its lead and the brief's line; a retro's text is the line.
+      const spec = team && o.role ? withNote(team.spec, o.role, o.note ?? o.text, o.lead) : null;
+      if (!spec || !runs) return setNote(team ? `No agent of the saved team has the ${o.role ?? 'named'} role: add the note in Team Builder.` : 'No saved team for this project: shape one in Team Builder first.');
+      hide(o.id);
+      saveTeam(team!.info, spec);
+      void import('./AgentFiles').then((m) => setFiles({ C: m.AgentFiles, spec }));
+    });
   };
   const Files = files?.C;
   if (cards.length + mismatches.length === 0 && !offer && effect.length === 0 && !Files && !note) return null;

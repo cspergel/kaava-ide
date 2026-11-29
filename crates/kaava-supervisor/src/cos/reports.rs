@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use kaava_ipc::cos::{LeadReport, LeadSpend, Leeway, MAX_OUTCOME_CHARS, MAX_RECENT_REPORTS, MAX_SPEND_MODELS, ModelCount, ReportKind, ReportLine, ReportState, Spawned, Spend, model_alias};
+use kaava_ipc::cos::{Criterion, LeadReport, LeadSpend, Leeway, MAX_OUTCOME_CHARS, MAX_RECENT_REPORTS, MAX_SPEND_MODELS, ModelCount, NotifiedTicket, NotifyHow, ReportKind, ReportLine, ReportState, SCORE_MAX, SCORE_MIN, Spawned, Spend, model_alias};
 use serde_json::Value;
 
 /// A file this large, read for the first time, is read from its last [`TAIL_BYTES`] only.
@@ -277,9 +277,73 @@ pub fn parse_line(raw: &[u8]) -> Option<ReportLine> {
         id: small(o.get("id")),
         ack: o.get("ack").and_then(Value::as_bool).unwrap_or(false),
         mismatch: false,
-        // The change-request kinds' own fields are not read yet (CM-A7).
-        ..ReportLine::default()
+        // The change-request kinds' own fields (their plan, §3.4; "Decided 2026-11-29").
+        change: small(o.get("change")).filter(|c| crate::build_plan::change_id(c)),
+        rev: crate::build_plan::rev_of(o.get("rev")),
+        reopened: ids(o.get("reopened")),
+        added: ids(o.get("added")),
+        cancelled: ids(o.get("cancelled")),
+        resplit: o
+            .get("resplit")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|r| Some(kaava_ipc::plan::Resplit { from: small(r.get("from"))?, into: ids(r.get("into")) })).take(IDS_MAX).collect())
+            .unwrap_or_default(),
+        unaffected: count(o.get("unaffected")),
+        design_pass: o.get("design_pass").and_then(Value::as_bool).unwrap_or(false),
+        tickets: o
+            .get("tickets")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| {
+                        let how = serde_json::from_value::<NotifyHow>(t.get("how")?.clone()).ok()?;
+                        Some(NotifiedTicket { ticket: small(t.get("ticket"))?, how })
+                    })
+                    .take(IDS_MAX)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        sections: o.get("sections").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| small(Some(x))).take(SECTIONS_MAX).collect()).unwrap_or_default(),
+        screen: small(o.get("screen")),
+        mockup: text(o.get("mockup"), 400).filter(|s| !s.contains(['\n', '\r'])),
+        criteria: criteria(o.get("criteria")),
+        gaps: o.get("gaps").and_then(Value::as_array).map(|a| a.iter().filter_map(|g| text(Some(g), MAX_OUTCOME_CHARS)).take(GAPS_MAX).collect()).unwrap_or_default(),
     })
+}
+
+/// The most ids a change-request line's list keeps (as the plan's `changes`), the most `sections`,
+/// `gaps` and judged criteria.
+pub const IDS_MAX: usize = kaava_ipc::plan::V2_CHANGE_IDS_MAX;
+pub const SECTIONS_MAX: usize = 16;
+pub const GAPS_MAX: usize = 16;
+pub const CRITERIA_MAX: usize = 12;
+
+/// A list of ids (each one line, at most 64 characters), at most [`IDS_MAX`].
+fn ids(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 64 && !s.contains(['\n', '\r'])).map(str::to_owned).take(IDS_MAX).collect())
+        .unwrap_or_default()
+}
+
+/// Judged criteria ("Decided 2026-11-29"): each a name and a whole score from 1 to 5 with its
+/// reason. One outside that, or with no name, is left out, never clamped; at most [`CRITERIA_MAX`].
+pub fn criteria(v: Option<&Value>) -> Vec<Criterion> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let name = c.get("name")?.as_str()?.trim();
+                    let score = c.get("score")?.as_u64()?;
+                    if name.is_empty() || name.chars().count() > 64 || !(u64::from(SCORE_MIN)..=u64::from(SCORE_MAX)).contains(&score) {
+                        return None;
+                    }
+                    let reason = c.get("reason").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty()).map(|r| cap(r, MAX_OUTCOME_CHARS));
+                    Some(Criterion { name: name.to_owned(), score: score as u8, reason })
+                })
+                .take(CRITERIA_MAX)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A spawn's identity: its ticket, role, model, effort and try, so a lead that names the same
@@ -359,20 +423,26 @@ pub fn state_of(tail: Option<&Tail>, f: Facts) -> ReportState {
     }
 }
 
-/// The wire's report: the newest lines, each marked when its kind waits at `leeway` and it didn't.
-pub fn report(lead: &str, file: Option<String>, tail: Option<&Tail>, state: ReportState, leeway: Leeway) -> LeadReport {
+/// The wire's report: the newest lines, each marked when it waits at `leeway` (by its kind, and a
+/// `change_plan` by what it says against `plan`: [`Leeway::waits_line`]) and it didn't. A line
+/// that repeats the id of an earlier line that waited is that line's answer, not a mismatch.
+pub fn report(lead: &str, file: Option<String>, tail: Option<&Tail>, state: ReportState, leeway: Leeway, plan: Option<&kaava_ipc::plan::BuildPlan>) -> LeadReport {
     let Some(t) = tail else {
         return LeadReport { lead: lead.to_owned(), file, last_at: None, state, running: None, out: None, final_seen: false, recent: vec![], bad_lines: 0, spend: None };
     };
-    let recent = t
-        .recent
-        .iter()
-        .map(|l| {
-            let mut l = l.clone();
-            l.mismatch = leeway.waits(l.kind) && !l.ack;
-            l
-        })
-        .collect();
+    let mut asked: Vec<String> = Vec::new();
+    let mut recent = Vec::with_capacity(t.recent.len());
+    for l in &t.recent {
+        let mut l = l.clone();
+        let answer = l.id.as_ref().is_some_and(|id| asked.contains(id));
+        l.mismatch = !l.ack && !answer && leeway.waits_line(&l, plan);
+        if l.ack
+            && let Some(id) = &l.id
+        {
+            asked.push(id.clone());
+        }
+        recent.push(l);
+    }
     LeadReport { lead: lead.to_owned(), file, last_at: t.last_at, state, running: t.running, out: t.out, final_seen: t.final_seen, recent, bad_lines: t.bad_lines, spend: t.spend() }
 }
 
@@ -502,7 +572,7 @@ mod tests {
         for l in [r#"{"kind":"replan","id":"R12"}"#, r#"{"kind":"replan","id":"R13","ack":true}"#, r#"{"kind":"done"}"#, r#"{"kind":"budget","id":"R14"}"#] {
             t.take_line(l.as_bytes());
         }
-        let marks = |lv| report("l", None, Some(&t), ReportState::Fresh, lv).recent.iter().map(|l| l.mismatch).collect::<Vec<_>>();
+        let marks = |lv| report("l", None, Some(&t), ReportState::Fresh, lv, None).recent.iter().map(|l| l.mismatch).collect::<Vec<_>>();
         assert_eq!(marks(Leeway::Ask), [true, false, false, true]);
         assert_eq!(marks(Leeway::Plan), [false, false, false, true], "a replan goes ahead at Plan, then go");
         assert_eq!(marks(Leeway::Goal), [false, false, false, true], "budget always waits");
@@ -538,6 +608,74 @@ mod tests {
         t.take_line(br#"{"kind":"heartbeat","spend":{"tokens":410000,"est":true}}"#);
         assert_eq!((t.spend().unwrap().tokens, t.spend().unwrap().est), (Some(410_000), true));
         // On the wire, with the report.
-        assert_eq!(report("l", None, Some(&t), ReportState::Fresh, Leeway::Ask).spend.unwrap().agents, 5);
+        assert_eq!(report("l", None, Some(&t), ReportState::Fresh, Leeway::Ask, None).spend.unwrap().agents, 5);
+    }
+
+    /// CM-A7: the change-request kinds and their fields, read from the contract's report lines
+    /// (`cos_change_reports.jsonl`) as `cos_change_msgs.json` shows them; a feasibility line's
+    /// criteria and gaps too ("Decided 2026-11-29").
+    #[test]
+    fn the_change_kinds_are_read_as_the_contract_says() {
+        let lines: Vec<ReportLine> = include_str!("../../../kaava-ipc/fixtures/cos_change_reports.jsonl").lines().map(|l| parse_line(l.as_bytes()).unwrap()).collect();
+        let kinds: Vec<ReportKind> = lines.iter().map(|l| l.kind).collect();
+        use ReportKind as K;
+        assert_eq!(kinds, [K::ChangePlan, K::ChangeNotified, K::Rescout, K::ChangeApplied, K::ChangePlan, K::LookQuestion, K::Feasibility]);
+        let msgs: Value = serde_json::from_str(include_str!("../../../kaava-ipc/fixtures/cos_change_msgs.json")).unwrap();
+        let cos = &msgs["server"].as_array().unwrap().iter().find(|m| m["name"] == "cos_changes").unwrap()["json"]["cos"];
+        let reports = cos["goals"][0]["reports"].as_array().unwrap();
+        let want: Vec<&Value> = reports.iter().flat_map(|r| r["recent"].as_array().unwrap()).collect();
+        // The fixture's lines are in the same order as the file's (the lead's five, then the UI lead's two).
+        for (got, want) in lines.iter().zip(want) {
+            let mut g = serde_json::to_value(got).unwrap();
+            // The wire's `at` is the contract's own made-up figure; the rest is compared whole.
+            g.as_object_mut().unwrap().remove("at");
+            let mut w = want.clone();
+            w.as_object_mut().unwrap().remove("at");
+            assert_eq!(g, w);
+        }
+        assert_eq!((lines[0].unaffected, lines[0].rev, lines[4].design_pass), (Some(9), Some(2), true));
+        assert_eq!(lines[6].criteria.len(), 5);
+    }
+
+    /// CM4: the change fields refuse what they can't be: a change id that isn't `C<n>`, a `how`
+    /// word not known (shown unknown, never guessed), a ticket with no id (left out), a score outside 1-5 or not whole (left
+    /// out, never clamped), a criterion with no name; lists capped.
+    #[test]
+    fn the_change_fields_never_guess() {
+        let many: Vec<String> = (0..80).map(|i| format!("\"T{i}\"")).collect();
+        let l = parse_line(
+            format!(
+                r#"{{"kind":"change_notified","change":"X1","rev":0,"added":[{}],"tickets":[{{"ticket":"T1","how":"paused"}},{{"ticket":"T2","how":"stopped"}},{{"how":"finishing"}}],
+                "criteria":[{{"name":"a","score":0}},{{"name":"b","score":6}},{{"name":"c","score":2.5}},{{"name":"","score":3}},{{"name":"d","score":1}},{{"name":"e","score":5,"reason":"  "}}]}}"#,
+                many.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!((l.change, l.rev, l.added.len()), (None, None, IDS_MAX));
+        assert_eq!(l.tickets, [NotifiedTicket { ticket: "T1".into(), how: NotifyHow::Unknown }, NotifiedTicket { ticket: "T2".into(), how: NotifyHow::Stopped }], "an unknown word is unknown; no ticket, left out");
+        assert_eq!(l.criteria.iter().map(|c| (c.name.as_str(), c.score, c.reason.is_some())).collect::<Vec<_>>(), [("d", 1, false), ("e", 5, false)]);
+    }
+
+    /// CM11 on the wire: at Plan, then go, a `change_plan` that cancels a ticket and went ahead
+    /// without `ack` is a mismatch, one that only adds isn't; at Ask both are; a `look_question`
+    /// without `ack` is one at every level; and a later line repeating a waiting line's id is its
+    /// answer, never a mismatch.
+    #[test]
+    fn a_change_plan_that_should_have_waited_is_a_mismatch() {
+        let mut t = Tail::default();
+        for l in [
+            r#"{"kind":"change_plan","id":"C1","cancelled":["T07"]}"#,
+            r#"{"kind":"change_plan","id":"C2","added":["T09"]}"#,
+            r#"{"kind":"change_plan","id":"C3","cancelled":["T08"],"ack":true}"#,
+            r#"{"kind":"change_plan","id":"C3","outcome":"acknowledged; going on"}"#,
+            r#"{"kind":"look_question","id":"Q1","screen":"themes"}"#,
+        ] {
+            t.take_line(l.as_bytes());
+        }
+        let marks = |lv| report("l", None, Some(&t), ReportState::Fresh, lv, None).recent.iter().map(|l| l.mismatch).collect::<Vec<_>>();
+        assert_eq!(marks(Leeway::Ask), [true, true, false, false, true]);
+        assert_eq!(marks(Leeway::Plan), [true, false, false, false, true]);
+        assert_eq!(marks(Leeway::Goal), [false, false, false, false, true]);
     }
 }

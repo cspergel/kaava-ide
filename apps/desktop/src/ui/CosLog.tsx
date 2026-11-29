@@ -4,7 +4,7 @@
 // counts, quietly, never fixing anything. **Ask the lead to lint** fills the composer (R2: the user
 // sends it). Watched only while it is open; no timer.
 import type { JSX } from 'preact';
-import { cosOf, lintWords, say } from '../state/cosView';
+import { cosOf, say, type LogLint } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
 import { cosStyles } from './cos-css';
@@ -67,4 +67,17 @@ export function CosLog({ store, project, folder, integration, onClose }: LogProp
       )}
     </section>
   );
+}
+
+/** The lint's non-zero counts in words (none: an empty list; §2.5). */
+export function lintWords(l: LogLint): string[] {
+  const p = (k: number, one: string, many = `${one}s`): string => `${k} ${k === 1 ? one : many}`;
+  return [
+    !l.index && l.pages > 0 && 'no index.md',
+    l.undated > 0 && p(l.undated, 'undated claim'),
+    l.orphans > 0 && `${p(l.orphans, 'page')} not in index.md`,
+    l.dangling > 0 && `${p(l.dangling, 'index line')} without a page`,
+    l.unlinked_strikes > 0 && `${p(l.unlinked_strikes, 'strikethrough')} with no "superseded" link`,
+    l.present_tense > 0 && `${p(l.present_tense, 'claim')} in the present tense ("currently", "now")`,
+  ].filter((x): x is string => typeof x === 'string');
 }

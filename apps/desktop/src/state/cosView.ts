@@ -15,7 +15,9 @@
 export type Leeway = 'ask' | 'plan' | 'goal';
 export type ReportKind =
   | 'started' | 'done' | 'failed' | 'blocked' | 'retry' | 'needs_you' | 'heartbeat' | 'budget' | 'final'
-  | 'replan' | 'scope' | 'reroute' | 'outside' | 'phase' | 'other';
+  | 'replan' | 'scope' | 'reroute' | 'outside' | 'phase'
+  // A change request's and the mockups' (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.4).
+  | 'change_plan' | 'change_notified' | 'rescout' | 'change_applied' | 'look_question' | 'feasibility' | 'other';
 export type ReportState = 'fresh' | 'late' | 'none' | 'ended_no_final' | 'unknown';
 export type Severity = 'high' | 'medium' | 'low' | 'unknown';
 export type Freshness = 'fresh' | 'stale' | 'unchecked' | 'unknown';
@@ -162,7 +164,7 @@ const list = <T,>(v: unknown, f: (x: unknown) => T | null): T[] | null => {
 /** A forward-compatible enum: a string this build doesn't name is `fallback`. */
 const known = <T extends string>(v: unknown, names: readonly T[], fallback: T): T | null => (str(v) ? ((names as readonly string[]).includes(v) ? (v as T) : fallback) : null);
 
-const KINDS: readonly ReportKind[] = ['started', 'done', 'failed', 'blocked', 'retry', 'needs_you', 'heartbeat', 'budget', 'final', 'replan', 'scope', 'reroute', 'outside', 'phase', 'other'];
+const KINDS: readonly ReportKind[] = ['started', 'done', 'failed', 'blocked', 'retry', 'needs_you', 'heartbeat', 'budget', 'final', 'replan', 'scope', 'reroute', 'outside', 'phase', 'change_plan', 'change_notified', 'rescout', 'change_applied', 'look_question', 'feasibility', 'other'];
 const LEEWAYS: readonly Leeway[] = ['ask', 'plan', 'goal'];
 
 function line(v: unknown): ReportLine | null {
@@ -293,21 +295,6 @@ export function scouted(context: readonly string[], pack: readonly PackSection[]
   return { state: 'scouted', words: 'scouted ✓', sections: [] };
 }
 
-// ---- The log's lint (§2.5) ----
-
-/** The lint's non-zero counts in words (none: an empty list). */
-export function lintWords(l: LogLint): string[] {
-  const p = (k: number, one: string, many = `${one}s`): string => `${k} ${k === 1 ? one : many}`;
-  return [
-    !l.index && l.pages > 0 && 'no index.md',
-    l.undated > 0 && p(l.undated, 'undated claim'),
-    l.orphans > 0 && `${p(l.orphans, 'page')} not in index.md`,
-    l.dangling > 0 && `${p(l.dangling, 'index line')} without a page`,
-    l.unlinked_strikes > 0 && `${p(l.unlinked_strikes, 'strikethrough')} with no "superseded" link`,
-    l.present_tense > 0 && `${p(l.present_tense, 'claim')} in the present tense ("currently", "now")`,
-  ].filter((x): x is string => typeof x === 'string');
-}
-
 // ---- Leeway (§2.10) ----
 
 export const LEEWAY_WORD: Record<Leeway, string> = { ask: 'Ask', plan: 'Plan, then go', goal: 'Goal-level' };
@@ -320,11 +307,15 @@ export interface AckCard {
   at?: number;
 }
 
-/** The report kinds that wait for the user at each level (crates/kaava-ipc/src/cos.rs `Leeway::waiting`). */
+/**
+ * The report kinds that wait for the user at each level (crates/kaava-ipc/src/cos.rs `Leeway::waiting`):
+ * a change's `change_plan` at Ask (at Plan, then go only when it cancels a ticket: `acks`), and a
+ * `look_question` at every level (the change-requests plan, §2.4).
+ */
 export const WAITS: Record<Leeway, readonly ReportKind[]> = {
-  ask: ['replan', 'scope', 'reroute', 'budget', 'outside', 'phase'],
-  plan: ['scope', 'budget', 'outside'],
-  goal: ['budget', 'outside'],
+  ask: ['replan', 'scope', 'reroute', 'budget', 'outside', 'phase', 'change_plan', 'look_question'],
+  plan: ['scope', 'budget', 'outside', 'look_question'],
+  goal: ['budget', 'outside', 'look_question'],
 };
 
 /**
@@ -341,7 +332,8 @@ export function acks(g: CosGoal | undefined, level?: Leeway): { cards: AckCard[]
     r.recent.forEach((l, i) => {
       const c = { lead: r.lead, id: l.id ?? '', kind: l.kind, outcome: l.outcome ?? '', ...(l.at !== undefined ? { at: l.at } : {}) };
       if (l.mismatch) mismatches.push(c);
-      if ((l.ack || waits.includes(l.kind)) && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
+      const cuts = level === 'plan' && l.kind === 'change_plan' && !!(l as { cancelled?: unknown[] }).cancelled?.length;
+      if ((l.ack || cuts || waits.includes(l.kind)) && l.id && !r.recent.slice(i + 1).some((x) => x.id === l.id && !x.ack)) cards.push(c);
     });
   }
   return { cards, mismatches };
@@ -382,17 +374,6 @@ export function effectWords(e: LeewayEffect): string | null {
 /** 410000 → "410k", 2900000 → "2.9M". */
 export function tokens(t: number): string {
   return t >= 1e6 ? `${(t / 1e6).toFixed(1).replace(/\.0$/, '')}M` : t >= 1e3 ? `${Math.round(t / 1e3)}k` : `${Math.round(t)}`;
-}
-
-// ---- The review's two axes (§2.6) ----
-
-/** "5 of 6 reports cite the pack; T04 cites none" (Kaava's check: from the text, never inferred). */
-export function citeWords(g: CosGoal): string | null {
-  const with_ = g.tickets.filter((t) => t.report);
-  if (with_.length === 0) return null;
-  const none = with_.filter((t) => t.cites.length === 0).map((t) => t.id ?? t.file.split('/').pop()!);
-  const head = `${with_.length - none.length} of ${with_.length} report${with_.length === 1 ? '' : 's'} cite the pack`;
-  return none.length ? `${head}; ${none.slice(0, 3).join(', ')}${none.length > 3 ? ` and ${none.length - 3} more` : ''} cite${none.length === 1 ? 's' : ''} none` : head;
 }
 
 // ---- What a click puts in the composer (R2: the user sends it) ----

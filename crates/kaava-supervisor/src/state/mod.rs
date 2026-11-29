@@ -17,6 +17,7 @@ pub mod db;
 pub mod expiry;
 pub mod guard;
 pub mod keys;
+pub mod mockups;
 pub mod phone;
 pub mod policy;
 pub mod profiles;
@@ -241,6 +242,15 @@ fn expire(db: &mut Db) {
         let now = db.now_ms();
         if let Err(e) = crate::usage::buckets::expire(db, now) {
             eprintln!("state.db usage expiry failed: {e:#}");
+        }
+        // The inbox's staged files and the captures: 7 days (the change-request plan, §3.6, §3.7).
+        if let Some(data) = db.path().parent().map(Path::to_path_buf) {
+            if let Err(e) = crate::mockups::inbox::expire(db, &data) {
+                eprintln!("the inbox's expiry failed: {e:#}");
+            }
+            if let Err(e) = crate::mockups::capture::expire(db, &data) {
+                eprintln!("the captures' expiry failed: {e:#}");
+            }
         }
     }
 }

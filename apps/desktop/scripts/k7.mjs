@@ -42,6 +42,11 @@ export const BUDGETS = {
     // CS-B's `Cos` chunk), and the views' shared model (checkCos, the words; Rolldown names it after
     // its first module).
     BuildMapGraph: 5_000,
+    GraphDetail: 1_500, // a picked ticket's detail, split from BuildMapGraph (the change-requests plan, CM-B0)
+    // The change-requests plan, CM12: the Change or add… sheet, the history and the Build Map's change parts, the compare overlay.
+    CosChange: 5_000,
+    CosChanges: 3_000,
+    MockupCompare: 5_000,
     CosLog: 3_000,
     CosBoard: 3_000,
     cosFill: 4_000,
