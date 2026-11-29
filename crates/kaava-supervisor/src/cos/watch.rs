@@ -93,6 +93,8 @@ struct Watched {
     cache: Cache,
     /// Runs already recorded (by their id).
     recorded: Vec<String>,
+    /// The last `inbox_state` sent had entries (an empty one is sent only after one that had).
+    inbox_held: bool,
 }
 
 #[derive(Default)]
@@ -340,7 +342,7 @@ impl CosHub {
             }
             None => {
                 anyhow::ensure!(mine < MAX_WATCHED_COS, "watch_cos: {MAX_WATCHED_COS} projects at most");
-                st.projects.insert(key, Watched { project: PathBuf::from(project), root, listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![] });
+                st.projects.insert(key, Watched { project: PathBuf::from(project), root, listeners: vec![(Arc::clone(backlog), leads)], watches: vec![], due: Some(now), rearm: true, last_built: None, cache: Cache::default(), recorded: vec![], inbox_held: false });
             }
         }
         self.start(&mut st);
@@ -629,6 +631,14 @@ impl CosHub {
         let Some(w) = st.projects.get_mut(key) else { return };
         w.cache = cache;
         w.recorded = recorded;
+        // The inbox's state, when it holds something or just stopped holding anything: a project
+        // with no staged file costs its watchers no message.
+        let inbox = inbox.filter(|i| {
+            let held = matches!(i, ServerMsg::InboxState { entries, .. } if !entries.is_empty());
+            let send = held || w.inbox_held;
+            w.inbox_held = held;
+            send
+        });
         w.listeners.retain(|(b, _)| !b.is_finished());
         let msg = ServerMsg::Cos { cos: Box::new(state) };
         for (b, _) in &w.listeners {
