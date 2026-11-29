@@ -226,7 +226,7 @@ fn egress_now() -> u64 {
 
 /// The App tab whose words are the preview's: chip 2, three files, 12 tests passed.
 fn app_tab() -> TabFacts {
-    TabFacts { cwd: Some(r"C:\Work\App".into()), key: Some("key-2".into()), files: levels::sample().files, tests: Some((12, 0)) }
+    TabFacts { cwd: Some(r"C:\Work\App".into()), key: Some("key-2".into()), files: levels::sample().files, tests: Some((12, 0)), ..TabFacts::default() }
 }
 
 /// Markers in every folder a tab's facts carry: its project's parents and its files' folders.
@@ -236,6 +236,7 @@ fn marked_tab() -> TabFacts {
         key: Some("key-5".into()),
         files: vec![format!(r"C:\Users\{MARKER}\Shop\{MARKER}\main.rs"), format!(r"C:\{MARKER}\Shop\src\lib.rs")],
         tests: Some((3, 1)),
+        ..TabFacts::default()
     }
 }
 

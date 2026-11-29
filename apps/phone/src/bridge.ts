@@ -40,7 +40,7 @@ export type PhoneClientMsg = { type: 'hello_phone'; v: number; app_version: stri
 /** What the phone sends through the bridge: its own messages, and the read-only subset of `ClientMsg` (§2.9). */
 export type ReadOnlyClientMsg = Extract<
   ClientMsg,
-  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' | 'watch_plan' | 'unwatch_plan' }
+  { type: 'list' | 'load_state' | 'watch_signals' | 'watch_reviews' | 'review_open' | 'review_close' | 'watch_collisions' | 'peek_start' | 'peek_stop' | 'watch_usage' | 'watch_links' | 'watch_plan' | 'unwatch_plan' | 'watch_spy' }
 >;
 /** Start from phone's: its read, and its two acts (starts.ts). */
 export type OutMsg = PhoneClientMsg | ReadOnlyClientMsg | { type: 'start_options' } | StartAct | Act | PushOut;
@@ -135,6 +135,8 @@ export const out = {
   reviewClose: (session_id: number): ReadOnlyClientMsg => ({ type: 'review_close', session_id }),
   watchCollisions: (): ReadOnlyClientMsg => ({ type: 'watch_collisions' }),
   watchUsage: (): ReadOnlyClientMsg => ({ type: 'watch_usage' }),
+  /** The Spy: the phone keeps only what a waiting lead waits on (phone approvals' card). */
+  watchSpy: (): ReadOnlyClientMsg => ({ type: 'watch_spy' }),
   peekStart: (session_id: number, fps: number): ReadOnlyClientMsg => ({ type: 'peek_start', session_id, fps }),
   peekStop: (session_id: number): ReadOnlyClientMsg => ({ type: 'peek_stop', session_id }),
   /** The Build Map's summary: a project's plan, by the folder a session there works in. */

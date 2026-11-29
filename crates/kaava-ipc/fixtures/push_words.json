@@ -7,6 +7,18 @@
     { "project": "App", "chip": 4, "kind": "failed", "body": "App · S04 failed", "desktop": false },
     { "project": "App", "kind": "done", "body": "App · a tab Done", "desktop": false }
   ],
+  "needs": [
+    { "about": "permission: the tool named", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": "Bash", "body": "App · S03 needs you · Bash", "kind": "permission", "sent_tool": "Bash" },
+    { "about": "permission, an MCP tool", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": "mcp__fs__write", "body": "App · S03 needs you · mcp__fs__write", "kind": "permission", "sent_tool": "mcp__fs__write" },
+    { "about": "question", "project": "App", "chip": 4, "waiting": "input needed", "tool": "AskUserQuestion", "body": "App · S04 has a question", "kind": "question", "sent_tool": null },
+    { "about": "another dialog", "project": "App", "chip": 5, "waiting": "plan approval", "tool": "ExitPlanMode", "body": "App · S05 needs you", "kind": "dialog", "sent_tool": null },
+    { "about": "nothing says it waits", "project": "App", "chip": 6, "waiting": null, "tool": "Bash", "body": "App · S06 needs you", "kind": null, "sent_tool": null },
+    { "about": "a hostile tool name: left out", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": "Bash; rm -rf ~ <img src=x>", "body": "App · S03 needs you", "kind": "permission", "sent_tool": null },
+    { "about": "a tool name with a bidi character: left out", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": "Ba\u202esh", "body": "App · S03 needs you", "kind": "permission", "sent_tool": null },
+    { "about": "a tool name of 25 characters: left out", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": "aaaaaaaaaaaaaaaaaaaaaaaaa", "body": "App · S03 needs you", "kind": "permission", "sent_tool": null },
+    { "about": "no tool yet", "project": "App", "chip": 3, "waiting": "permission prompt", "tool": null, "body": "App · S03 needs you", "kind": "permission", "sent_tool": null },
+    { "about": "no chip", "project": "Shop", "chip": null, "waiting": "permission prompt", "tool": "Edit", "body": "Shop · a tab needs you · Edit", "kind": "permission", "sent_tool": "Edit" }
+  ],
   "folders": [
     { "folder": "C:\\Work\\DippMe", "name": "DippMe" },
     { "folder": "C:/Work/App/", "name": "App" },

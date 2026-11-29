@@ -351,7 +351,7 @@ impl Hub {
                 Ok(true) => {
                     // Its push subscription went with its row: nothing is pushed to it after.
                     if let Some(p) = hub.push.get() {
-                        p.forget(&device_id);
+                        p.revoked(&device_id);
                     }
                     hub.publish().await
                 }

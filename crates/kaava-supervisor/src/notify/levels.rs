@@ -1,8 +1,9 @@
 //! Content levels (B2.3): what one push says at Minimal, Summary and Detailed. Built from
 //! [`Facts`] only, so what a message can say is exactly what this type holds: the project's name,
 //! the tab's chip, the state, the count and names of the files its agents edited, and its latest
-//! test run's counts. **Nothing else exists here to send:** no prompt, reply, screen text, title,
-//! command or path (a file's name keeps no folder).
+//! test run's counts, and for a Needs you what it waits for and the tool's name (the ACP plan's
+//! §2.7). **Nothing else exists here to send:** no prompt, reply, screen text, title, command or
+//! path (a file's name keeps no folder).
 
 use kaava_ipc::{PushLevel, TriggerKind};
 
@@ -25,6 +26,10 @@ pub struct Facts {
     pub files: Vec<String>,
     /// Its latest test run's counts, where the runner printed them: (passed, failed).
     pub tests: Option<(u32, u32)>,
+    /// What its agent waits for (Claude's `waitingFor`, the Spy's), for a Needs you's words.
+    pub waiting: Option<String>,
+    /// The lead's tool now (the Spy's `ToolNow.name`), named only if [`kaava_ipc::push_tool_ok`].
+    pub tool: Option<String>,
 }
 
 /// At most this many file names at Detailed.
@@ -53,6 +58,7 @@ pub struct Message {
 /// Facts at `level`.
 pub fn message(event: Event, facts: &Facts, level: PushLevel) -> Message {
     let mut text = match event {
+        Event::Trigger(TriggerKind::NeedsYou) => words::needs_you(&facts.project, facts.chip, facts.waiting.as_deref(), facts.tool.as_deref()).0,
         Event::Trigger(kind) => words::minimal(&facts.project, facts.chip, kind),
         Event::Test => "Kaava · a test message: push works".to_owned(),
     };
@@ -100,7 +106,7 @@ pub fn message(event: Event, facts: &Facts, level: PushLevel) -> Message {
 
 /// The facts a preview shows (B2.2): a Done in "App", tab 2, three files edited, 12 tests passed.
 pub fn sample() -> Facts {
-    Facts { project: "App".into(), chip: Some(2), files: vec![r"C:\Work\App\src\main.rs".into(), r"C:\Work\App\src\lib.rs".into(), r"C:\Work\App\README.md".into()], tests: Some((12, 0)) }
+    Facts { project: "App".into(), chip: Some(2), files: vec![r"C:\Work\App\src\main.rs".into(), r"C:\Work\App\src\lib.rs".into(), r"C:\Work\App\README.md".into()], tests: Some((12, 0)), ..Facts::default() }
 }
 
 #[cfg(test)]
@@ -123,7 +129,7 @@ mod tests {
 
     #[test]
     fn counts_at_their_edges() {
-        let mut f = Facts { project: "P".into(), chip: None, files: vec![r"C:\a\x.rs".into()], tests: Some((3, 1)) };
+        let mut f = Facts { project: "P".into(), chip: None, files: vec![r"C:\a\x.rs".into()], tests: Some((3, 1)), ..Facts::default() };
         assert_eq!(message(DONE, &f, PushLevel::Summary).text, "P · a tab Done · 1 file · Tests 1 failed");
         f.files.clear();
         f.tests = None;
@@ -132,6 +138,17 @@ mod tests {
         let d = message(DONE, &f, PushLevel::Detailed);
         assert_eq!(d.names.len(), MAX_NAMES);
         assert!(d.text.ends_with("f4.rs +2 more"), "{}", d.text);
+    }
+
+    #[test]
+    fn a_needs_you_names_the_tool_at_every_level_and_never_its_command() {
+        let f = Facts { waiting: Some("permission prompt".into()), tool: Some("Bash".into()), ..sample() };
+        let needs = Event::Trigger(TriggerKind::NeedsYou);
+        assert_eq!(message(needs, &f, PushLevel::Minimal).text, "App · S02 needs you · Bash");
+        assert!(message(needs, &f, PushLevel::Summary).text.starts_with("App · S02 needs you · Bash · 3 files"));
+        assert_eq!(message(DONE, &f, PushLevel::Minimal).text, "App · S02 Done", "a Done names no tool");
+        let bad = Facts { tool: Some("Bash pnpm test --filter api".into()), ..f };
+        assert_eq!(message(needs, &bad, PushLevel::Minimal).text, "App · S02 needs you");
     }
 
     #[test]

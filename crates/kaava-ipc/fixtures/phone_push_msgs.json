@@ -5,22 +5,38 @@
     { "name": "phone_push_subscribe", "json": { "type": "phone_push", "op": "subscribe", "subscription": { "endpoint": "https://web.push.apple.com/QGx0b2tlbg", "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg" } } },
     { "name": "phone_push_unsubscribe", "json": { "type": "phone_push", "op": "unsubscribe" } },
     { "name": "phone_push_with_device", "json": { "type": "phone_push", "op": "unsubscribe", "device": { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)" } } },
-    { "name": "phone_push_test", "json": { "type": "phone_push_test", "device_id": "ph-0123456789abcdef" } }
+    { "name": "phone_push_test", "json": { "type": "phone_push_test", "device_id": "ph-0123456789abcdef" } },
+    { "name": "phone_push_skip_linked_on", "json": { "type": "phone_push", "op": "skip_linked", "skip_linked": true } },
+    { "name": "phone_push_skip_linked_off", "json": { "type": "phone_push", "op": "skip_linked", "skip_linked": false } }
   ],
   "not_messages": [
     { "why": "an unknown field", "json": { "type": "phone_push", "op": "state", "url": "https://example.com" } },
     { "why": "an unknown field in the subscription", "json": { "type": "phone_push", "op": "subscribe", "subscription": { "endpoint": "https://web.push.apple.com/x", "p256dh": "K", "auth": "A", "expirationTime": null } } },
-    { "why": "an unknown op", "json": { "type": "phone_push", "op": "send" } }
+    { "why": "an unknown op", "json": { "type": "phone_push", "op": "send" } },
+    { "why": "a skip switch that isn't a boolean", "json": { "type": "phone_push", "op": "skip_linked", "skip_linked": "yes" } }
   ],
   "server": [
     { "name": "phone_push_on", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": true } },
     { "name": "phone_push_off", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": false } },
+    { "name": "phone_push_on_skip_linked", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": true, "skip_linked": true } },
     { "name": "phone_push_refused_host", "json": { "type": "phone_push", "key": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "on": false, "refused": "host" } },
     { "name": "phone_devices_push", "json": { "type": "phone_devices", "devices": [ { "id": "ph-0123456789abcdef", "name": "iPhone (Safari)", "suite": "x25519", "paired_at": 1764166920000, "last_seen": 1764167000000, "push": { "since": 1764167001000, "last": { "state": "sent", "at": 1764167100000 } } }, { "id": "ph-fedcba9876543210", "name": "Pixel", "suite": "p256", "paired_at": 1764166930000, "push": { "since": 1764167002000, "last": { "state": "failed", "at": 1764167200000, "detail": "HTTP 403" } } }, { "id": "ph-00000000000000aa", "name": "Old phone", "suite": "x25519", "paired_at": 1764166940000 } ] } },
     { "name": "pair_refused_no_push", "json": { "type": "pair_refused", "reason": "no_push" } }
   ],
   "payload": [
     { "name": "done", "json": { "title": "Kaava", "body": "App · S02 Done", "session": 7 } },
-    { "name": "test", "json": { "title": "Kaava", "body": "Kaava · a test message: push works" } }
+    { "name": "test", "json": { "title": "Kaava", "body": "Kaava · a test message: push works" } },
+    { "name": "needs_you_permission", "json": { "title": "Kaava", "body": "App · S03 needs you · Bash", "session": 3, "tool": "Bash", "kind": "permission", "link": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv?from=cli" } },
+    { "name": "needs_you_permission_no_link", "json": { "title": "Kaava", "body": "App · S03 needs you · Bash", "session": 3, "tool": "Bash", "kind": "permission" } },
+    { "name": "needs_you_question", "json": { "title": "Kaava", "body": "App · S04 has a question", "session": 4, "kind": "question", "link": "https://claude.ai/code/session_01AbC" } },
+    { "name": "needs_you_dialog", "json": { "title": "Kaava", "body": "App · S05 needs you", "session": 5, "kind": "dialog" } }
+  ],
+  "payload_hostile": [
+    { "why": "a tool name breaking the character rule", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "tool": "Bash<img src=x>", "kind": "permission" }, "tool": null, "kind": "permission", "link": null },
+    { "why": "a tool name too long", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "tool": "aaaaaaaaaaaaaaaaaaaaaaaaa", "kind": "permission" }, "tool": null, "kind": "permission", "link": null },
+    { "why": "an unknown kind", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "kind": "approve_all" }, "tool": null, "kind": null, "link": null },
+    { "why": "a link to another host", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "kind": "dialog", "link": "https://claude.ai.example.com/code/session_01" }, "tool": null, "kind": "dialog", "link": null },
+    { "why": "a javascript: link", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "kind": "dialog", "link": "javascript:alert(1)//claude.ai/code/s" }, "tool": null, "kind": "dialog", "link": null },
+    { "why": "a link that isn't a string", "json": { "title": "Kaava", "body": "App · S03 needs you", "session": 3, "kind": "dialog", "link": ["https://claude.ai/code/s"] }, "tool": null, "kind": "dialog", "link": null }
   ]
 }

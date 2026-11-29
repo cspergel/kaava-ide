@@ -135,6 +135,10 @@ pub fn remove(db: &mut Db, id: &str) -> Result<bool> {
     let tx = db.conn().transaction()?;
     tx.execute("DELETE FROM phone_push WHERE device_id = ?1", [id])?;
     let gone = tx.execute("DELETE FROM phone_devices WHERE id = ?1", [id])? == 1;
+    let mut skip = skip_of(&tx)?;
+    if skip.remove(id) {
+        put_skip(&tx, &skip)?;
+    }
     tx.commit()?;
     Ok(gone)
 }
@@ -148,6 +152,7 @@ pub fn seen(db: &mut Db, id: &str, at: u64) -> Result<bool> {
 pub fn unpair_all(db: &mut Db) -> Result<()> {
     let tx = db.conn().transaction()?;
     tx.execute("DELETE FROM phone_push", [])?;
+    tx.execute("DELETE FROM settings WHERE key = ?1", [SKIP_LINKED])?;
     tx.execute("DELETE FROM phone_vapid", [])?;
     tx.execute("DELETE FROM phone_devices", [])?;
     tx.execute("DELETE FROM phone_keys", [])?;
@@ -206,6 +211,53 @@ pub fn paired(db: &mut Db, id: &str) -> Result<bool> {
 /// Deletes device `device_id`'s push subscription; whether it had one.
 pub fn push_remove(db: &mut Db, device_id: &str) -> Result<bool> {
     Ok(db.conn().execute("DELETE FROM phone_push WHERE device_id = ?1", [device_id])? == 1)
+}
+
+/// The supervisor's own setting (off the clients' allow-list, not in `load_state`'s): the paired
+/// devices whose skip switch is on ([`kaava_ipc::PushOp::SkipLinked`]), a JSON list of ids. Ids
+/// only: nothing secret. Revoke and Unpair all take a device off it.
+const SKIP_LINKED: &str = "phone_push_skip_linked";
+
+fn skip_of(c: &rusqlite::Connection) -> Result<std::collections::BTreeSet<String>> {
+    let raw: Option<String> = c.query_row("SELECT value FROM settings WHERE key = ?1", [SKIP_LINKED], |r| r.get(0)).optional()?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default())
+}
+
+fn put_skip(c: &rusqlite::Connection, skip: &std::collections::BTreeSet<String>) -> Result<()> {
+    if skip.is_empty() {
+        c.execute("DELETE FROM settings WHERE key = ?1", [SKIP_LINKED])?;
+    } else {
+        c.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![SKIP_LINKED, serde_json::to_string(skip)?]).context("keep the skip switch")?;
+    }
+    Ok(())
+}
+
+/// The paired devices whose skip switch is on.
+pub fn skip_linked(db: &mut Db) -> Result<std::collections::BTreeSet<String>> {
+    let mut skip = skip_of(db.conn())?;
+    let mut paired_now = std::collections::BTreeSet::new();
+    for id in &skip {
+        if paired(db, id)? {
+            paired_now.insert(id.clone());
+        }
+    }
+    skip.retain(|id| paired_now.contains(id));
+    Ok(skip)
+}
+
+/// Sets paired device `device_id`'s skip switch; `false`: no such device (nothing kept).
+pub fn set_skip_linked(db: &mut Db, device_id: &str, on: bool) -> Result<bool> {
+    if !paired(db, device_id)? {
+        return Ok(false);
+    }
+    let tx = db.conn().transaction()?;
+    let mut skip = skip_of(&tx)?;
+    let changed = if on { skip.insert(device_id.to_owned()) } else { skip.remove(device_id) };
+    if changed {
+        put_skip(&tx, &skip)?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 /// The PC's VAPID private key (32 bytes), made and kept at the first ask.
@@ -280,6 +332,24 @@ mod tests {
         set_keys(&mut db, &Dpapi, &SecretB64(KEY.into()), &SecretB64(KEY.into())).unwrap();
         unpair_all(&mut db).unwrap();
         assert_eq!((count(&mut db).unwrap(), keys(&mut db, &Dpapi).unwrap()), (0, None));
+    }
+
+    #[test]
+    fn the_skip_switch_is_off_by_default_kept_per_paired_device_and_goes_with_it() {
+        let (_d, mut db) = open();
+        assert!(!set_skip_linked(&mut db, "ph-1", true).unwrap(), "no such device: nothing kept");
+        add(&mut db, &Dpapi, &device("ph-1")).unwrap();
+        add(&mut db, &Dpapi, &device("ph-2")).unwrap();
+        assert!(skip_linked(&mut db).unwrap().is_empty(), "off by default");
+        assert!(set_skip_linked(&mut db, "ph-1", true).unwrap());
+        assert!(set_skip_linked(&mut db, "ph-2", true).unwrap());
+        assert!(set_skip_linked(&mut db, "ph-2", false).unwrap());
+        assert_eq!(skip_linked(&mut db).unwrap().into_iter().collect::<Vec<_>>(), ["ph-1"]);
+        assert!(remove(&mut db, "ph-1").unwrap());
+        assert!(skip_linked(&mut db).unwrap().is_empty(), "revoke takes it");
+        set_skip_linked(&mut db, "ph-2", true).unwrap();
+        unpair_all(&mut db).unwrap();
+        assert_eq!(db.conn().query_row("SELECT count(*) FROM settings WHERE key = ?1", [SKIP_LINKED], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

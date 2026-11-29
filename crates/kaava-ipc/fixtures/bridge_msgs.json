@@ -14,6 +14,12 @@
   "remote_link_cases": [
     { "url": "https://claude.ai/code/session_01AbC", "ok": true },
     { "url": "HTTPS://Claude.AI/code/s?x=1", "ok": true },
+    { "url": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv?from=cli", "ok": true },
+    { "url": "https://example.com/claude.ai/code/s", "ok": false },
+    { "url": "https://claude.ai/codex/s", "ok": false },
+    { "url": "https://claude.ai/code//x", "ok": false },
+    { "url": "javascript:alert(1)//claude.ai/code/s", "ok": false },
+    { "url": "", "ok": false },
     { "url": "http://claude.ai/code/s", "ok": false },
     { "url": "https://claude.ai.example.com/code/s", "ok": false },
     { "url": "https://evil@claude.ai/code/s", "ok": false },

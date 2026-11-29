@@ -139,7 +139,7 @@ pub mod phone_pair;
 pub use phone_pair::{BridgeDevice, DeviceInfo, FEATURE_PHONE_PAIR, FromBridge, PairEnd, PairRefusal, SecretB64, Suite, ToBridge};
 // The Tailscale transport's read-only check (its own block: the same plan, Task 7).
 pub mod phone_push;
-pub use phone_push::{DevicePush, FEATURE_PHONE_PUSH, PhonePush, PhonePushRefusal, PhonePushState, PushOp, PushPayload, PushSubscription, push_host_ok};
+pub use phone_push::{DevicePush, FEATURE_PHONE_PUSH, MAX_PUSH_TOOL, PhonePush, PhonePushRefusal, PhonePushState, PushOp, PushPayload, PushSubscription, PushWait, push_host_ok, push_tool_ok};
 // The Chief of Staff (its own block: docs/plans/2026-11-28-chief-of-staff-teams.md, §5).
 pub mod cos;
 pub use cos::{FEATURE_COS, FEATURE_COS_WORKTREE, FEATURE_SMART};

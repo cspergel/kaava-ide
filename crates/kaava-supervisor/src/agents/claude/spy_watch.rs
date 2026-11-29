@@ -1478,6 +1478,11 @@ impl SpyHub {
         listeners.push((Arc::clone(backlog), batched));
     }
 
+    /// Tab `id`'s lead's tool call now, as last published (a Needs you's push names it).
+    pub fn lead_tool(&self, id: SessionId) -> Option<kaava_ipc::ToolNow> {
+        self.last.lock().unwrap().get(&id).and_then(|s| s.lead.tool.clone())
+    }
+
     /// Tab `id` is gone (closed): its last state is forgotten.
     pub fn removed(&self, id: SessionId) {
         self.last.lock().unwrap().remove(&id);
