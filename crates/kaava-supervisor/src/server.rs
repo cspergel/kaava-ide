@@ -1217,9 +1217,21 @@ impl Conn {
                     hub.image_read(&project, &path, &crate::mockups::image::Roots { read_root: &read_root, folder: &folder })
                 });
             }
-            m @ (ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
-                let kind = serde_json::to_value(&m).ok().and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_default();
-                bail!("{kind}: not built in this supervisor yet ({} is not listed)", kaava_ipc::FEATURE_MOCKUPS);
+            // Capture (§3.7): this PC's own pages only, in a hidden headless Edge; the in-page OK is
+            // the user's ("Allow for this project" kept here, "Just this once" sends `capture` alone).
+            ClientMsg::CaptureAllow { project, origin } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "capture_allow: not an absolute folder");
+                self.mockups()?.capture_allow(&project, &origin)?;
+            }
+            ClientMsg::Capture { project, target, w, h, screen } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "capture: not an absolute folder");
+                let hub = self.mockups()?;
+                let worktree = self.shared.cos.root_of(&project);
+                self.blocking(move |_| hub.capture(&project, &target, w, h, screen.as_deref(), worktree.as_deref()));
+            }
+            ClientMsg::CaptureHand { id } => {
+                let hub = self.mockups()?;
+                self.blocking(move |_| hub.capture_hand(&id).unwrap_or_else(|e| ServerMsg::Error { message: format!("capture_hand: {e:#}") }));
             }
             // Smart mode's drill-down (Part S): a tab's Agent calls, read once, on this request.
             ClientMsg::SpawnFacts { session_id } => self.blocking(move |m| m.spawn_facts(session_id)),

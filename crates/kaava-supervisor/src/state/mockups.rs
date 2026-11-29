@@ -92,6 +92,67 @@ pub fn inbox_older(db: &mut Db, before: i64) -> Result<Vec<InboxRow>> {
     Ok(rows)
 }
 
+/// The user's "Allow for this project" for Capture of `origin`.
+pub fn allow_origin(db: &mut Db, project: &str, origin: &str) -> Result<()> {
+    db.conn().execute("INSERT OR IGNORE INTO capture_origins (project, origin) VALUES (?1, ?2)", params![project, origin])?;
+    Ok(())
+}
+
+/// Project `project`'s allowed origins.
+pub fn origins(db: &mut Db, project: &str) -> Result<Vec<String>> {
+    let mut stmt = db.conn().prepare("SELECT origin FROM capture_origins WHERE project = ?1 ORDER BY origin")?;
+    let rows = stmt.query_map([project], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(rows)
+}
+
+/// One capture's row (§3.7): its sealed file's path and size, when, its pixel size and screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureRow {
+    pub id: String,
+    pub project: String,
+    pub path: String,
+    pub at: i64,
+    pub w: u32,
+    pub h: u32,
+    pub bytes: u64,
+    pub screen: Option<String>,
+}
+
+const CAPTURE_COLS: &str = "id, project, path, at, w, h, bytes, screen";
+
+fn capture_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRow> {
+    Ok(CaptureRow { id: r.get(0)?, project: r.get(1)?, path: r.get(2)?, at: r.get(3)?, w: r.get(4)?, h: r.get(5)?, bytes: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0), screen: r.get(7)? })
+}
+
+pub fn capture_insert(db: &mut Db, c: &CaptureRow) -> Result<()> {
+    db.conn().execute(&format!("INSERT INTO captures ({CAPTURE_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"), params![c.id, c.project, c.path, c.at, c.w, c.h, c.bytes as i64, c.screen]).context("keep a capture")?;
+    Ok(())
+}
+
+pub fn capture_get(db: &mut Db, id: &str) -> Result<Option<CaptureRow>> {
+    use rusqlite::OptionalExtension;
+    Ok(db.conn().query_row(&format!("SELECT {CAPTURE_COLS} FROM captures WHERE id = ?1"), [id], capture_row).optional()?)
+}
+
+/// Project `project`'s captures, oldest first.
+pub fn captures(db: &mut Db, project: &str) -> Result<Vec<CaptureRow>> {
+    let mut stmt = db.conn().prepare(&format!("SELECT {CAPTURE_COLS} FROM captures WHERE project = ?1 ORDER BY at, id"))?;
+    let rows = stmt.query_map([project], capture_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn capture_delete(db: &mut Db, id: &str) -> Result<()> {
+    db.conn().execute("DELETE FROM captures WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// The captures made before `before` (Unix ms).
+pub fn captures_older(db: &mut Db, before: i64) -> Result<Vec<CaptureRow>> {
+    let mut stmt = db.conn().prepare(&format!("SELECT {CAPTURE_COLS} FROM captures WHERE at < ?1"))?;
+    let rows = stmt.query_map([before], capture_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// The word `look_history` keeps for a verdict.
 fn verdict_word(v: LookVerdict) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into())

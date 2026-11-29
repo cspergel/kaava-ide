@@ -250,6 +250,21 @@ impl Hub {
     }
 }
 
+/// Expiry (§3.6), on the state thread: every row staged more than [`INBOX_DAYS`] ago, and its file
+/// (only under `data\inbox\`), deleted. Returns how many.
+pub fn expire(db: &mut Db, data: &Path) -> Result<usize> {
+    let before = db.now_ms() - i64::from(INBOX_DAYS) * 86_400_000;
+    let old = crate::state::mockups::inbox_older(db, before)?;
+    for r in &old {
+        let p = PathBuf::from(&r.path);
+        if p.starts_with(data.join(INBOX_DIR)) {
+            let _ = std::fs::remove_file(p);
+        }
+        crate::state::mockups::inbox_delete(db, &r.id)?;
+    }
+    Ok(old.len())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::{
@@ -429,19 +444,4 @@ pub(crate) mod tests {
         assert_eq!(s.len(), 15);
         assert_eq!(&s[8..9], "-");
     }
-}
-
-/// Expiry (§3.6), on the state thread: every row staged more than [`INBOX_DAYS`] ago, and its file
-/// (only under `data\inbox\`), deleted. Returns how many.
-pub fn expire(db: &mut Db, data: &Path) -> Result<usize> {
-    let before = db.now_ms() - i64::from(INBOX_DAYS) * 86_400_000;
-    let old = crate::state::mockups::inbox_older(db, before)?;
-    for r in &old {
-        let p = PathBuf::from(&r.path);
-        if p.starts_with(data.join(INBOX_DIR)) {
-            let _ = std::fs::remove_file(p);
-        }
-        crate::state::mockups::inbox_delete(db, &r.id)?;
-    }
-    Ok(old.len())
 }
