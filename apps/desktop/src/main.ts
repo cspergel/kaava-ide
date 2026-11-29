@@ -41,7 +41,7 @@ import { LAYOUT_KEY, WATCH_NOTICE_MS, counters, createStore, storedLayout, type 
 import { RECENT_KEY, loadRecent, pushRecent, type KeyValue, type ProjectKey } from './state/projects';
 import { kindOf, offered, sessionSignals } from './state/agents';
 import { mountChrome } from './ui/mount';
-import { FEATURE_SPY, spyMsg, type SpyServerMsg } from './spy';
+import { FEATURE_SPY, FEATURE_SPY_BATCH, spyMsg, type SpyServerMsg } from './spy';
 import { FEATURE_COMPOSE, FEATURE_REVIEW, keepReview, keptReview, reviewMsg, takeReview } from './review';
 // The timeline (FEATURE_TIMELINE; the review cards plan, Task 8): its chunk's link.
 import { FEATURE_TIMELINE, keepsLink, timelineLink } from './timeline';
@@ -1863,7 +1863,7 @@ function restore(all: SessionInfo[]): void {
   }
   if (features.includes(FEATURE_SPY) && !watchingSpy) {
     watchingSpy = true;
-    send(spyMsg.watchSpy());
+    send(features.includes(FEATURE_SPY_BATCH) ? spyMsg.watchSpyBatched() : spyMsg.watchSpy());
   }
   if (features.includes(FEATURE_COLLISIONS) && !watchingCollisions) {
     watchingCollisions = true;
@@ -2218,6 +2218,7 @@ function onServer(m: ServerMsg): void {
       store.conversations.value = { cwd: m.cwd, list: m.conversations };
       break;
     case 'spy':
+    case 'spies':
     case 'spy_detail':
       spyIn(m);
       break;
@@ -2804,7 +2805,11 @@ function spyIn(m: SpyServerMsg): void {
     store.spyDetail.value = { session: m.session_id, child: m.child, tools: m.tools };
     return;
   }
-  void takeSpy.then((take) => take(m.session_id, m.spy));
+  // `spies` (SM1): one pass's states, each as its own `spy`.
+  const each = m.type === 'spies' ? m.spies : [m];
+  void takeSpy.then((take) => {
+    for (const s of each) take(s.session_id, s.spy);
+  });
 }
 
 // ---- The review cards (the review cards plan, Task 7; review.ts): a Done or ended agent card ----

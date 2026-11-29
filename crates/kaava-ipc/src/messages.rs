@@ -992,6 +992,10 @@ pub enum ClientMsg {
     /// Optional: the connection no longer watches the agent teams; the last watcher gone, every
     /// watch stops.
     UnwatchAgentTeams,
+    /// Optional ([`crate::FEATURE_SPY_BATCH`]): [`ClientMsg::WatchSpy`] (once per connection, with
+    /// it), and the states the Spy publishes in one pass come as one [`ServerMsg::Spies`] (one
+    /// state alone still comes as a [`ServerMsg::Spy`]).
+    WatchSpyBatched,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1151,6 +1155,9 @@ pub enum ServerMsg {
     /// The reply to [`ClientMsg::SpyDetail`]: the child's last 8 tool calls, oldest first (none if
     /// the child is not known).
     SpyDetail { session_id: SessionId, child: String, tools: Vec<crate::ToolNow> },
+    /// After [`ClientMsg::WatchSpyBatched`]: two or more sessions' [`ServerMsg::Spy`] states,
+    /// published in one pass, in one message (each as its own `spy` would be).
+    Spies { spies: Vec<crate::SpyOf> },
     /// After the `spawned` of a [`ClientMsg::SpawnIsolated`]: the repository at `path` does not
     /// ignore Claude Code's worktrees (`.claude/worktrees/`), and the user was not asked about it
     /// yet. Ask once; the answer is [`ClientMsg::IgnoreWorktrees`].

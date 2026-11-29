@@ -35,5 +35,6 @@
   { "name": "ignore_worktrees", "json": { "type": "ignore_worktrees", "path": "C:\\work\\App", "add": true } },
   { "name": "brief",        "json": { "type": "brief", "session_id": 3 } },
   { "name": "watch_spy",    "json": { "type": "watch_spy" } },
-  { "name": "spy_detail",   "json": { "type": "spy_detail", "session_id": 3, "child": "a8f8f27e2f359095d" } }
+  { "name": "spy_detail",   "json": { "type": "spy_detail", "session_id": 3, "child": "a8f8f27e2f359095d" } },
+  { "name": "watch_spy_batched", "json": { "type": "watch_spy_batched" } }
 ]

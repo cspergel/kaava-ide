@@ -3676,9 +3676,10 @@ impl SessionManager {
     // ---- The Spy (the Spy plan, Task 4) ----
 
     /// Every linked tab's Spy state goes to `backlog` from now on ([`kaava_ipc::ServerMsg::Spy`]),
-    /// after every one known now.
-    pub fn watch_spy(&self, backlog: &Arc<Backlog>) {
-        self.links.spy.listen(backlog);
+    /// after every one known now; `batched`: the states of one pass in one
+    /// [`kaava_ipc::ServerMsg::Spies`].
+    pub fn watch_spy(&self, backlog: &Arc<Backlog>, batched: bool) {
+        self.links.spy.listen_as(backlog, batched);
     }
 
     /// From now on, `hook` is told each file a linked tab's edit calls name (the server wires the

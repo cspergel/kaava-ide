@@ -229,7 +229,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SpawnFacts { .. }
         // Agent teams (the controller plan, M3.1): a read of Claude's folder, the PC's alone.
         | M::WatchAgentTeams
-        | M::UnwatchAgentTeams => Rule::Refused,
+        | M::UnwatchAgentTeams
+        // The Spy's batched states (SM1): the page's alone; the phone watches as `watch_spy`.
+        | M::WatchSpyBatched => Rule::Refused,
     }
 }
 

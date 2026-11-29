@@ -50,6 +50,7 @@ const built: Record<string, ClientMsg> = {
   ignore_worktrees: msg.ignoreWorktrees('C:\\work\\App', true),
   // The Spy (spy.ts).
   watch_spy: spyMsg.watchSpy(),
+  watch_spy_batched: spyMsg.watchSpyBatched(),
   spy_detail: spyMsg.spyDetail(3, 'a8f8f27e2f359095d'),
 };
 
@@ -89,7 +90,7 @@ describe('parseServerMsg', () => {
       expect(parsed, f.name).toEqual(f.json);
       tags.add(parsed!.type);
     }
-    expect([...tags].sort()).toEqual(['activity', 'attached', 'brief', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'spy', 'spy_detail', 'state', 'welcome', 'worktree_ignore']);
+    expect([...tags].sort()).toEqual(['activity', 'attached', 'brief', 'cleared', 'error', 'exited', 'flushed', 'kitty', 'link', 'resume_ready', 'resume_refused', 'resumed', 'sessions', 'signals', 'spawned', 'spies', 'spy', 'spy_detail', 'state', 'welcome', 'worktree_ignore']);
   });
   it("takes an isolated session's worktree, and rejects a mistyped one", () => {
     const m = parseServerMsg(JSON.stringify(serverFixtures.find((x) => x.name === 'spawned_isolated')!.json));

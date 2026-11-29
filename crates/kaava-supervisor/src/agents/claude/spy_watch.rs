@@ -751,6 +751,9 @@ struct State {
     stop: bool,
     /// Files read by readers already dropped (a test's counter).
     reads_done: u64,
+    /// The last pass that sent counts and calls only (any session's): the next is MINOR_EVERY on,
+    /// for every session at once (SM1).
+    minor_last: Option<Instant>,
     /// Reads (refreshes) and messages so far (tests' counters).
     refreshes: u64,
     sends: u64,
@@ -758,6 +761,9 @@ struct State {
 
 /// Told each session's new state (outside the watch's lock).
 pub type Report = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
+/// Told the new states of one pass together, in one call (outside the watch's lock): SM1, a
+/// page's one message for them.
+pub type ReportMany = Box<dyn Fn(Vec<(SessionId, SpyState)>) + Send + Sync>;
 
 /// Told each file an edit call named (outside the watch's lock): the repo watcher's `touched`.
 pub type EditHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -783,7 +789,7 @@ pub type ReadHook = Arc<dyn Fn() + Send + Sync>;
 pub struct SpyWatch {
     state: Mutex<State>,
     wake: Condvar,
-    report: Report,
+    report: ReportMany,
     on_edit: Mutex<Option<EditHook>>,
     on_touch: Mutex<Option<TouchHook>>,
     on_usage: Mutex<Option<UsageHook>>,
@@ -797,6 +803,15 @@ pub struct SpyWatch {
 
 impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
+        Self::new_many(Box::new(move |states| {
+            for (id, s) in states {
+                report(id, s);
+            }
+        }))
+    }
+
+    /// [`Self::new`], told each pass's states in one call.
+    pub fn new_many(report: ReportMany) -> Arc<Self> {
         Arc::new(Self { state: Mutex::default(), wake: Condvar::new(), report, on_edit: Mutex::default(), on_touch: Mutex::default(), on_usage: Mutex::default(), on_prompt: Mutex::default(), on_checks: Mutex::default(), on_read: std::sync::OnceLock::new(), fs: std::sync::OnceLock::new() })
     }
 
@@ -975,6 +990,9 @@ impl SpyWatch {
             let mut prompts = Vec::new();
             let mut runs = Vec::new();
             let mut refreshes = 0;
+            // The shared clock of counts and calls: the next pass that may send them.
+            let minor_from = st.minor_last.map(|l| l + MINOR_EVERY);
+            let mut minor_sent = false;
             for (&id, t) in st.tracked.iter_mut() {
                 if !t.next().is_some_and(|d| d <= now) {
                     continue;
@@ -1038,13 +1056,16 @@ impl SpyWatch {
                     continue;
                 }
                 // A state change at once (no sooner than COALESCE after the last message); counts
-                // and calls at most once every MINOR_EVERY.
+                // and calls at most once every MINOR_EVERY, on one clock for every session (SM1:
+                // their states go out in one pass, one batched message).
                 let urgent = t.ending.is_some() || t.sent.as_ref().is_none_or(|old| significant(old, &state));
                 // The last state of an ended session goes now: its entry is dropped in this pass.
-                let earliest = t.last_sent.filter(|_| t.ending.is_none()).map(|l| l + if urgent { COALESCE } else { MINOR_EVERY });
+                let earliest = t.last_sent.filter(|_| t.ending.is_none()).map(|l| if urgent { l + COALESCE } else { minor_from.map_or(l + COALESCE, |m| m.max(l + COALESCE)) });
                 match earliest {
-                    Some(e) if e > now => t.send_at = Some(t.send_at.map_or(e, |s| s.min(e))),
+                    // (A due `send_at` is replaced: the shared clock may have moved on since.)
+                    Some(e) if e > now => t.send_at = Some(t.send_at.filter(|s| *s > now).map_or(e, |s| s.min(e))),
                     _ => {
+                        minor_sent |= !urgent;
                         t.send_at = None;
                         t.sent = Some(state.clone());
                         t.last_sent = Some(now);
@@ -1056,6 +1077,9 @@ impl SpyWatch {
                         out.push((id, state));
                     }
                 }
+            }
+            if minor_sent {
+                st.minor_last = Some(now);
             }
             st.refreshes += refreshes;
             st.sends += out.len() as u64;
@@ -1097,8 +1121,8 @@ impl SpyWatch {
                         Err(_) => added.push((dir, None, folder)),
                     }
                 }
-                for (id, s) in out {
-                    (self.report)(id, s);
+                if !out.is_empty() {
+                    (self.report)(out);
                 }
                 let hook = self.on_edit.lock().unwrap().clone();
                 if let Some(hook) = hook {
@@ -1246,7 +1270,7 @@ fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32, Opti
     let all = bits & (OVERFLOW | GONE) != 0;
     for t in st.tracked.values_mut().filter(|t| t.tree.as_deref() == Some(dir)) {
         let mut mine = 0;
-        for (c, b, child) in hits.iter().filter(|(c, _, _)| c == t.reader.conversation()) {
+        for (_, b, child) in hits.iter().filter(|(c, _, _)| c == t.reader.conversation()) {
             mine |= b;
             match child {
                 Some(a) => {
@@ -1290,7 +1314,8 @@ pub fn filetime_ms(ticks: u64) -> Option<u64> {
 pub struct SpyHub {
     watch: Arc<SpyWatch>,
     last: Mutex<HashMap<SessionId, SpyState>>,
-    listeners: Mutex<Vec<Arc<Backlog>>>,
+    /// Each with whether it takes a pass's states batched ([`SpyHub::listen_as`]).
+    listeners: Mutex<Vec<(Arc<Backlog>, bool)>>,
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
     tabs: Mutex<HashMap<SessionId, (PathBuf, Option<u64>)>>,
     /// Each isolated tab's own worktree folder (see [`SpyHub::own_worktree`]).
@@ -1307,9 +1332,9 @@ impl SpyHub {
     pub fn new() -> Arc<Self> {
         Arc::new_cyclic(|me: &Weak<SpyHub>| {
             let hub = me.clone();
-            let watch = SpyWatch::new(Box::new(move |id, state| {
+            let watch = SpyWatch::new_many(Box::new(move |states| {
                 if let Some(h) = hub.upgrade() {
-                    h.publish(id, state);
+                    h.publish(states);
                 }
             }));
             SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), own: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default() }
@@ -1395,35 +1420,62 @@ impl SpyHub {
         *self.on_state.lock().unwrap() = Some(hook);
     }
 
-    fn publish(&self, id: SessionId, state: SpyState) {
+    /// The states of one pass: each to the hooks and to every listener, as one `spies` to a
+    /// batched one when there are several (SM1).
+    fn publish(&self, states: Vec<(SessionId, SpyState)>) {
         let hook = self.on_state.lock().unwrap().clone();
         if let Some(h) = hook {
-            h(id, &state);
+            for (id, state) in &states {
+                h(*id, state);
+            }
         }
-        self.last.lock().unwrap().insert(id, state.clone());
+        {
+            let mut last = self.last.lock().unwrap();
+            for (id, state) in &states {
+                last.insert(*id, state.clone());
+            }
+        }
         {
             let mut listeners = self.listeners.lock().unwrap();
-            listeners.retain(|b| !b.is_finished());
-            for b in listeners.iter() {
-                b.send(ServerMsg::Spy { session_id: id, spy: Box::new(state.clone()) });
+            listeners.retain(|(b, _)| !b.is_finished());
+            for (b, batched) in listeners.iter() {
+                if *batched && states.len() > 1 {
+                    b.send(ServerMsg::Spies { spies: states.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: *id, spy: s.clone() }).collect() });
+                } else {
+                    for (id, state) in &states {
+                        b.send(ServerMsg::Spy { session_id: *id, spy: Box::new(state.clone()) });
+                    }
+                }
             }
         }
         let hook = self.on_change.lock().unwrap().clone();
         if let Some(h) = hook {
-            h(id);
+            for (id, _) in &states {
+                h(*id);
+            }
         }
     }
 
     /// Every state from now on goes to `backlog`, after every one known now.
     pub fn listen(&self, backlog: &Arc<Backlog>) {
+        self.listen_as(backlog, false);
+    }
+
+    /// [`Self::listen`]; `batched`: a pass's states together in one [`ServerMsg::Spies`] (the
+    /// known ones too, when there are several).
+    pub fn listen_as(&self, backlog: &Arc<Backlog>, batched: bool) {
         let last = self.last.lock().unwrap();
         let mut listeners = self.listeners.lock().unwrap();
         let mut known: Vec<_> = last.iter().collect();
         known.sort_by_key(|(id, _)| **id);
-        for (id, s) in known {
-            backlog.send(ServerMsg::Spy { session_id: *id, spy: Box::new(s.clone()) });
+        if batched && known.len() > 1 {
+            backlog.send(ServerMsg::Spies { spies: known.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: **id, spy: (*s).clone() }).collect() });
+        } else {
+            for (id, s) in known {
+                backlog.send(ServerMsg::Spy { session_id: *id, spy: Box::new(s.clone()) });
+            }
         }
-        listeners.push(Arc::clone(backlog));
+        listeners.push((Arc::clone(backlog), batched));
     }
 
     /// Tab `id` is gone (closed): its last state is forgotten.
@@ -1648,6 +1700,28 @@ mod tests {
         let (looks, reads) = (r.child_looks(), r.reads());
         r.refresh_hinted(hint::ALL, &HashSet::new());
         assert_eq!((r.child_looks() - looks, r.reads() - reads), (42, 0));
+    }
+
+    /// SM1: a pass's states go to a batched listener as one `spies` (one state alone as its `spy`),
+    /// and to any other as a `spy` each, the known ones on listening too.
+    #[test]
+    fn a_batched_listener_gets_a_passs_states_in_one_message() {
+        let hub = SpyHub::new();
+        let types = |b: &Backlog| -> Vec<String> { b.write(usize::MAX).into_iter().filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| v["type"].as_str().unwrap_or("").to_owned()).collect() };
+        let (plain, batched) = (Arc::new(Backlog::new(1 << 20, 1)), Arc::new(Backlog::new(1 << 20, 1)));
+        hub.listen(&plain);
+        hub.listen_as(&batched, true);
+        hub.publish(vec![(1, state(&[("a", ChildState::Working, 1)])), (2, SpyState::default()), (3, SpyState::default())]);
+        assert_eq!(types(&plain), ["spy", "spy", "spy"]);
+        assert_eq!(types(&batched), ["spies"]);
+        hub.publish(vec![(2, state(&[("b", ChildState::Working, 1)]))]);
+        assert_eq!((types(&plain), types(&batched)), (vec!["spy".to_owned()], vec!["spy".to_owned()]), "one state alone: its own spy");
+        let late = Arc::new(Backlog::new(1 << 20, 1));
+        hub.listen_as(&late, true);
+        let known = late.write(usize::MAX);
+        assert_eq!(known.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&known[0]).unwrap();
+        assert_eq!(v["spies"].as_array().map(Vec::len), Some(3), "the known states, in one message: {v}");
     }
 
     #[test]

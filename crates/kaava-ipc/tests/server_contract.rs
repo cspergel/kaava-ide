@@ -136,7 +136,7 @@ fn expected(name: &str) -> ServerMsg {
         },
         "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
         // The Spy (the Spy plan, Task 4).
-        "spy" | "spy_empty" | "spy_detail" => spy_expected(name),
+        "spy" | "spy_empty" | "spy_detail" | "spies" => spy_expected(name),
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -486,6 +486,7 @@ fn spy_expected(name: &str) -> ServerMsg {
         },
         "spy_empty" => ServerMsg::Spy { session_id: 5, spy: Box::default() },
         "spy_detail" => ServerMsg::SpyDetail { session_id: 4, child: "a8f8f27e2f359095d".into(), tools: vec![tool("Read", r"C:\work\src\main.ts", 1_795_579_545_000), tool("Edit", "src/reader/progress.ts", 1_795_579_550_000)] },
+        "spies" => ServerMsg::Spies { spies: vec![kaava_ipc::SpyOf { session_id: 4, spy: SpyState { lead: Lead { tools: 2, ..Lead::default() }, ..SpyState::default() } }, kaava_ipc::SpyOf { session_id: 5, spy: SpyState::default() }] },
         other => panic!("no Spy entry {other}"),
     }
 }
