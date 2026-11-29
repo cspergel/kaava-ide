@@ -1203,7 +1203,21 @@ impl Conn {
                 let hub = self.mockups()?;
                 self.blocking(move |_| hub.remove(&id).unwrap_or_else(|e| ServerMsg::Error { message: format!("{e:#}") }));
             }
-            m @ (ClientMsg::ImageRead { .. } | ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
+            // Read where the goal is read (the lead's worktree when the watch follows one), in the
+            // project's Chief of Staff folder: its mockups\ and shots\ only.
+            ClientMsg::ImageRead { project, path } => {
+                anyhow::ensure!(std::path::Path::new(&project).is_absolute(), "image_read: not an absolute folder");
+                let hub = self.mockups()?;
+                let store = Arc::clone(self.store()?);
+                let root = self.shared.cos.root_of(&project);
+                self.blocking(move |_| {
+                    let key = crate::plan_watch::key_of(&project);
+                    let folder = store.exec(move |db| crate::state::cos::settings(db, &key)).map(|s| s.folder).unwrap_or_else(|_| kaava_ipc::cos::DEFAULT_FOLDER.into());
+                    let read_root = root.unwrap_or_else(|| std::path::PathBuf::from(&project));
+                    hub.image_read(&project, &path, &crate::mockups::image::Roots { read_root: &read_root, folder: &folder })
+                });
+            }
+            m @ (ClientMsg::CaptureAllow { .. } | ClientMsg::Capture { .. } | ClientMsg::CaptureHand { .. }) => {
                 let kind = serde_json::to_value(&m).ok().and_then(|v| v["type"].as_str().map(str::to_owned)).unwrap_or_default();
                 bail!("{kind}: not built in this supervisor yet ({} is not listed)", kaava_ipc::FEATURE_MOCKUPS);
             }
