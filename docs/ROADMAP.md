@@ -161,6 +161,15 @@ The user's words: "we should be able to work with all major providers and distri
     - Part A puts Claude behind the adapter seam, with no change of behaviour;
     - Part B is launch profiles and the key store;
     - Part C is **Codex CLI as the second adapter**.
+    - **Part D (added 2026-11-29, the user: "ACP … great"): one ACP adapter.**
+      - The Agent Client Protocol is a JSON-RPC protocol that many agents now speak (T3 Code drives Cursor, OpenCode, Kiro and others through it).
+      - One adapter covers all of them, with structured turns, tool calls and permission requests instead of screen signals.
+      - Claude and Codex keep their real terminal tabs. ACP is for agents whose own TUI Kaava doesn't model, so an ACP tab is a Kaava-drawn conversation, not a terminal.
+      - Not yet planned in detail. It needs a research step first (the protocol version, which agents, and whether its permission requests fit Kaava's "never answers for you" rule).
+- **Phone approvals (the user, 2026-11-29: "one tap to Remote Control").**
+  - The phone companion's "Needs you" push says what's waiting: the session, the tool and the command.
+  - One tap opens exactly that session's dialog in Claude's own Remote Control, where the user approves.
+  - Kaava still never types into a tab or answers a dialog. This sharpens the companion plan's "Open in Claude" (`docs/plans/2026-11-27-phone-companion.md`, CP13) into the approval path.
 
     Its questions for the user are at the end.
   - Found along the way:
