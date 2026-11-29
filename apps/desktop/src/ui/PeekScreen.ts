@@ -4,7 +4,9 @@
 // Peek, the preview grid's tiles, and the timeline's stored frames (the same shape on the wire).
 //
 // - `drawScreen(host, screen, palette)` draws into `host`, again on each frame: only the rows that
-//   changed are rebuilt (a quiet status line costs one row). Text goes in as text, never as HTML.
+//   changed are rebuilt (a quiet status line costs one row), and a screen that scrolled has its
+//   rows moved up, not rebuilt (`scrolledBy`: a working session's frame costs its new lines and
+//   its status line). Text goes in as text, never as HTML.
 // - `paletteOf(theme)`: the 256 colours, the foreground and background from xterm.js's theme
 //   (the one the terminals are drawn with: Customize's Terminal colours).
 // - `screenRows(screen)`: each row's text, blank-filled to its width (tests, accessible names).
@@ -70,40 +72,71 @@ export function screenRows(s: PeekScreen): string[] {
 interface Drawn {
   keys: string[];
   palette: ScreenPalette;
+  /** How many rows the screen scrolled since its rows were last placed (each row's `top` counts from there). */
+  base: number;
 }
 const drawn = new WeakMap<HTMLElement, Drawn>();
+
+/** Text that may draw wider than its cells: anything but printable ASCII (1ch each in a mono font). */
+const OVERFLOWS = /[^ -~]/;
+
+/** Past this many rows scrolled, the rows are placed again from 0 (a `top` stays a small number). */
+const REBASE = 10_000;
 
 /** Counters (tests): rows built since the start. */
 export const screenCounters = { rows: 0 };
 
+/** Puts `row` at its place: `base + y` rows down, the host moved up by `base` rows. */
+function place(row: HTMLElement, at: number): void {
+  row.style.top = `calc(${at} * 1.2em)`;
+}
+
 /**
  * Draws `s` into `host` (a `.pk-screen`): one `.pk-row` per row, one span per run at its column
  * (`left` in `ch`), the cursor as a `.pk-cursor`. Rows that did not change since the last draw
- * into this host, in the same palette, are left as they are.
+ * into this host, in the same palette, are left as they are. A screen that scrolled keeps its
+ * rows still on screen where they are and moves the host up instead (`transform`; its scale is the
+ * caller's, `style.scale`): its frame records and lays out only its new rows, not every row (A8).
  */
 export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): void {
   const doc = host.ownerDocument;
-  let d = drawn.get(host);
-  if (!d || d.palette !== p) {
-    d = { keys: [], palette: p };
-    drawn.set(host, d);
-  }
+  const had = drawn.get(host);
+  const fresh = !had || had.palette !== p;
+  const d: Drawn = fresh ? { keys: [], palette: p, base: 0 } : had;
+  if (fresh) drawn.set(host, d);
   host.classList.add('pk-screen');
   host.style.setProperty('--pk-cols', String(s.cols));
   host.style.setProperty('--pk-rows', String(s.rows));
   host.style.color = p.fg;
   host.style.background = p.bg;
-  while (host.children.length > s.rows) host.lastElementChild!.remove();
-  while (host.children.length < s.rows) {
+  const newRow = (y: number): void => {
     const row = doc.createElement('div');
     row.className = 'pk-row';
+    place(row, d.base + y);
     host.append(row);
-  }
+  };
+  while (host.children.length > s.rows) host.lastElementChild!.remove();
+  while (host.children.length < s.rows) newRow(host.children.length);
   d.keys.length = Math.min(d.keys.length, s.rows);
+  const keys = s.lines.map((line, y) => JSON.stringify([s.cursor && s.cursor[1] === y ? s.cursor[0] : -1, line.map(([c, n, st, t]) => [c, n, s.styles[st], t])]));
+  // Scrolled (a working session's output): the rows still on screen stay as they are and the host
+  // moves up, so a tile's frame builds only its new lines and its status line, not every row.
+  const k = scrolledBy(d.keys, keys);
+  if (k > 0) {
+    for (let i = 0; i < k; i++) host.firstElementChild!.remove();
+    d.base += k;
+    for (let y = s.rows - k; y < s.rows; y++) newRow(y);
+    d.keys.splice(0, k);
+  }
+  if (fresh || d.base > REBASE) {
+    d.base = 0;
+    for (let y = 0; y < s.rows; y++) place(host.children[y] as HTMLElement, y);
+  }
+  host.style.transform = d.base === 0 ? '' : `translateY(calc(${-d.base} * 1.2em))`;
   for (let y = 0; y < s.rows; y++) {
     const line = s.lines[y];
     const cursor = s.cursor && s.cursor[1] === y ? s.cursor[0] : -1;
-    const key = JSON.stringify([cursor, line.map(([c, n, st, t]) => [c, n, s.styles[st], t])]);
+    const key = keys[y];
     if (d.keys[y] === key) continue;
     d.keys[y] = key;
     screenCounters.rows++;
@@ -125,6 +158,9 @@ export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): 
       const lines = [attrs & UNDERLINE ? 'underline' : '', attrs & STRIKE ? 'line-through' : ''].filter(Boolean).join(' ');
       if (lines) span.style.textDecoration = lines;
       if (attrs & HIDDEN) span.style.visibility = 'hidden';
+      // Cut to its cells only a run that can draw past them (a glyph not in the mono font's ASCII,
+      // italic's overhang): a clip each is a paint chunk of its own on every frame (A8).
+      if (attrs & ITALIC || OVERFLOWS.test(text)) span.className = 'pk-clip';
       spans.push(span);
     }
     if (cursor >= 0) {
@@ -136,6 +172,32 @@ export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): 
     }
     row.replaceChildren(...spans);
   }
+}
+
+/**
+ * How many rows the screen scrolled up since `drawn` (each drawn row's key, top first): the shift
+ * `k` that lines up the most rows (`next[y]` drawn at `y + k`), if it lines up more than staying put
+ * does; else 0. Only a choice of what to build: the rows that still differ are built either way.
+ */
+export function scrolledBy(drawn: readonly string[], next: readonly string[]): number {
+  if (drawn.length < 2) return 0;
+  const at = new Map<string, number[]>();
+  drawn.forEach((key, i) => {
+    if (key === undefined) return;
+    const list = at.get(key);
+    if (list) list.push(i);
+    else at.set(key, [i]);
+  });
+  const votes = new Map<number, number>();
+  let still = 0;
+  for (let y = 0; y < next.length; y++) {
+    if (drawn[y] === next[y]) still++;
+    for (const i of at.get(next[y]) ?? []) if (i > y) votes.set(i - y, (votes.get(i - y) ?? 0) + 1);
+  }
+  let best = 0;
+  let most = still;
+  for (const [k, v] of votes) if (v > most) [best, most] = [k, v];
+  return best;
 }
 
 /**

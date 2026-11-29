@@ -53,7 +53,8 @@ export function ScreenView({ screen, palette, box, label }: { screen: PeekScreen
     const el = ref.current;
     if (!el || !screen) return;
     drawScreen(el, screen, palette);
-    el.style.transform = `scale(${fitScale(screen.cols, screen.rows, box, SCREEN_PX)})`;
+    // `scale`, not `transform`: drawScreen moves the screen up with its transform as it scrolls.
+    el.style.scale = String(fitScale(screen.cols, screen.rows, box, SCREEN_PX));
   }, [screen, palette, box.width, box.height]);
   return (
     <div class="pk-box" style={{ width: `${box.width}px`, height: `${box.height}px` }} role="img" aria-label={screen ? `${label}: ${screenRows(screen).map((r) => r.trimEnd()).filter(Boolean).slice(-3).join(' / ')}` : `${label}: waiting for its screen`}>
