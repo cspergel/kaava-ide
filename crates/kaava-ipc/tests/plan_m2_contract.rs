@@ -40,7 +40,7 @@ fn server(name: &str) -> ServerMsg {
             file: Some("docs/plans".into()),
             plan: Some(Box::new(BuildPlan {
                 title: Some("Kaava plans (docs/plans, 1 file)".into()),
-                phases: vec![PlanPhase { id: "1".into(), name: "The sample plan · Phase M2: playbooks".into(), goal: Some("docs/plans/2026-11-27-sample.md".into()), spec: None }],
+                phases: vec![PlanPhase { id: "1".into(), name: "The sample plan · Phase M2: playbooks".into(), goal: Some("docs/plans/2026-11-27-sample.md".into()), spec: None, spec_rev: None }],
                 tasks: vec![task("M2.0", "Fake Claude", TaskState::Done), task("M2.1", "Format", TaskState::NotStarted)],
                 ..empty
             })),

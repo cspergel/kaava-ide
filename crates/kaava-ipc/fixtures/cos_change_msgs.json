@@ -1,0 +1,197 @@
+{
+  "client": [
+    { "name": "inbox_stage_path", "json": { "type": "inbox_stage", "project": "C:\\Work\\App", "from": { "path": "C:\\Work\\Drop\\themes-v2.png" }, "name": "themes-v2.png" } },
+    { "name": "inbox_stage_bytes", "json": { "type": "inbox_stage", "project": "C:\\Work\\App", "from": { "bytes": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }, "name": "pasted.png" } },
+    { "name": "inbox_remove", "json": { "type": "inbox_remove", "id": "ib-20261129-140200-a1b2c3d4" } },
+    { "name": "image_read", "json": { "type": "image_read", "project": "C:\\Work\\App", "path": "docs/cos/mockups/2026-11-29-themes.png" } },
+    { "name": "image_read_capture", "json": { "type": "image_read", "project": "C:\\Work\\App", "path": "capture:cap-20261129-151000" } },
+    { "name": "capture_allow", "json": { "type": "capture_allow", "project": "C:\\Work\\App", "origin": "http://localhost:5173" } },
+    { "name": "capture_url", "json": { "type": "capture", "project": "C:\\Work\\App", "target": { "url": "http://localhost:5173/settings" }, "w": 1440, "h": 900, "screen": "settings" } },
+    { "name": "capture_file", "json": { "type": "capture", "project": "C:\\Work\\App", "target": { "file": "C:\\Work\\App\\docs\\cos\\mockups\\2026-11-28-account-narrow.html" }, "w": 390, "h": 844 } },
+    { "name": "capture_hand", "json": { "type": "capture_hand", "id": "cap-20261129-151000" } }
+  ],
+  "server": [
+    { "name": "cos_changes", "json": { "type": "cos", "cos": {
+      "project": "C:\\Work\\App",
+      "folder": "docs/cos",
+      "found": true,
+      "settings": { "leeway": "plan", "heartbeat_min": 10 },
+      "at": 1795966200000,
+      "goals": [
+        {
+          "slug": "settings-page",
+          "spec": "docs/cos/settings-page/spec.md",
+          "reports": [
+            {
+              "lead": "kaava-lead",
+              "file": "docs/cos/settings-page/reports/kaava-lead.jsonl",
+              "last_at": 1795964400000,
+              "state": "fresh",
+              "recent": [
+                { "at": 1795960800000, "kind": "change_plan", "outcome": "Re-plan for C1: 2 reopened, 2 added, 1 cancelled (T07 Font picker); 9 carry on.", "id": "C1", "ack": true,
+                  "change": "C1", "rev": 2, "reopened": ["T05", "T06"], "added": ["T09", "T13"], "cancelled": ["T07"], "resplit": [{ "from": "T04", "into": ["T10", "T11"] }], "unaffected": 9 },
+                { "at": 1795961100000, "kind": "change_notified", "outcome": "T05's implementer finishes its test cycle; T07's stopped.", "change": "C1",
+                  "tickets": [{ "ticket": "T05", "how": "finishing" }, { "ticket": "T07", "how": "stopped" }] },
+                { "at": 1795962000000, "kind": "rescout", "outcome": "interfaces#themes refreshed.", "change": "C1", "sections": ["interfaces#themes"] },
+                { "at": 1795962660000, "kind": "change_applied", "outcome": "Spec rev 2 written; plan sorted.", "change": "C1", "rev": 2 },
+                { "at": 1795964400000, "kind": "change_plan", "outcome": "Look-only C2: one design pass (T12) for themes; nothing else touched.", "id": "C2",
+                  "change": "C2", "rev": 3, "added": ["T12"], "unaffected": 10, "design_pass": true }
+              ]
+            },
+            {
+              "lead": "kaava-ui-lead",
+              "file": "docs/cos/settings-page/reports/kaava-ui-lead.jsonl",
+              "last_at": 1795963500000,
+              "state": "fresh",
+              "recent": [
+                { "at": 1795963200000, "kind": "look_question", "ticket": "T05", "outcome": "The mockup's font (a display serif) isn't in the project; nearest: Segoe UI Variable Display.", "id": "Q4", "ack": true,
+                  "screen": "themes", "mockup": "mockups/2026-11-29-themes.png" },
+                { "at": 1795963500000, "kind": "feasibility", "outcome": "themes-v2: buildable; no empty or error state drawn.", "id": "F1", "screen": "themes", "mockup": "mockups/2026-11-29-themes.png",
+                  "criteria": [
+                    { "name": "effort", "score": 4, "reason": "Two M tickets, as planned." },
+                    { "name": "platform", "score": 4, "reason": "The blur behind the swatches is CSS backdrop-filter: fine in WebView2." },
+                    { "name": "states", "score": 2, "reason": "No empty, loading or error state, no narrow width." },
+                    { "name": "assets", "score": 4, "reason": "The swatch icons are in the icon set; the display serif is not." },
+                    { "name": "design_system", "score": 5, "reason": "Uses the existing tokens." }
+                  ],
+                  "gaps": ["no empty state", "no error state", "no narrow width", "display serif font missing"] }
+              ]
+            }
+          ],
+          "reviews": {
+            "standards": {
+              "file": "docs/cos/settings-page/reviews/standards.md",
+              "at": 1795965000000,
+              "findings": [{ "severity": "medium", "file": "src/settings/Themes.tsx", "line": 88, "text": "The swatch buttons have no accessible names." }],
+              "summary": "One finding.",
+              "scores": [{ "axis": "usability", "screen": "themes", "criteria": [
+                { "name": "labels", "score": 4, "reason": "Clear, one vague heading." },
+                { "name": "affordances", "score": 4, "reason": "Swatches look clickable." },
+                { "name": "keyboard", "score": 3, "reason": "Swatches are reachable; the focus ring is faint." },
+                { "name": "contrast", "score": 5, "reason": "Every text pair over 4.5:1." },
+                { "name": "states", "score": 2, "reason": "No empty or error state." },
+                { "name": "feedback", "score": 4, "reason": "The theme applies at once." }
+              ] }]
+            },
+            "spec": {
+              "file": "docs/cos/settings-page/reviews/spec.md",
+              "at": 1795965000000,
+              "summary": "Themes close to the mockup; settings matches.",
+              "scores": [{ "axis": "look", "screen": "themes", "criteria": [
+                { "name": "layout", "score": 4, "reason": "Same regions and order." },
+                { "name": "colour", "score": 5, "reason": "The tokens match." },
+                { "name": "type", "score": 3, "reason": "Segoe UI instead of the mockup's serif (Q4)." },
+                { "name": "spacing", "score": 4, "reason": "Header gap 12 px against 24 px." },
+                { "name": "components", "score": 4, "reason": "Swatches rounded, square in the mockup." }
+              ] }]
+            },
+            "look": [
+              { "screen": "themes", "mockup": "mockups/2026-11-29-themes.png", "mockup_found": true, "shot": "shots/themes.T05.20261129-1402.png", "shot_found": true, "verdict": "close",
+                "notes": [
+                  { "severity": "medium", "area": "header", "text": "24 px gap in the mockup, 12 px built.", "ticket": "T05" },
+                  { "severity": "low", "area": "swatches", "text": "Square in the mockup, rounded built.", "ticket": "T05" }
+                ] },
+              { "screen": "settings", "mockup": "mockups/2026-11-28-settings.png", "mockup_found": true, "shot": "shots/settings.na.20261128-1600.png", "shot_found": true, "verdict": "matches" },
+              { "screen": "account-narrow", "mockup": "mockups/2026-11-28-account-narrow.html", "mockup_found": true, "shot_found": false, "verdict": "no_shot" }
+            ]
+          },
+          "spec_rev": { "rev": 2, "at": "2026-11-29", "change": "C1", "frozen": [{ "rev": 1, "path": "docs/cos/settings-page/spec-revs/rev-1.md" }] },
+          "changes": [
+            { "id": "C2", "at": "2026-11-29T15:00:00Z", "kind": "design", "summary": "themes follow themes-v2; look only", "state": "replanning", "added": ["T12"], "mockups": ["mockups/2026-11-29-themes.png"],
+              "record": "docs/cos/settings-page/changes/C2.md" },
+            { "id": "C1", "at": "2026-11-29T14:02:00Z", "kind": "feature", "summary": "themes follow the new mockup; font picker dropped", "rev": 2, "state": "applied",
+              "reopened": ["T05", "T06"], "added": ["T09"], "cancelled": ["T07"], "resplit": [{ "from": "T04", "into": ["T10", "T11"] }], "mockups": ["mockups/2026-11-29-themes.png"],
+              "record": "docs/cos/settings-page/changes/C1.md",
+              "mismatches": [{ "kind": "counts", "list": "added", "said": 2, "found": 1, "ids": ["T09"] }] }
+          ],
+          "dangling_changes": [{ "task": "T09", "change": "C9" }],
+          "look_history": [
+            { "screen": "themes", "at": 1795881600000, "rev": 1, "verdict": "differs", "notes": 5 },
+            { "screen": "themes", "at": 1795965000000, "rev": 2, "verdict": "close", "notes": 2, "scores": [{ "axis": "look", "total": 20, "criteria": 5 }, { "axis": "usability", "total": 22, "criteria": 6 }] },
+            { "screen": "settings", "at": 1795965000000, "rev": 2, "verdict": "matches", "notes": 0 }
+          ]
+        },
+        {
+          "slug": "offline-reading",
+          "spec": "docs/cos/offline-reading/spec.md",
+          "reviews": {},
+          "spec_rev": { "rev": 3, "frozen": [{ "rev": 1, "path": "docs/cos/offline-reading/spec-revs/rev-1.md", "edited": true }], "gaps": [2] }
+        }
+      ],
+      "log": { "pages": 0, "undated": 0, "orphans": 0, "dangling": 0, "unlinked_strikes": 0, "present_tense": 0 },
+      "pack": {},
+      "mockups": [
+        { "screen": "themes", "file": "mockups/2026-11-29-themes.png", "current": true, "added": "2026-11-29", "change": "C1", "source": "chatgpt", "kind": "png", "bytes": 1258291, "w": 1536, "h": 1024 },
+        { "screen": "themes", "file": "mockups/2026-11-28-themes.png", "added": "2026-11-28", "superseded_by": "mockups/2026-11-29-themes.png", "kind": "png", "bytes": 1190112, "w": 1536, "h": 1024 },
+        { "screen": "settings", "file": "mockups/2026-11-28-settings.png", "current": true, "added": "2026-11-28", "source": "chatgpt", "kind": "png", "bytes": 1302114, "w": 1536, "h": 1024 },
+        { "screen": "account-narrow", "file": "mockups/2026-11-28-account-narrow.html", "current": true, "added": "2026-11-28", "source": "chatgpt", "kind": "html", "bytes": 38912 },
+        { "screen": "login", "file": "mockups/2026-11-27-login.png", "current": true, "added": "2026-11-27", "kind": "png", "bytes": 0, "missing": true }
+      ],
+      "shots": [
+        { "screen": "themes", "ticket": "T05", "file": "shots/themes.T05.20261129-1402.png", "at": 1795960920000, "w": 1440, "h": 900 },
+        { "screen": "settings", "file": "shots/settings.na.20261128-1600.png", "at": 1795881600000, "w": 1440, "h": 900 },
+        { "screen": "themes", "ticket": "T05", "file": "shots/themes.T05.20261128-1100.png", "at": 1795863600000, "w": 1440, "h": 900, "before_mockup": true },
+        { "file": "shots/notes.png" }
+      ]
+    } } },
+    { "name": "cos_mockups_error", "json": { "type": "cos", "cos": {
+      "project": "C:\\Work\\New", "folder": "docs/cos", "found": true, "settings": { "heartbeat_min": 10 }, "at": 1795966200000,
+      "log": { "pages": 0, "undated": 0, "orphans": 0, "dangling": 0, "unlinked_strikes": 0, "present_tense": 0 },
+      "pack": {},
+      "mockups_error": { "line": 4, "message": "expected `,` or `}` at line 3 column 7" }
+    } } },
+    { "name": "plan_changes", "json": {
+      "type": "plan", "path": "C:\\Work\\App", "file": "docs/BUILD-PLAN.md", "seen_at": 1795966200000, "versions": [1795966200000], "source": "build_plan",
+      "plan": {
+        "title": "Settings page",
+        "v2": true,
+        "cos": { "folder": "docs/cos/settings-page", "integration": "cos/settings-page" },
+        "phases": [{ "id": "S1", "name": "Settings page (spec)", "spec": "docs/cos/settings-page/spec.md", "spec_rev": 2 }],
+        "tasks": [
+          { "id": "T01", "phase": "S1", "name": "Settings shell", "state": "done", "merged": "9f8e7d6" },
+          { "id": "T04", "phase": "S1", "name": "Theme store", "state": "cancelled", "changes": ["C1"], "split_into": ["T10", "T11"], "why": "re-split (C1)" },
+          { "id": "T05", "phase": "S1", "name": "Themes UI", "state": "reopened", "after": ["T01"], "merged": "a1b2c3d", "rev": 2, "changes": ["C1"], "mockups": ["themes"] },
+          { "id": "T06", "phase": "S1", "name": "Theme preview", "state": "reopened", "after": ["T05"], "rev": 2, "changes": ["C1"], "mockups": ["themes"] },
+          { "id": "T07", "phase": "S1", "name": "Font picker", "state": "cancelled", "changes": ["C1"], "why": "font picker dropped (C1)" },
+          { "id": "T08", "phase": "S1", "name": "Font preview", "state": "not_started", "after": ["T07"] },
+          { "id": "T09", "phase": "S1", "name": "Theme import", "state": "not_started", "after": ["T01"], "rev": 2, "changes": ["C1", "C9"] },
+          { "id": "T10", "phase": "S1", "name": "Theme store: read", "state": "not_started", "after": ["T01"], "rev": 2, "changes": ["C1"], "split_from": "T04" },
+          { "id": "T11", "phase": "S1", "name": "Theme store: write", "state": "not_started", "after": ["T10"], "rev": 2, "changes": ["C1"], "split_from": "T04" },
+          { "id": "T12", "phase": "S1", "name": "Themes design pass", "state": "not_started", "after": ["T05"], "changes": ["C2"], "mockups": ["themes"], "kind": "design_pass" }
+        ],
+        "revisions": [{ "at": "2026-11-29T14:31:00Z", "by": "kaava-lead", "summary": "C1: spec rev 2, 2 reopened, 1 added, 1 cancelled, T04 re-split" }],
+        "changes": [
+          { "id": "C1", "at": "2026-11-29T14:02:00Z", "kind": "feature", "summary": "themes follow the new mockup; font picker dropped", "rev": 2, "state": "applied",
+            "reopened": ["T05", "T06"], "added": ["T09"], "cancelled": ["T07"], "resplit": [{ "from": "T04", "into": ["T10", "T11"] }], "mockups": ["mockups/2026-11-29-themes.png"],
+            "record": "docs/cos/settings-page/changes/C1.md" },
+          { "id": "C2", "at": "2026-11-29T15:00:00Z", "kind": "design", "summary": "themes follow themes-v2; look only", "state": "replanning", "added": ["T12"], "mockups": ["mockups/2026-11-29-themes.png"],
+            "record": "docs/cos/settings-page/changes/C2.md" }
+        ]
+      },
+      "frontier": {
+        "ready": ["T05", "T09", "T10"],
+        "blocked": [{ "task": "T06", "waits": ["T05"] }, { "task": "T08", "waits": ["T07"] }, { "task": "T11", "waits": ["T10"] }, { "task": "T12", "waits": ["T05"] }],
+        "cancelled": ["T04", "T07"],
+        "waits_on_cancelled": [{ "id": "T08", "on": "T07" }]
+      }
+    } },
+    { "name": "inbox_staged", "json": { "type": "inbox_staged", "project": "C:\\Work\\App", "name": "themes-v2.png", "id": "ib-20261129-140200-a1b2c3d4",
+      "path": "C:\\Kaava\\data\\inbox\\p-3f2a\\20261129-140200-a1b2c3d4.png", "sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", "bytes": 1258291, "kind": "png", "w": 1536, "h": 1024 } },
+    { "name": "inbox_staged_html", "json": { "type": "inbox_staged", "project": "C:\\Work\\App", "name": "account-narrow.html", "id": "ib-20261129-140210-0f1e2d3c",
+      "path": "C:\\Kaava\\data\\inbox\\p-3f2a\\20261129-140210-0f1e2d3c.html", "sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0", "bytes": 38912, "kind": "html" } },
+    { "name": "inbox_staged_refused", "json": { "type": "inbox_staged", "project": "C:\\Work\\App", "name": "brief.pdf", "refused": "wrong_type" } },
+    { "name": "inbox_state", "json": { "type": "inbox_state", "project": "C:\\Work\\App", "entries": [
+      { "id": "ib-20261129-140200-a1b2c3d4", "name": "themes-v2.png", "state": "copied", "copied_to": "docs/cos/mockups/2026-11-29-themes.png" },
+      { "id": "ib-20261129-140210-0f1e2d3c", "name": "account-narrow.html", "state": "staged" },
+      { "id": "ib-20261127-090000-99aa88bb", "state": "staged" }
+    ] } },
+    { "name": "inbox_state_empty", "json": { "type": "inbox_state", "project": "C:\\Work\\New" } },
+    { "name": "image", "json": { "type": "image", "project": "C:\\Work\\App", "path": "docs/cos/mockups/2026-11-29-themes.png", "mime": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "w": 1536, "h": 1024 } },
+    { "name": "image_html", "json": { "type": "image", "project": "C:\\Work\\App", "path": "docs/cos/mockups/2026-11-28-account-narrow.html", "mime": "text/html",
+      "text": "<!doctype html><html><head><link rel=\"stylesheet\" href=\"https://cdn.example.com/x.css\"></head><body><main data-zone=\"account\">Account</main></body></html>" } },
+    { "name": "image_refused", "json": { "type": "image", "project": "C:\\Work\\App", "path": "src/secret.png", "refused": "outside_roots" } },
+    { "name": "captured", "json": { "type": "captured", "project": "C:\\Work\\App", "id": "cap-20261129-151000", "at": 1795965000000, "w": 1440, "h": 900, "screen": "settings" } },
+    { "name": "captured_refused", "json": { "type": "captured", "project": "C:\\Work\\App", "refused": "not_local" } }
+  ]
+}

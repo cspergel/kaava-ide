@@ -13,7 +13,8 @@
 //!
 //! Every enum here the supervisor sends that only describes something ([`ReportKind`] (its unknown
 //! is `other`), [`ReportState`], [`Severity`], [`TicketIssue`], [`Freshness`], [`OfferKind`],
-//! [`OfferSource`], [`OfferTrigger`]) is forward-compatible (crate docs). [`Leeway`] and
+//! [`OfferSource`], [`OfferTrigger`], and the change-request plan's [`NotifyHow`], [`ScoreAxis`],
+//! [`LookVerdict`], [`ChangeMismatchKind`]) is forward-compatible (crate docs). [`Leeway`] and
 //! [`CosRole`] stay strict: each decides what a brief says (what waits for the user, which body a
 //! role's file gets), so an unknown one is never guessed.
 
@@ -94,7 +95,7 @@ impl Leeway {
 }
 
 /// A report line's kind (§3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportKind {
     Started,
@@ -112,8 +113,25 @@ pub enum ReportKind {
     Reroute,
     Outside,
     Phase,
-    /// A kind this build doesn't know, the lead's or a newer supervisor's: shown as "other".
+    // The change-request kinds (docs/plans/2026-11-29-change-requests-and-mockups.md, §3.4;
+    // FEATURE_COS_CHANGES). Which of them wait is not in `Leeway::waiting` yet (CM-A7).
+    /// The lead's sorting of a change request's tickets (may wait: `"ack": true`).
+    ChangePlan,
+    /// What each affected implementer's team lead did (`tickets[].how`).
+    ChangeNotified,
+    /// The pack sections re-scouted for a change.
+    Rescout,
+    /// The spec revision and the plan written: the change is applied.
+    ChangeApplied,
+    /// (FEATURE_MOCKUPS) Something in a mockup can't be matched: waits at every level.
+    LookQuestion,
+    /// (FEATURE_MOCKUPS) An imported mockup judged for how realistic it is to build here, before
+    /// any ticket is built on it ("Decided 2026-11-29": a judgement, labelled so).
+    Feasibility,
+    /// A kind this build doesn't know, the lead's or a newer supervisor's: shown as "other". The
+    /// default, so a [`ReportLine`] can be built with `..ReportLine::default()`.
     #[serde(other)]
+    #[default]
     Other,
 }
 
@@ -149,7 +167,7 @@ pub struct Spend {
 }
 
 /// One line of a lead's report file (§3.4), as read: in memory only, never stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportLine {
     /// The line's `at` (Unix ms); absent when it is missing or no RFC 3339 time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +198,147 @@ pub struct ReportLine {
     /// without the user's Acknowledge (shown, never hidden; CS13).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mismatch: bool,
+    // ---- The change-request kinds' fields (the change-request plan, §3.4; FEATURE_COS_CHANGES
+    // and FEATURE_MOCKUPS): each absent when empty, so an older reader sees the line as before ----
+    /// The change request the line is about (`C1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// The spec revision it makes (`change_plan`, `change_applied`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    /// `change_plan`'s sorting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reopened: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resplit: Vec<crate::plan::Resplit>,
+    /// Tickets that carry on untouched, as the lead counted them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unaffected: Option<u32>,
+    /// A look-only change: one design-pass ticket instead of a re-plan (§2.5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub design_pass: bool,
+    /// `change_notified`: what was done per in-flight ticket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<NotifiedTicket>,
+    /// `rescout`: the pack sections refreshed (`interfaces#themes`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<String>,
+    /// `look_question`: the screen and its mockup file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockup: Option<String>,
+    /// `feasibility`: the judged criteria (each 1-5 with its reason) and the gaps found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<Criterion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+}
+
+/// What a team lead did with one in-flight ticket's implementer on a change (`change_notified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyHow {
+    /// Stopped (a cancelled ticket, or work that no longer applies).
+    Stopped,
+    /// Let finish its current test cycle, to be re-briefed.
+    Finishing,
+    /// Re-briefed from the new ticket text.
+    Rebriefed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One entry of a `change_notified` line's `tickets`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifiedTicket {
+    pub ticket: String,
+    pub how: NotifyHow,
+}
+
+/// One judged criterion ("Decided 2026-11-29": a look, usability or feasibility score): its name
+/// (`layout`, `contrast`, `effort`), 1-5, and the one-line reason shown beside it. A judgement,
+/// never a gate by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Criterion {
+    pub name: String,
+    /// 1-5 (a reader drops one outside that, never clamps it).
+    pub score: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Which judgement a review's score is ("Decided 2026-11-29").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoreAxis {
+    /// The Spec reviewer's, against the newest mockup: layout, colour, type, spacing, components.
+    Look,
+    /// The Standards reviewer's: labels and hierarchy, affordances, keyboard and focus, contrast and
+    /// text size, empty/loading/error states, feedback.
+    Usability,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One screen's score in a `kaava-review` block's `scores` (additive; an older build ignores it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewScore {
+    pub axis: ScoreAxis,
+    pub screen: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<Criterion>,
+}
+
+/// The Spec reviewer's verdict on one screen against its mockup (§3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookVerdict {
+    Matches,
+    Close,
+    Differs,
+    /// No shot of the screen to compare.
+    NoShot,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One difference the reviewer noted (at most [`MAX_LOOK_NOTES`] a screen, [`MAX_LOOK_NOTE_CHARS`]
+/// characters each). Kaava adds nothing of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookNote {
+    pub severity: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+
+/// One screen of the review block's `look` list (§3.5), with whether each file it names is there:
+/// a file that isn't is shown as "not found", never matched to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookPair {
+    pub screen: String,
+    /// As the reviewer wrote them (relative to the Chief of Staff folder: `mockups/…`, `shots/…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockup: Option<String>,
+    #[serde(default)]
+    pub mockup_found: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<String>,
+    #[serde(default)]
+    pub shot_found: bool,
+    pub verdict: LookVerdict,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<LookNote>,
+    /// Notes past [`MAX_LOOK_NOTES`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
 }
 
 /// Whether a lead's reports are up to date (§2.4, "Stale or missing reports").
@@ -297,7 +456,7 @@ pub struct BlockError {
 }
 
 /// One axis's review file (`reviews/standards.md` or `reviews/spec.md`; §2.6).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CosReview {
     pub file: String,
     /// The file's modification time (Unix ms).
@@ -313,6 +472,10 @@ pub struct CosReview {
     /// The block is missing or doesn't parse: nothing of it is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<BlockError>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) The block's `scores`, as the reviewer wrote them:
+    /// `look` from the Spec reviewer, `usability` from the Standards reviewer. Judgements.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<ReviewScore>,
 }
 
 /// The two axes, side by side, never merged.
@@ -322,10 +485,15 @@ pub struct CosReviews {
     pub standards: Option<CosReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<CosReview>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) The Look row (§2.6): the Spec review block's `look`
+    /// list (or a later `reviews/look.md`'s), at most [`MAX_LOOK_SCREENS`] screens. Its own row,
+    /// never merged into either axis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look: Vec<LookPair>,
 }
 
 /// One goal's folder (`<folder>/<slug>/`; §3.0).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CosGoal {
     pub slug: String,
     /// `spec.md`, relative to the project, when it is there.
@@ -343,6 +511,227 @@ pub struct CosGoal {
     pub reports: Vec<LeadReport>,
     #[serde(default)]
     pub reviews: CosReviews,
+    // ---- Change requests and mockups (the change-request plan, §5): each absent when empty ----
+    /// ([`FEATURE_COS_CHANGES`]) `spec.md`'s revision and its frozen copies (§3.2); absent: no spec,
+    /// or an older supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_rev: Option<SpecRev>,
+    /// ([`FEATURE_COS_CHANGES`]) The goal's change requests, newest first: the plan's `changes`
+    /// with Kaava's state and the mismatches it found (§2.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ChangeEntry>,
+    /// ([`FEATURE_COS_CHANGES`]) Tasks whose `changes` name a change no entry has (shown as
+    /// dangling, as a dangling `after` is).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dangling_changes: Vec<DanglingChange>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) Each screen's look over time, oldest first (at most
+    /// [`MAX_LOOK_HISTORY`] per screen; Kaava's own `look_history` rows: counts, never text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look_history: Vec<LookHistory>,
+}
+
+/// In [`crate::ServerMsg::Welcome`]'s `features`, only with [`FEATURE_COS`] (the change-request
+/// plan, §5): the plan's `reopened` and `cancelled` states and its task, phase and plan fields
+/// (§3.1), the frontier's `cancelled` and `waits_on_cancelled`, a goal's [`CosGoal::spec_rev`],
+/// [`CosGoal::changes`] and [`CosGoal::dangling_changes`], and the change report kinds.
+pub const FEATURE_COS_CHANGES: &str = "cos_changes";
+
+/// The fence of the mockups index's block (`{root}/mockups/index.md`; §3.3).
+pub const MOCKUPS_FENCE: &str = "```kaava-mockups";
+/// The most entries the mockups index keeps (§3.3).
+pub const MAX_MOCKUPS: usize = 100;
+/// The most screens a `look` list keeps, the most notes a screen, the longest note (§3.5).
+pub const MAX_LOOK_SCREENS: usize = 20;
+pub const MAX_LOOK_NOTES: usize = 12;
+pub const MAX_LOOK_NOTE_CHARS: usize = 400;
+/// The most [`LookHistory`] points per screen.
+pub const MAX_LOOK_HISTORY: usize = 20;
+/// A change request's text, at most (characters; in memory only).
+pub const MAX_CHANGE_TEXT: usize = 2000;
+/// A score's range (each criterion, "Decided 2026-11-29").
+pub const SCORE_MIN: u8 = 1;
+pub const SCORE_MAX: u8 = 5;
+
+/// One frozen revision (`spec-revs/rev-<k>.md`): its hash is Kaava's (`spec_revs`), and `edited`
+/// says the file changed after Kaava first saw it (flagged, never fixed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenRev {
+    pub rev: u32,
+    /// Relative to the project, `/`-separated.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+/// `spec.md`'s front matter and its frozen revisions (§3.2). A spec without front matter is rev 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecRev {
+    pub rev: u32,
+    /// The front matter's `at`, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The change that made it (`C1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen: Vec<FrozenRev>,
+    /// Revisions below `rev` with no frozen file, or missing from the numbering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<u32>,
+}
+
+/// What Kaava found wrong with a change (§2.4): shown, never fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeMismatchKind {
+    /// `change_applied`'s or the entry's count of one list disagrees with the plan's tasks ("C1
+    /// says 1 added; the plan has 2 with `changes: [C1]`").
+    Counts,
+    /// A `change_plan` that the leeway level says waits went ahead without `"ack": true`.
+    NoAck,
+    /// The spec's revision is newer than a `change_plan` still waiting for the user.
+    SpecBeforeAck,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One mismatch of a [`ChangeEntry`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeMismatch {
+    pub kind: ChangeMismatchKind,
+    /// The list it is about (`added`, `reopened`, `cancelled`, `resplit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<String>,
+    /// What the lead's line or entry says, and what the plan holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<u32>,
+    /// The tickets concerned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+}
+
+/// One change request as the views show it (the change history, the header chip): the plan's entry
+/// with Kaava's [`ChangeEntry::state`] (from the plan's state and the lead's lines) and mismatches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::plan::ChangeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The spec revision it made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    pub state: crate::plan::ChangeState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reopened: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resplit: Vec<crate::plan::Resplit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<String>,
+    /// `changes/C1.md`, relative to the project, when it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mismatches: Vec<ChangeMismatch>,
+}
+
+/// A task's `changes` names a change the plan's `changes` doesn't have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DanglingChange {
+    pub task: String,
+    pub change: String,
+}
+
+/// One mockup of the index (`{root}/mockups/index.md`'s `kaava-mockups` block; §3.3), with what
+/// Kaava read of its file's header (≤ 32 bytes) until the overlay opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MockupEntry {
+    pub screen: String,
+    /// As the index names it (relative to the Chief of Staff folder: `mockups/2026-11-29-themes.png`).
+    pub file: String,
+    /// The screen's current mockup: no `superseded_by`. Two current for one screen is a mismatch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// Free text (`chatgpt`, `figma`, `hand`): shown, never trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    pub kind: crate::mockups::MockupFileKind,
+    /// The file's size (0 when it is missing).
+    #[serde(default)]
+    pub bytes: u64,
+    /// The pixel size from its header; absent for HTML, or when the header doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    /// The index names it and the file is not there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+}
+
+/// One file in `{root}/shots/`, named `<screen>.<ticket or "na">.<YYYYMMDD-HHMM>.<ext>` (§3.3). A
+/// name that doesn't fit is an "unnamed shot": no `screen`, never guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShotEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+    /// Absent for `na`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// Relative to the Chief of Staff folder (`shots/themes.T05.20261129-1402.png`).
+    pub file: String,
+    /// The time its name says (Unix ms, as local time on this PC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    /// Older than its screen's current mockup: "taken before the mockup changed".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_mockup: bool,
+}
+
+/// A score's total over its criteria (no float on the wire: a client divides).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreTotal {
+    pub axis: ScoreAxis,
+    /// The sum of its criteria's scores, and how many criteria.
+    pub total: u32,
+    pub criteria: u32,
+}
+
+/// One point of a screen's look history (§2.8): a review block read, as counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookHistory {
+    pub screen: String,
+    /// When the review was read (Unix ms).
+    pub at: u64,
+    /// The spec revision then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    pub verdict: LookVerdict,
+    /// Its notes, counted.
+    #[serde(default)]
+    pub notes: u32,
+    /// The screen's scores then (charted over the change history).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<ScoreTotal>,
 }
 
 /// The project log's mechanical lint (§2.5): counts only, never fixed by Kaava.
@@ -566,6 +955,16 @@ pub struct CosState {
     /// an older supervisor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_goals: Vec<String>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) The mockups index (`{root}/mockups/index.md`), in its
+    /// order. Project-wide, as the folder is (every goal's tickets name screens in it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mockups: Vec<MockupEntry>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) The index's block is missing or doesn't parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockups_error: Option<BlockError>,
+    /// ([`crate::mockups::FEATURE_MOCKUPS`]) The files in `{root}/shots/`, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<ShotEntry>,
 }
 
 /// A lead's tab, as the client knows it (the Chief of Staff sheet's pick): its report state then

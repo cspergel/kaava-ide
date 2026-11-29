@@ -39,7 +39,7 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn line(at: Option<u64>, kind: ReportKind, outcome: &str) -> ReportLine {
-    ReportLine { at, kind, ticket: None, outcome: Some(outcome.into()), decisions: vec![], running: None, out: None, spawned: vec![], spend: None, id: None, ack: false, mismatch: false }
+    ReportLine { at, kind, ticket: None, outcome: Some(outcome.into()), decisions: vec![], running: None, out: None, spawned: vec![], spend: None, id: None, ack: false, mismatch: false, ..ReportLine::default() }
 }
 
 fn lead(name: &str, state: ReportState) -> LeadReport {
@@ -108,9 +108,12 @@ fn full() -> CosState {
                     more: 0,
                     summary: Some("Two findings; one blocks.".into()),
                     error: None,
+                    scores: vec![],
                 }),
-                spec: Some(CosReview { file: format!("{GOAL}/reviews/spec.md"), at: None, findings: vec![], more: 0, summary: None, error: Some(BlockError { line: Some(12), message: "no ```kaava-review block".into() }) }),
+                spec: Some(CosReview { file: format!("{GOAL}/reviews/spec.md"), at: None, findings: vec![], more: 0, summary: None, error: Some(BlockError { line: Some(12), message: "no ```kaava-review block".into() }), scores: vec![] }),
+                look: vec![],
             },
+            ..CosGoal::default()
         }],
         log: LogLint { index: true, pages: 4, undated: 1, orphans: 1, dangling: 0, unlinked_strikes: 1, present_tense: 2, retros: 1 },
         pack: PackState {
@@ -139,6 +142,9 @@ fn full() -> CosState {
         effect: vec![LeewayEffect { level: Leeway::Plan, runs: 3, median_merge_ms: Some(2_280_000), tickets: 21, tokens: Some(2_940_000), est: true, reworked: 2, findings: 5 }],
         root: None,
         known_goals: vec![],
+        mockups: vec![],
+        mockups_error: None,
+        shots: vec![],
     }
 }
 
@@ -146,7 +152,7 @@ fn v2_plan() -> BuildPlan {
     let t = |id: &str, name: &str, state| PlanTask::new(id, "S1", name, state);
     BuildPlan {
         title: Some("Offline reading".into()),
-        phases: vec![PlanPhase { id: "S1".into(), name: "Offline reading (spec)".into(), goal: None, spec: Some(format!("{GOAL}/spec.md")) }],
+        phases: vec![PlanPhase { id: "S1".into(), name: "Offline reading (spec)".into(), goal: None, spec: Some(format!("{GOAL}/spec.md")), spec_rev: None }],
         tasks: vec![
             PlanTask { area: Some("supervisor".into()), size: Some(TaskSize::S), ticket: Some(format!("{GOAL}/tickets/01-schema.md")), tries: Some(1), merged: Some("a1b2c3d".into()), ..t("T01", "Schema", TaskState::Done) },
             PlanTask {
@@ -195,6 +201,9 @@ fn server(name: &str) -> ServerMsg {
                 effect: vec![],
                 root: None,
                 known_goals: vec![],
+                mockups: vec![],
+                mockups_error: None,
+                shots: vec![],
             }),
         },
         "questions_reply" => {
@@ -262,6 +271,7 @@ fn server(name: &str) -> ServerMsg {
                     AreaWidth { area: None, tasks: 2, widest: 0 },
                 ],
                 large: vec!["T04".into()],
+                ..PlanFrontier::default()
             })),
         },
         other => panic!("fixture entry {other:?} has no expected value"),

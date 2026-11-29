@@ -101,7 +101,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
     let mut phases: Vec<PlanPhase> = Vec::new();
     for p in list("phases") {
         match (id(p.get("id")), text_of(p.get("name"))) {
-            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: text_of(p.get("spec")) }),
+            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: text_of(p.get("spec")), spec_rev: None }),
             _ => dropped += 1,
         }
     }
@@ -152,7 +152,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
         .take(REVISIONS_MAX)
         .map(|r| PlanRevision { at: text_of(r.get("at")), by: text_of(r.get("by")), summary: text_of(r.get("summary")), reason: text_of(r.get("reason")) })
         .collect();
-    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, v2, cos, duplicates })
+    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, v2, cos, duplicates, changes: Vec::new() })
 }
 
 /// A v2 task's size: `S`, `M` or `L` (any case); another word is unknown; none is none.
@@ -585,6 +585,23 @@ Some words, and a block in another language first:
         // A v1 plan has none of it.
         let v1 = parse_file(SAMPLE.as_bytes(), true).unwrap();
         assert!(!v1.v2 && v1.cos.is_none() && v1.tasks.iter().all(|t| t.area.is_none() && t.context.is_empty()));
+    }
+
+    /// The change-request plan's contract (CM-A0): this reader, from before its states and fields,
+    /// reads a plan with `reopened`, `cancelled` and `changes` as before. Nothing is dropped or
+    /// refused, the two new states are unknown (so never Ready), and the new fields are ignored.
+    /// CM-A1 reads them; this test then changes with it.
+    #[test]
+    fn a_plan_with_change_requests_reads_as_before_here() {
+        let p = parse_file(include_str!("../../kaava-ipc/fixtures/plan_v2_changes_sample.md").as_bytes(), true).unwrap();
+        assert!(p.v2);
+        assert_eq!((p.tasks.len(), p.dropped), (10, 0));
+        let unknown: Vec<&str> = p.tasks.iter().filter(|t| t.state == TaskState::Unknown).map(|t| t.id.as_str()).collect();
+        assert_eq!(unknown, ["T04", "T05", "T06", "T07"]);
+        assert!(p.changes.is_empty() && p.phases[0].spec_rev.is_none() && p.tasks.iter().all(|t| t.changes.is_empty() && t.kind.is_none()));
+        let f = frontier(&p).unwrap();
+        assert!(!f.ready.iter().any(|r| unknown.contains(&r.as_str())));
+        assert!(f.cancelled.is_empty() && f.waits_on_cancelled.is_empty());
     }
 
     /// C18 extended: v2's caps (200 tasks, 16 after, 8 context) hold for a v2 plan only.

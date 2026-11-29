@@ -938,11 +938,11 @@ mod tests {
     #[test]
     fn both_reviews_read_whole_are_the_fact() {
         use kaava_ipc::cos::{BlockError, CosGoal, CosReview, CosReviews};
-        let rev = |at: u64, bad: bool| CosReview { file: "r.md".into(), at: Some(at), findings: vec![], more: 0, summary: None, error: bad.then(|| BlockError { line: None, message: "no block".into() }) };
-        let goal = |reviews: CosReviews| CosGoal { slug: "g".into(), spec: None, contracts: false, tickets: vec![], missing: vec![], reports: vec![], reviews };
-        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, false)) })]), Some(9));
-        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: None })]), None, "one axis only");
-        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, true)) })]), None, "a review whose block didn't parse");
+        let rev = |at: u64, bad: bool| CosReview { file: "r.md".into(), at: Some(at), findings: vec![], more: 0, summary: None, error: bad.then(|| BlockError { line: None, message: "no block".into() }), scores: vec![] };
+        let goal = |reviews: CosReviews| CosGoal { slug: "g".into(), spec: None, contracts: false, tickets: vec![], missing: vec![], reports: vec![], reviews, ..CosGoal::default() };
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, false)), look: vec![] })]), Some(9));
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: None, look: vec![] })]), None, "one axis only");
+        assert_eq!(reviews_at(&[goal(CosReviews { standards: Some(rev(5, false)), spec: Some(rev(9, true)), look: vec![] })]), None, "a review whose block didn't parse");
         assert_eq!(reviews_at(&[]), None);
     }
 

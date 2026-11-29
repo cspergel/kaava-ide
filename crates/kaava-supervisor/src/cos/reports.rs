@@ -277,6 +277,8 @@ pub fn parse_line(raw: &[u8]) -> Option<ReportLine> {
         id: small(o.get("id")),
         ack: o.get("ack").and_then(Value::as_bool).unwrap_or(false),
         mismatch: false,
+        // The change-request kinds' own fields are not read yet (CM-A7).
+        ..ReportLine::default()
     })
 }
 

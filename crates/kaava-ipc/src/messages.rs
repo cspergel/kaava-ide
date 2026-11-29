@@ -996,6 +996,36 @@ pub enum ClientMsg {
     /// it), and the states the Spy publishes in one pass come as one [`ServerMsg::Spies`] (one
     /// state alone still comes as a [`ServerMsg::Spy`]).
     WatchSpyBatched,
+    // ---- Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md, §5;
+    // FEATURE_MOCKUPS; mockups.rs) ----
+    /// Optional ([`crate::FEATURE_MOCKUPS`]): stage one attached file for project `project` in
+    /// Kaava's inbox (its data folder, never the project): a dropped file's path, or a picked or
+    /// pasted file's bytes; `name` is the file's own name, kept in memory only. Answered by
+    /// [`ServerMsg::InboxStaged`].
+    InboxStage { project: String, from: crate::mockups::InboxFrom, name: String },
+    /// Optional: a staged file removed (the sheet's Remove). Answered by [`ServerMsg::InboxState`].
+    InboxRemove { id: String },
+    /// Optional: one mockup, shot, staged file or capture's bytes, read once for the compare overlay
+    /// or the Look row (never watched): `path` as the `cos` message, an [`ServerMsg::InboxStaged`]
+    /// or a [`ServerMsg::Captured`] named it (a capture as `capture:<id>`). Answered by
+    /// [`ServerMsg::Image`].
+    ImageRead { project: String, path: String },
+    /// Optional: the user's "Allow for this project" for Capture of `origin`
+    /// (`http://localhost:5173`); a row in `state.db`.
+    CaptureAllow { project: String, origin: String },
+    /// Optional: one capture of this PC's own page in a hidden headless Edge, `w` × `h`, with every
+    /// outside host blocked; sealed in Kaava's data. Answered by [`ServerMsg::Captured`].
+    Capture {
+        project: String,
+        target: crate::mockups::CaptureTarget,
+        w: u32,
+        h: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<String>,
+    },
+    /// Optional: Hand to the lead: capture `id`, unsealed into the inbox. Answered by
+    /// [`ServerMsg::InboxStaged`].
+    CaptureHand { id: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1683,5 +1713,71 @@ pub enum ServerMsg {
     AgentTeams {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         teams: Vec<crate::agent_teams::AgentTeam>,
+    },
+    // ---- Change requests and mockups (FEATURE_MOCKUPS; crates/kaava-ipc/src/mockups.rs) ----
+    /// The reply to [`ClientMsg::InboxStage`] or [`ClientMsg::CaptureHand`]: the staged file (its
+    /// `id`, its path in Kaava's inbox, sha256, size, type and, from its header, its pixel size), or
+    /// `refused` with why and nothing staged. `name` is the request's, so the sheet finds its row.
+    InboxStaged {
+        project: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::mockups::MockupFileKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        w: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        h: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::mockups::InboxRefusal>,
+    },
+    /// A project's staged files, with each `cos` build and after a remove: staged, or copied (and
+    /// where).
+    InboxState {
+        project: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entries: Vec<crate::mockups::InboxEntry>,
+    },
+    /// The reply to [`ClientMsg::ImageRead`]: an image's bytes (`data`, base64) with its type and
+    /// pixel size, an HTML mockup as `text`, or `refused` with why.
+    Image {
+        project: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mime: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        w: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        h: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::mockups::ImageRefusal>,
+    },
+    /// The reply to [`ClientMsg::Capture`]: the sealed capture's `id`, when (Unix ms) and its pixel
+    /// size, or `refused` with why and nothing started (or nothing kept).
+    Captured {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        w: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        h: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::mockups::CaptureRefusal>,
     },
 }

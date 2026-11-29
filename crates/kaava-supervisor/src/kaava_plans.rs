@@ -213,7 +213,7 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> BuildPlan {
                         Some((_, _, text)) => cap(&format!("{label} · {text}")),
                         None => label.clone(),
                     };
-                    phases.push(PlanPhase { id: pid.clone(), name: pname, goal: Some(format!("{DIR}/{name}")), spec: None });
+                    phases.push(PlanPhase { id: pid.clone(), name: pname, goal: Some(format!("{DIR}/{name}")), spec: None, spec_rev: None });
                     mine.push((key, pid.clone()));
                     pid
                 }
