@@ -563,4 +563,12 @@ The older "mockup tracking" idea started here, and the pieces exist:
 2. **A computed hint, off by default and labelled "hint":** the palette's distance to the design tokens, and for Kaava and web pages the DOM's structure (regions, their order and rough sizes) against regions marked on the mockup.
 3. **A pixel difference only for same-size, same-content pairs** (Kaava's own screens against its own references), as the existing `compare.py` already does.
 
-The rubric score (1) is the proposed addition to lane CM-B, about 0.5 agent hours, unless the user prefers to wait.
+**Decided 2026-11-29 (the user): include the rubric score, plus a usability score and a feasibility score.** All three are judgements, labelled as such, each 1–5 per criterion with a one-line reason, shown per screen and charted over the change history:
+
+- **Look** (Spec reviewer, after build): layout, colour, type, spacing, components, against the newest mockup.
+- **Usability** (Standards reviewer, after build): clarity of labels and hierarchy; affordances (what's clickable looks clickable); keyboard reach and focus order; contrast and text size; empty, loading and error states; feedback after actions. Where Kaava can check something mechanically (contrast against the design tokens; focus order and accessible names in the DOM for Kaava and web pages, read through the existing CDP path), the reviewer is given those facts and the card marks them "checked" apart from the judged ones.
+- **Feasibility** (the lead, or the architect when the team has one, **when a mockup is imported, before any ticket is built on it**): how realistic the mockup is to build here. Effort against the plan's sizes; platform limits (what the stack can't render as drawn); missing states the mockup doesn't show (empty, error, small screens); missing assets (icons, images, fonts and their licences); and conflicts with the existing design system. A low score raises a `look_question` with the specific gaps, so you can fix the mockup in ChatGPT before Claude spends tokens on it.
+
+Formats: the reviewers' `kaava-review` block gains `scores: [{axis: look|usability, screen, criteria: [{name, score, reason}]}]`, and a new `feasibility` report line (`{kind: "feasibility", mockup, criteria: [...], gaps: [...]}`), both additive; older builds ignore them. The card shows "Look 4.2 · Usability 3.8 · Feasibility 4.5 (judged)". No score is ever a gate by itself; each criterion's reason is shown beside it.
+
+Lane split: CM-A reads and checks the new fields (0.5 h); CM-B shows them, the chart over revisions, and the role-text changes for the reviewers and the lead (1.0 h); the mechanical usability facts are CM-A's (0.5 h). About 2 agent hours on top of the plan's 15.25.
