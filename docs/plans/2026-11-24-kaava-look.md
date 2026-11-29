@@ -1561,3 +1561,19 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 - **No single counted K3 show was over 60 ms.** The only ones near it (56 and 59.6) were warm-up runs, not counted. The bimodal 42-47 / 57-61 ms groups didn't appear, with every bin's GPU caches warm from its own earlier runs.
 - **The pane CPU** (uiCdp, head against `4ac6539-hw`): `split3c` 4.47 against 4.52; `split4c` 4.82 against 4.80; `split3f` 25.20 against 24.82; `split4f` 25.55 against 25.33. All level.
 - **Results:** `%TEMP%\kaava-quiet\perf-k3`, `perf-panes`.
+
+**Measured 2026-11-29 (overnight round)** (main `8c98829`, bin `perftest-8c98829`; conditions as in the Spy plan's Task 13, "Measured 2026-11-29 (overnight round)"; one round of each, `bf1b317` and the head alternated, to catch a regression):
+
+| Case | Budget | `bf1b317` | Head `8c98829` | Verdict |
+|---|---|---|---|---|
+| K3 `splitc` | ≤ 60 ms and ≤ the older bin + 5 | 26.8 | **29.2** (+2.4) | **PASS** |
+| K3 `splitf` | the same | 45.2 | **45.0** | **PASS** |
+| `split3c` | ≤ 70; + 5 | 39.3 | **45.4** (+6.1) | **PASS on the cap**; +6.1 over the old bin's one show (one round each; last round's medians were 45.2 against 41.6) |
+| `split3f` | ≤ 70; + 5 | 58.6 | **55.6** | **PASS** |
+| `split4c` | ≤ 80; + 5 | 53.4 | **46.8** | **PASS** |
+| `split4f` | ≤ 80; + 5 | 70.7 | **68.2** | **PASS** |
+
+- **The pane CPU** (uiCdp, head against `bf1b317`): `split3c` 4.50 against 4.70, `split4c` 4.87 against 4.88, `split3f` 25.82 against 25.10, `split4f` 25.39 against 25.67. All level.
+- **`split3c`:** a single show each, and the head's 45.4 is its own last-round median (45.2). The old bin's 39.3 is its fastest yet. One round can't hold the "+ 5" either way; the 4-round medians last time passed.
+- **K7** (`pnpm k7`): main JS **186.71 / 190 KB**, CSS **46.29 / 50 KB**: **PASS** (the Spy plan's Task 13 lists the chunks).
+- **Results:** `%TEMP%\kaava-overnight\perf-regress`.

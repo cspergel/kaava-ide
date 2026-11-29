@@ -585,6 +585,38 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 
 **Fixed since, 2026-11-28 (branch `worktree-agent-ac8921a7b9f1507dc`; A1 cheap wins, awaiting re-measure):** no redesign. Each read of a working tab's lead made three file system calls before it read: is the transcript there, did it change, is its folder there (each a file open on Windows). Now it makes one: one stat answers the first two, and the folder isn't looked at while its transcript is seen in it. A folder gone since is the shared watch's `GONE`, which reads the lead again. Test: `a_lead_read_stats_its_transcript_once_and_its_folder_not_at_all`. A call's line that carries usage is also parsed once now, not twice (the forecaster plan, U1). The rail's half of A1 UI is unchanged here; the usage meter no longer redraws for nothing (U1).
 
+**Measured 2026-11-29 (overnight round)** (main `8c98829`, the bin `perftest-8c98829` built with the harness's identifier and `CARGO_INCREMENTAL=0`; 23:20-06:30 EST, one series at a time, each run under `%TEMP%\kaava-measure.lock`, which `ui-perf.ps1` takes itself)
+- **The PC was busier than last round.** Other agents' work ran through the night: the WSL VM (`vmmemwsl`, up to 2.5 cores in bursts), Python tools, Defender (`MsMpEng`, about 0.2 of a core, mostly scanning the runs' own files), a `dllhost` COM surrogate (0.3-1.1 cores, 23:20-00:10), the RGB lighting app and Task Manager (about 0.3 of a core together). From about 03:30 the screen-recorder app also used a steady 0.38 of a core, as last round.
+- **The method, changed for the noise:**
+  - Each series ran **one round at a time**. Before each round, the machine's CPU had to be under 10 % in three 10 s windows in a row (with nothing of the harness running); otherwise the round waited and re-checked every minute (the CPU series waited 50 min for its first round).
+  - The bins' order flipped every round, as before; the rounds' runs were gathered and summarized together.
+  - A sampler read every process's CPU every 15 s (the Process counters, so protected processes such as the WSL VM are seen). Each plan names the rounds it marks noisy: "others" (every process but the harness's own kinds) over 10 % of the machine for much of the round.
+  - The first A1 series (23:20-23:35) ran before this method, with the WSL VM busy and the sampler blind to it: it is recorded, not counted. The CPU series' first attempt (00:03) was stopped after one run and redone.
+- **Foreground:** **0 ms** in front and **0 ms** on a monitor in all 159 UI runs (the echo runs open no window); no input; every run counted (none retried, skipped or failed by the guard).
+- **Bins:** the head `perftest-8c98829`; `perftest-bf1b317` (last round's head) as "before"; `0b4b474-hw` for A1, as before. The head's tools (load generator, echo bench) for every bin.
+- **Results:** `%TEMP%\kaava-overnight` (`perf-<series>\all` holds each series' runs; `perf-<series>\c<k>` each round; `cpu-<series>.jsonl` the noise; `series-<series>.log`).
+
+| # | Case | Budget | Before | Head `8c98829` | Verdict |
+|---|---|---|---|---|---|
+| A1 supervisor | `spy`, 4 rounds against `0b4b474-hw` | ≤ +0.4 | 3.07 (2.86-3.67) | **3.51** (3.22-3.79), **+0.44**. Paired by round: +0.49, +0.68, +0.12, +0.08 (round 4 noisy: the WSL VM at 2.45 cores). Last round +0.50 | **FAIL by 0.04** |
+| A1 UI | the same | ≤ +0.7 | 4.83 (3.69-5.22); uiCdp 4.75 | **4.89** (4.39-6.65), **+0.06**; uiCdp 5.07 (+0.32). Last round +0.72 (uiCdp +0.46) | **PASS** |
+| A2 / E2 | `idlewake`, 9 shells, 60 s (1 round) | switches ≤ baseline + 1 | `bf1b317` 0.14 a second | **0.13** a second; every feature thread (usage, repo hub, plan watch, statusline, binders, saver) at 0, `fs-watch-plan` 0.05 (`bf1b317` 0.06) | **PASS** |
+| K2 | `idle`, 9 shells (1 round) | unfocused 0 frames | unfocused 0 (UI 0.00) | unfocused **0** frames, recalcs, layouts, fits and renders (UI 0.05) | **PASS** |
+| A8 (Peek) | `echopeek` (1 round) | ≤ 4 frames a second; the frame's copy under the lock ≤ 0.5 ms | 3.82; copy p99 0.04 | **3.82** frames a second; copy p99 **0.03** ms (the whole hold with the flood's settle, p99 5.69) | **PASS** |
+| A8 (the grid) | `peekgrid` against `whole`, 4 rounds | UI ≤ +0.5; each tile ≤ 4 fps; 0 frames closed | | UI 6.41 (5.07-6.81) against 3.68 (3.33-4.34): **+2.73**; uiCdp 6.22 against 3.99 (**+2.23**). Supervisor 3.02 against 3.05. Each of 3 tiles **2** frames a second; **0** frames in the 10 s after the grid closed | **FAIL** (UI); tiles and close PASS |
+| A9 | `echopeek`'s echo (1 round) | idle p95 ≤ 1, p99 ≤ 5; flood p95 ≤ 15, p99 ≤ 50 ms | idle 0.28 / 0.31; flood 0.16 / 0.79 | idle **0.27 / 0.36**; flood **0.14 / 0.25** | **PASS** |
+| K6 | chrome DOM in every UI case | ≤ 1 500 | | the most **1 236** (`reviewscrub`: a card and its timeline strip open); `spy` 914, `collide` 990, `reviewcard` 1 024 | **PASS** |
+| K7 | `pnpm k7` | main JS ≤ 190 KB; CSS ≤ 50 KB; each chunk within its cap | 184.21; 46.29 | main JS **186.71**; CSS **46.29**; every chunk within its cap. At or near the cap: Collision 4.99 / 5, BuildMapGraph 4.93 / 5, CosBoard 2.99 / 3, cosFill 3.98 / 4, TeamBuilder 9.74 / 10, Binders 5.76 / 6 | **PASS** |
+
+- **A1, against the last round:** the supervisor's gap is about the same (+0.44 against +0.50): the one-stat fix is in, and the Spy's thread is still most of it. The profiled pairs (`edits`, `review`, `collide` and `reviewcard`: `spy`'s load in two worktrees) show `claude-spy` at 0.35-0.65 % of a core on the head and 0.56-0.92 on `bf1b317`, so the lead reads did get cheaper, but not by the 0.1 the gate needs. The UI half passes (+0.06; uiCdp +0.32): with counts at 2 s and the usage meter quiet, the rail's updates are now within budget.
+- **A8's grid, likely cause: forced layouts in the tiles' drawing.** Three tiles at 2 frames a second cost the page about 2.2-2.7 points. The trace round (`perf-trace\c1`, 5 s each, `whole` then `peekgrid`) has the renderer's main thread at **30.4 ms a second against 15.0**:
+  - forced style and layout (`Blink.ForcedStyleAndLayout`) **119 times a second, 5.0 ms a second**, against none to speak of under `whole`: about 20 for each tile frame, so the tile code reads layout (a size or a position) after each write;
+  - `BeginMainFrame` 15.1 against 7.3 ms a second, and `UpdateLifecycle` 6.6 against 2.6: the frames themselves cost twice as much;
+  - script (`FunctionCall`) 10.8 against 5.0 ms a second, and `Receive mojo message` 7.7 (the 6 tile frames a second arriving).
+  - The GPU process moves little (`CrGpuMain` 8.0 against 6.1 ms a second).
+  - So the next lever is in the grid's tile renderer: write each frame's rows without reading layout between them (measure once per tile, not per row), and draw only the rows that changed.
+- **Not measured this round:** A3-A7 and A10 (their tests); R1-R10 (repo safety's own benches); K5; K11.
+
 ---
 
 ## Size

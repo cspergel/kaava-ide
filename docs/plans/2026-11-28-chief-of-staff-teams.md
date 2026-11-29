@@ -824,6 +824,23 @@ Run 4 confirmed most of run 3's fixes (the plan found at once, Load the team, Re
 - Stop the supervisor: no "usage: the counts could not be saved" line in its log.
 - The merger's merges under auto mode: single commands; a denial is a blocked card, not a retry.
 
+### Measured 2026-11-29 (overnight round)
+
+Main `8c98829`, bin `perftest-8c98829`; the conditions, noise record and folders are in the Spy plan's Task 13, "Measured 2026-11-29 (overnight round)". `cosrun` 4 runs, `cosidle` 2 runs, the head alone: `bf1b317` (the last round's bin) has no Chief of Staff, so there is no older bin to run these cases on.
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| CS5 | `cosidle`: 3 stand-ins at their prompt, a v2 plan of 12 tickets and 3 leads, none reporting; the Graph view open, the page 10 s unfocused, then 60 s of the supervisor's switches | 0 cos wakeups; UI 0 frames with the Graph view open | `cos-watch` and `fs-watch-cos` **0** switches; the supervisor 0.23 a second in all (`usage` 0.06, `claude-link` and `dir-watch-*` 0.03-0.04); UI **0** frames, recalcs, layouts and renders, **0** Graph renders | **PASS** |
+| CS6 supervisor | `cosrun`: the same, with 3 stand-in leads appending a report line a minute | ≤ baseline + 0.05 | **0.00** with the board shown and hidden (the most 0.05, once) | **PASS** (there is no baseline case, but nothing is left to add: at most 0.05) |
+| CS6 UI | the same | +0.0 with the board hidden; ≤ +0.1 shown | shown **0.23** (0.05-0.57); hidden **0.93** (0.73-1.61) | **not settled:** no baseline case; the hidden half costs more than the shown one (below) |
+| CS8 | `kaava:cosgraph` in both cases | first render ≤ 50 ms, re-render ≤ 16 ms, DOM ≤ 900, at **60** tickets | at **12** tickets: first render **1.0-1.1** ms; 2-3 re-renders in `cosrun`, the slowest **0.5** ms; **107** nodes | **PASS at 12 tickets**; 60 tickets not in the harness |
+| CS9 | a report line → the board changed p95 ≤ 1 s; the questions panel ≤ 300 ms | | no harness probe | **not measured** |
+
+- **CS6's hidden half, likely cause:** the hidden sample starts 2 s after the Build Map closes, so it holds the terminal pane coming back (its fit and redraw of the shown tab) and the rail's update with each lead's line. The shown half has none of that. There is no case with the same load and no leads, so how much of the 0.93 is the leads' cost can't be said; a `cosrun` with the leads off (or a longer settle after the close) is the missing baseline.
+- **SM1 (`smart4` and `smart40`):** the cases don't exist (Part S, "As built"). Not measured.
+- **K7's caps for this plan:** BuildMapGraph 4.93 / 5, CosBoard 2.99 / 3, cosFill 3.98 / 4, CosStart 4.61 / 6, teamShape 1.70 / 3, BuildMap 10.11 / 12, TeamBuilder 9.74 / 10, CosLog 0.76 / 3, CosSpend 0.97 / 6: all **PASS**, three at their cap.
+- **Results:** `%TEMP%\kaava-overnight\perf-newcpu` (`cosrun`), `perf-idlecases` (`cosidle`).
+
 ## Part S: Smart mode (a later phase, estimated separately)
 
 **The user's ask (2026-11-28):** the user designates several team leads. Each lead then picks, on its own, whatever agents, models and efforts it judges right per task, for the fewest tokens at the accuracy the task's specificity needs.

@@ -209,6 +209,20 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
 - **The page:** each `usage` made a new view, so the status-bar segment and the rail redrew once a second, whatever they said. Now `state/usage.ts` `view` keeps the old view, its segment and its cards' map while their words are the same. A redraw comes only when the words shown change ("$18.40" to "$18.41", "22 k" to "23 k"). There is still no timer. Test: `usage.test.ts`, "draws the meter and the cards again only when their words change".
 - **The supervisor:** the Spy parsed each call's line twice, once for its events and once for its usage (every assistant line carries usage). It now parses the line once and takes the usage from that parse (`usage::record::from_value`; test `a_parsed_lines_usage_is_its_own_parse`). The usage thread's own work is unchanged: it already runs on a change only, at most once a second. Its 1 s send pace is what U7's linked-tab latency needs.
 
+**Measured 2026-11-29 (overnight round)** (main `8c98829`, bin `perftest-8c98829`; the conditions, noise record and folders are in the Spy plan's Task 13, "Measured 2026-11-29 (overnight round)"; `usage` and `spy` in one series of 4 rounds, `perftest-bf1b317` alternated with the head, the head's tools for both; `statuslag` 4 runs of 5 probes):
+
+| # | Case | Budget | Measured (head) | Verdict |
+|---|---|---|---|---|
+| U1 supervisor | `usage` against `spy` | ≤ +0.2 | 3.61 (3.09-4.36) against 3.87 (3.74-4.47): **−0.26** | **PASS** |
+| U1 UI | the same | ≤ +0.05 | 5.45 (5.30-6.00) against 5.54 (3.80-6.57): **−0.09**; uiCdp 5.90 against 5.92 (−0.02) | **PASS** |
+| U2 | `idlewake`, 60 s, no transcript growing (1 round) | 0 reads, 0 runs | the `usage` and `fs-watch-usage` threads **0**; the statusline watch 0 | **PASS** (the supervisor half) |
+| U7 linked / other | `usagelag` (1 run of 5 probes each) | p95 ≤ 1 s / ≤ 2 s | linked median 110, the most **236** ms; another terminal's median 223, the most **323** ms (`bf1b317`: 187 and 477) | **PASS**, both |
+| U7 status line | `statuslag`, 20 probes: the bin's `kaava-statusline.exe` run as Claude Code would, to the meter's words changed | p95 ≤ 1 s | median **29** ms, p95 **281** ms (4 of 20 at 275-283 ms, the rest 25-57) | **PASS** |
+
+- **U1, against the last round:** the head passes where `bf1b317` failed (+0.57 / +0.85). But `bf1b317` itself, in this series, measured −0.16 (supervisor) and +0.07 (UI; uiCdp +0.38), so the old bin's failure didn't reproduce either. The fix (one parse per line; the meter redrawn only when its words change) is in, and U1 passes on the head, but this round can't show how much of last round's gap the fix took and how much was the conditions.
+- **U7's status-line half:** the four slow probes (about 280 ms) look like the meter's update waiting for the next send (the usage thread's 1 s pacing lands about a quarter of the time); none is near the budget.
+- **Results:** `%TEMP%\kaava-overnight\perf-cpu`, `perf-lat` (`statuslag`), `perf-regress`.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

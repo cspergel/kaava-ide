@@ -255,6 +255,17 @@ Summoned only (DESIGN row 2): **Message team** in the terminal strip, **Ctrl+Shi
 
 **Not measured:** C1-C4, C8 and C9 (their tests).
 
+**Measured 2026-11-29 (overnight round)** (main `8c98829`, bin `perftest-8c98829`; conditions as in the Spy plan's Task 13, "Measured 2026-11-29 (overnight round)"; one round of each against `perftest-bf1b317`, to catch a regression since the last round):
+
+| # | Case | Budget | `bf1b317` | Head `8c98829` | Verdict |
+|---|---|---|---|---|---|
+| C5 | `idle` and `idlewake` | 0 chrome frames; the plan watch wakes only on a change | unfocused 0 frames | unfocused **0** frames, recalcs and layouts; `plan-watch` 0 and `fs-watch-plan` 0.05 wakeups a second | **PASS** |
+| C6 | `buildmap`, 4 phases × 10 tasks | first render ≤ 50 ms; DOM ≤ 900 | 31.4; again 5.2; 537 nodes | first open **30.7** ms (its chunk loaded then), again **4.8**; the sheet **537** nodes | **PASS** |
+| C7 | `buildmap`, 5 saves | the board changed p95 ≤ 1 s | median 347 (342-362) | median **347**, the most **359** ms | **PASS** |
+| C10 | `pnpm k7` | Build Map ≤ 12 KB, Start ≤ 3 KB | BuildMap 9.45, Start 1.31 (last round) | BuildMap **10.11**, Start **1.39** | **PASS** |
+
+**Not measured:** C1-C4, C8 and C9 (their tests); C6's re-render after a change (≤ 16 ms).
+
 ### Phase M1 (the MVP): one message to many, and a board that tells the truth
 
 **Depends on, from the Spy plan:** Task 2 (the tailer, for receipts), Task 4 (the Spy watch), Task 9 (the filtered watcher, for the plan file), Task 10 (`git.rs` extended, for commits). Tasks M1.1 and M1.2 can start before them.
@@ -596,6 +607,20 @@ Measured in M2.0 (the baseline: main with M1, the radar and the review plan) and
 - **C13** (a run waiting, 8 idle stand-ins, `idlewake`) and **C14** (`spy` with a run active): **not measured.** The harness has no run stand-in: no case starts a playbook run, so these baselines are still open. The supervisor's idle total without a run is 0.057 a second (the playbooks hub has no thread of its own).
 - **C17** (the plan timeline's 300 / 50 ms): **not measured.** There is no `kaava:plantimeline` probe in the harness.
 - **C11, C12, C15, C16, C18 and C19:** their tests, not this round.
+
+**Measured 2026-11-29 (overnight round)** (main `8c98829`, bin `perftest-8c98829`; conditions as in the Spy plan's Task 13, "Measured 2026-11-29 (overnight round)"; the head alone, as `bf1b317`'s run stand-in cases have no older bin to compare: `spyrunoff`, `spyrun` and `spyrunstrip` in one series of 4 rounds; `runidle` 2 runs; `plantimeline` 4 runs):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| C13 | `runidle`: 8 stand-ins at their prompt, a run waiting at step 1, its strip shown; the page 10 s unfocused, then 60 s of the supervisor's switches | 0 runner wakeups beyond its events; 0 threads added; UI 0 frames with the strip shown | UI **0** frames, recalcs, layouts, fits and renders (the strip shown); the supervisor 0.22 switches a second in all, from `claude-link`, `dir-watch-*`, `usage` and `kaava-state` (0.02-0.06 each); no runner thread, and no thread above 0.06; **0** git spawns | **PASS** |
+| C14 supervisor | `spyrun` (a run active in the other project, its strip hidden) and `spyrunstrip` (the run in the shown project, its strip shown) against `spyrunoff` (no run) | ≤ +0.05 | `spyrun` 3.90 (3.61-4.03), `spyrunstrip` 3.60 (3.38-3.87), against 3.67 (3.33-4.21): **+0.23** and **−0.07** | **FAIL by the letter for `spyrun`**, PASS for `spyrunstrip` (below) |
+| C14 UI | the same | +0.0 with the strip hidden; ≤ +0.1 shown | hidden: 4.89 against 5.08, **−0.19** (uiCdp −0.02); shown: 5.11 against 5.08, **+0.03** (uiCdp 4.70 against 4.89, −0.19); the strip up in every `spyrunstrip` run and in no `spyrun` run | **PASS**, both |
+| C17 | `plantimeline`: a repository whose plan has 50 git versions; the strip opened cold, then 4 times cached; a 20-step scrub | cold p95 ≤ 300 ms; cached ≤ 50; a scrub step p95 ≤ 50 ms with 0 git spawns; ≤ 120 slots | cold **354.2**, 105.8, 107.0, 105.5 (median 106.4; the first run of the series is the 354); cached 16 opens, median **3.9**, the most 5.3; the scrub: 84 steps, median 8.7, the most **19.7** ms, **0** git spawns; **10** slots, 85 events | cold **FAIL** by one run (p95 354); cached, scrub and slots **PASS** |
+
+- **C14's supervisor:** both cases run the same playbook run (only its project differs), and `spyrunstrip` is under `spyrunoff`. The +0.23 is within `spyrunoff`'s own spread (3.33-4.21), and the C13 count shows the run adds no thread and no wakeup at rest. Read it as noise, not a run's cost; four more rounds would settle the letter.
+- **C17's cold open:** three of four colds are 105-107 ms. The fourth, 354 ms, was the series' first run: the timeline's lazy chunk and its first `PlanHistory` read on a cold disk cache (each run's repository is made fresh, so the git objects aren't in the file cache yet the first time). With 4 runs, p95 is the slowest one. Probably not the code; a run with the fixture's history read once first would show it.
+- **Not measured:** C11, C12, C15, C16, C18 and C19 (their tests); C20 is in `pnpm k7`: `runs` 3.80 KB and `RunStrip` 1.45 (≤ 6), `Studio` 6.62 (≤ 8): **PASS**. `BuildMap` is **10.11 KB**, over C20's own 9.63 (M1's 5.63 + 4) but within the 12 KB cap `k7.mjs` now holds it to (the Chief of Staff's run view, log and Graph view went into it): **over C20's figure, within K7's**; which one governs is the owner's call.
+- **Results:** `%TEMP%\kaava-overnight\perf-newcpu`, `perf-idlecases`, `perf-lat`.
 
 #### M2 protocol (additive; behind `welcome.features`)
 

@@ -114,35 +114,27 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Phase 1's (`docs/hands-on/phase1.md`);
   - the Spy's H3, the tour's O4 and the forecaster's H-U2;
   - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
-- **The quiet measuring round: done 2026-11-28 on `bf1b317`.** Each plan's gate table has its "Measured 2026-11-28 (quiet round)" section.
-  - **Pass:**
-    - A2, K2, A8, A9, K6, K7;
-    - V2 (supervisor half), V12;
-    - X2 (no banner), X3, X10;
-    - U2, U7, U12;
-    - C5, C6, C7, C10, C20;
-    - K3 and the 3- and 4-pane shows.
-  - **Fail (recorded, not fixed):**
-    - **A1:** supervisor +0.50 against +0.4 (the Spy's thread); UI +0.72 against +0.7 (uiCdp +0.46).
-    - **U1:** supervisor +0.57 and UI +0.85 (the Spy reading usage-laden lines, the usage thread, and the meter's once-a-second update).
-    - **X1:** supervisor +0.15 against +0.1. Static banners are still re-sent with each edit: 16.8 `collision` messages a second.
-    - **V1:** UI +0.51 against +0.0, not on the page's main thread; a profiled pair should tell.
-    - **V6 (light):** cold p95 310 against 300 ms; "seen before" p95 267 against 50.
-  - **Fixed since, awaiting re-measure (branch `worktree-agent-ac8921a7b9f1507dc`, 2026-11-28):** X1 (a collision is sent again only when what it says changes), V6 (a card seen in the last minute drawn from the page's copy at once; the card's chunk fetched in idle time), U1 (the meter redrawn only when its words change; a usage line parsed once by the Spy), A1 (one stat per lead read, not three). Each plan's "Fixed since, 2026-11-28" says how.
-  - **Still unmeasured** (harness cases added 2026-11-28, not run yet; each plan's gate table names its case):
-    - C13 and C14: `runidle`, and `spyrun` / `spyrunstrip` / `spyrunoff` (a playbook-run stand-in: `ui-perf.mjs run`);
-    - C17 and V7: `plantimeline` and `reviewscrub` (probes timed in the page; git spawns from the scratch supervisor's `KAAVA_GIT_STATS=1` lines);
-    - V1 with a card open: `reviewcard`;
-    - X2 with an active banner: `idlebanner`;
-    - V6 at the gate's own fixture: `reviewbig` (`scripts/repo-safety/review_load.py`);
-    - A8's grid: `peekgrid`;
-    - U7's status-line half: `statuslag`.
-
-    `ui-perf.ps1` now takes `%TEMP%\kaava-measure.lock` and stops when it's held. `-ProfiledPair` (two bins) adds each run's CPU per thread, the WebView2 GPU and compositor threads included, for V1 UI's +0.51. The test- and bench-based gates run with their plans' own suites.
+- **The overnight measuring round: done 2026-11-29 on `8c98829`.** Each plan's gate table has its "Measured 2026-11-29 (overnight round)" section; the conditions and the noise are in the Spy plan's Task 13. The PC was busier than last round (other agents' WSL and Python work), so each round waited for 30 s under 10 % CPU first, and the noisy rounds are named. 0 ms in front and 0 ms on a monitor in every run.
+  - **Fixed and now passing:** U1 (supervisor −0.26, UI −0.09); A1 UI (+0.06); V6 light (cold p95 137 ms, seen before p95 9 ms).
+  - **Pass (new cases):** C13 (`runidle`), C14 UI (strip hidden and shown), CS5 (`cosidle`), CS6 supervisor (0.00), CS8 at 12 tickets, U7's status-line half (p95 281 ms), V7's latency (p95 9 ms), C17 cached and its scrub.
+  - **Pass (the repeat since `bf1b317`):** A2/E2, K2, K6 (the most 1 236), K7 (main JS 186.71 / 190), A8 (Peek), A9, X3, U2, U7, C5, C6, C7, K3 and the pane shows (one round; `split3c` +6.1 over the old bin's single show).
+  - **Fail:**
+    - **A1 supervisor:** +0.44 against +0.4 (last round +0.50): the Spy's thread, a little cheaper.
+    - **X1:** supervisor +2.39, UI +1.02 (uiCdp +0.31), against the old bin's +0.40 in the same series (last round +0.15). Two of the head's six `collide` runs burst 3-5 points; pooled it's +0.93. The radar's own thread is about +0.1 (the fix works); the bursts are short-lived supervisor work the 5 s thread sampler can't name.
+    - **V1 with a card open:** supervisor +6.90, UI +0.79: the open review rebuilt at its 2-a-second cap while its stand-in keeps working, on short-lived threads; the old bin costs the same, so it's the design, not a regression.
+    - **A8's grid:** UI +2.73 for 3 tiles at 2 fps: the tiles' drawing forces style and layout about 120 times a second (the renderer's main thread 30 against 15 ms a second).
+    - **X2 with a banner:** radar 0 and UI 0, but 6 git spawns in the idle minute: the timeline's deferred turn-end points, not the radar.
+    - **C17 cold:** one of 4 colds 354 ms (the others 105-107): the series' first run.
+    - **V1 UI** (no card): +0.44 pooled over 7 rounds, by the letter (+0.0). The profiled pair puts the head's gap in the renderer (main thread +0.24, worker pool +0.20, compositor +0.14), but the old bin shows −0.49 there in the same series: not separable from noise.
+    - **C14 supervisor:** `spyrun` +0.23 by the letter, `spyrunstrip` −0.07 with the same run: noise.
+  - **No figure:**
+    - V6 at its own fixture: `reviewbig`'s only tab is the shown one, so its turn end leaves it Idle, never Done, and the card never offers its review. A harness fix (show another tab).
+    - CS6 UI (no baseline case: the hidden half 0.93 is above the shown half 0.23), CS8 at 60 tickets, CS9, SM1 (`smart4` and `smart40` don't exist), V7's 0 git spawns (the case counts the load's own spawns).
+- **The quiet measuring round: done 2026-11-28 on `bf1b317`** (each plan's "Measured 2026-11-28 (quiet round)"); its failures are re-measured above.
 - **Review cards: the local OS notification** (Task 9): built in the supervisor (decided 2026-11-28, option B). Waits on its hand checks: the Start-menu shortcut made by the user's click, a real toast, a click with the window open and with it closed.
 - **Collision radar: Isolate's rungs 1–2** (Claude moves itself; end, then resume in its own worktree). They need the recording **H-X1** (about 8 real prompts in the excluded test folders).
 - **Master controller, after H-M1:** M2's **[H-M1]** points (the built-ins' words, what "finished" means, the stale minutes, the run strip's place) and its "Not built (after H-M1)" list in the plan. **H-M3.1:** one recorded agent-team run (the user turns agent teams on; Kaava never does), so M3.1's reader is checked against real files.
-- **Chief of Staff and Smart mode:** their hands-on and measuring series (their plan, §6 and Part S).
+- **Chief of Staff and Smart mode:** their hands-on round; CS6 UI's baseline case, CS8 at 60 tickets and CS9 in the harness; SM1's `smart4` and `smart40` cases (their plan, §6 and Part S; CS5, CS6's supervisor and CS8 at 12 tickets passed in the overnight round).
 - **Project binders** (see Phase 1's "R: project model").
 - **Multi-provider adapters** (the next section).
 - **Launch prep:** parked.
