@@ -193,11 +193,13 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_AGENT_TEAMS])
         // The Chief of Staff (its plan, §5): its settings and dismissals are rows in `state.db`.
         .chain([kaava_ipc::FEATURE_COS, kaava_ipc::FEATURE_COS_WORKTREE])
+        // Change requests (docs/plans/2026-11-29-change-requests-and-mockups.md, §5): only with `cos`.
+        .chain([kaava_ipc::FEATURE_COS_CHANGES])
         // Smart mode (the Chief of Staff plan, Part S): its ledger is rows in `state.db` too.
         .chain([kaava_ipc::FEATURE_SMART])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
-        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_SMART)))
+        .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
         .map(String::from)
         .collect()
 }
@@ -1237,6 +1239,15 @@ impl Conn {
                 manager.watch_spy(&self.backlog, true);
             }
             ClientMsg::WatchSpy | ClientMsg::WatchSpyBatched => {}
+            // What this client reads (the change-request plan, CM-A1): the plans it watches are
+            // sent again as it reads them.
+            ClientMsg::ClientFeatures { features } => {
+                let on = features.iter().any(|f| f == kaava_ipc::FEATURE_COS_CHANGES);
+                if on != self.backlog.reads_plan_changes() {
+                    self.backlog.set_plan_changes(on);
+                    self.shared.plans.resend(&self.backlog);
+                }
+            }
             ClientMsg::SpyDetail { session_id, child } => {
                 self.backlog.send(manager.spy_detail(session_id, &child));
             }

@@ -409,12 +409,16 @@ pub struct Backlog {
     ready: Notify,
     drained: Notify,
     reports: Option<UnboundedSender<Arc<Lane>>>,
+    /// The client said it reads the change-request plan ([`kaava_ipc::ClientMsg::ClientFeatures`]
+    /// with [`kaava_ipc::FEATURE_COS_CHANGES`]); until then `plan` and `plan_version` go out as an
+    /// older supervisor sent them ([`crate::build_plan::msg_for_older_client`]).
+    plan_changes: AtomicBool,
 }
 
 impl Backlog {
     /// `cap`: most live output bytes queued; `low_water`: see [`Self::below_low_water`].
     pub fn new(cap: usize, low_water: usize) -> Self {
-        Self { cap, low_water, max_age: MAX_QUEUE_AGE, state: Mutex::default(), ready: Notify::new(), drained: Notify::new(), reports: None }
+        Self { cap, low_water, max_age: MAX_QUEUE_AGE, state: Mutex::default(), ready: Notify::new(), drained: Notify::new(), reports: None, plan_changes: AtomicBool::new(false) }
     }
 
     /// With output allowed to wait `max_age` instead of [`MAX_QUEUE_AGE`].
@@ -530,8 +534,27 @@ impl Backlog {
         self.state.lock().unwrap().focus.is_some()
     }
 
+    /// From now on, the client reads the change-request plan (see [`Self::reads_plan_changes`]).
+    pub fn set_plan_changes(&self, on: bool) {
+        self.plan_changes.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the client said it reads the change-request plan's states and fields.
+    pub fn reads_plan_changes(&self) -> bool {
+        self.plan_changes.load(Ordering::Relaxed)
+    }
+
+    /// A `plan` or `plan_version` as this client reads it (see the field's docs).
+    fn for_client(&self, msg: ServerMsg) -> ServerMsg {
+        match msg {
+            m @ (ServerMsg::Plan { .. } | ServerMsg::PlanVersion { .. }) if !self.reads_plan_changes() => crate::build_plan::msg_for_older_client(m),
+            m => m,
+        }
+    }
+
     /// A control message that belongs to no attachment. False once the connection is finished.
     pub fn send(&self, msg: ServerMsg) -> bool {
+        let msg = self.for_client(msg);
         let mut st = self.state.lock().unwrap();
         if st.finished {
             return false;
@@ -546,6 +569,7 @@ impl Backlog {
     /// if there is one: a newer picture of one thing (a Peek frame) never waits behind an older
     /// one, and a client that reads slowly holds one at most.
     pub fn send_replacing(&self, msg: ServerMsg, same: impl Fn(&ServerMsg) -> bool) -> bool {
+        let msg = self.for_client(msg);
         let mut st = self.state.lock().unwrap();
         if st.finished {
             return false;

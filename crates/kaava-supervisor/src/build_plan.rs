@@ -15,7 +15,8 @@
 //!   (`2.6` matches "fix 2.6:" and "(2.6)", never "12.6" or "2.61"), newest first, 20 at most.
 
 use kaava_ipc::plan::{
-    AreaWidth, BlockedTask, BuildPlan, DanglingAfter, PLAN_SCHEMA, PLAN_SCHEMA_V2, PlanCommit, PlanCos, PlanError, PlanFrontier, PlanPhase, PlanRevision, PlanTask, TaskCommits, TaskSize, TaskState, V2_AFTER_MAX, V2_CONTEXT_MAX, V2_TASKS_MAX,
+    AreaWidth, BlockedTask, BuildPlan, ChangeKind, ChangeState, DanglingAfter, PLAN_SCHEMA, PLAN_SCHEMA_V2, PlanChange, PlanCommit, PlanCos, PlanError, PlanFrontier, PlanPhase, PlanRevision, PlanTask, Resplit, TaskCommits, TaskKind, TaskSize, TaskState, V2_AFTER_MAX, V2_CHANGE_IDS_MAX,
+    V2_CHANGES_MAX, V2_CONTEXT_MAX, V2_SUMMARY_MAX, V2_TASK_MOCKUPS_MAX, V2_TASKS_MAX, V2_WHY_MAX, WaitsOnCancelled,
 };
 use serde_json::Value;
 
@@ -101,7 +102,7 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
     let mut phases: Vec<PlanPhase> = Vec::new();
     for p in list("phases") {
         match (id(p.get("id")), text_of(p.get("name"))) {
-            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: text_of(p.get("spec")), spec_rev: None }),
+            (Some(id), Some(name)) if phases.len() < PHASES_MAX && !phases.iter().any(|q| q.id == id) => phases.push(PlanPhase { id, name, goal: text_of(p.get("goal")), spec: text_of(p.get("spec")), spec_rev: rev_of(p.get("spec_rev")) }),
             _ => dropped += 1,
         }
     }
@@ -142,6 +143,14 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
             effort: id(t.get("effort")),
             tries: t.get("tries").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             merged: id(t.get("merged")),
+            // The change-request fields (their plan, §3.1).
+            rev: rev_of(t.get("rev")),
+            changes: ids("changes", V2_CHANGE_IDS_MAX),
+            split_from: id(t.get("split_from")),
+            split_into: ids("split_into", V2_CHANGE_IDS_MAX),
+            mockups: ids("mockups", V2_TASK_MOCKUPS_MAX),
+            kind: kind_of(t.get("kind")),
+            why: capped(text_of(t.get("why")), V2_WHY_MAX),
             ..PlanTask::new(tid, phase, name, state_of(t.get("state")))
         });
     }
@@ -152,7 +161,139 @@ fn parse_json(text: &str, first_line: u32) -> Result<BuildPlan, PlanError> {
         .take(REVISIONS_MAX)
         .map(|r| PlanRevision { at: text_of(r.get("at")), by: text_of(r.get("by")), summary: text_of(r.get("summary")), reason: text_of(r.get("reason")) })
         .collect();
-    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, v2, cos, duplicates, changes: Vec::new() })
+    let mut changes: Vec<PlanChange> = Vec::new();
+    for c in list("changes") {
+        match change_of(c) {
+            Some(c) if changes.len() < V2_CHANGES_MAX && !changes.iter().any(|x| x.id == c.id) => changes.push(c),
+            _ => dropped += 1,
+        }
+    }
+    Ok(BuildPlan { title: text_of(o.get("title")), phases, tasks, revisions, dropped, v2, cos, duplicates, changes })
+}
+
+/// Whether `s` is a change request's id: `C` and a number (`C1`, `C12`).
+pub fn change_id(s: &str) -> bool {
+    s.len() <= 12 && s.strip_prefix('C').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// One entry of the plan's `changes` (§3.1): none without a `C<n>` id (the caller drops and counts
+/// it). Each list keeps ids only, at most [`V2_CHANGE_IDS_MAX`].
+fn change_of(c: &Value) -> Option<PlanChange> {
+    let cid = id(c.get("id")).filter(|s| change_id(s))?;
+    let ids = |v: Option<&Value>| -> Vec<String> { v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| id(Some(x))).take(V2_CHANGE_IDS_MAX).collect()).unwrap_or_default() };
+    let resplit = c
+        .get("resplit")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|r| Some(Resplit { from: id(r.get("from"))?, into: ids(r.get("into")) })).take(V2_CHANGE_IDS_MAX).collect())
+        .unwrap_or_default();
+    let kind = c.get("kind").and_then(Value::as_str).map(|k| match k.trim() {
+        "feature" => ChangeKind::Feature,
+        "design" => ChangeKind::Design,
+        "scope_cut" => ChangeKind::ScopeCut,
+        "other" => ChangeKind::Other,
+        _ => ChangeKind::Unknown,
+    });
+    // The plan's own entry says one of three: `sent` (a client's receipt) and `waiting` (Kaava's
+    // reading of the lines) are never the plan's, so they are unknown here.
+    let state = c.get("state").and_then(Value::as_str).map(|k| match k.trim() {
+        "replanning" => ChangeState::Replanning,
+        "applied" => ChangeState::Applied,
+        "declined" => ChangeState::Declined,
+        _ => ChangeState::Unknown,
+    });
+    Some(PlanChange {
+        id: cid,
+        at: id(c.get("at")),
+        kind,
+        summary: capped(text_of(c.get("summary")), V2_SUMMARY_MAX),
+        rev: rev_of(c.get("rev")),
+        state,
+        reopened: ids(c.get("reopened")),
+        added: ids(c.get("added")),
+        cancelled: ids(c.get("cancelled")),
+        resplit,
+        mockups: c.get("mockups").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| text_of(Some(x))).take(V2_CHANGE_IDS_MAX).collect()).unwrap_or_default(),
+        record: text_of(c.get("record")),
+    })
+}
+
+/// A spec revision: a whole number from 1 (`2`, or `"2"`); anything else is none.
+pub fn rev_of(v: Option<&Value>) -> Option<u32> {
+    let n = match v? {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(s) => s.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    u32::try_from(n).ok().filter(|n| *n >= 1)
+}
+
+/// A v2 task's kind: `build` or `design_pass`; another word is unknown; none is none.
+fn kind_of(v: Option<&Value>) -> Option<TaskKind> {
+    Some(match v?.as_str()?.trim() {
+        "build" => TaskKind::Build,
+        "design_pass" => TaskKind::DesignPass,
+        "" => return None,
+        _ => TaskKind::Unknown,
+    })
+}
+
+/// `s` cut to `max` characters, ending with `…` when cut.
+fn capped(s: Option<String>, max: usize) -> Option<String> {
+    let s = s?;
+    Some(match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s,
+    })
+}
+
+/// The plan as a client that doesn't understand [`kaava_ipc::FEATURE_COS_CHANGES`] reads it: what
+/// this reader read before it knew the change-request plan (CM-A0's contract). `reopened` and
+/// `cancelled` are unknown, and the task, phase and plan fields of §3.1 are left out. The desktop's
+/// and phone's `checkPlan` from before refuse a whole plan with a state they don't know, so a client
+/// that has not said it understands them ([`kaava_ipc::ClientMsg::ClientFeatures`]) is sent this.
+pub fn for_older_client(plan: &BuildPlan) -> BuildPlan {
+    let mut p = plan.clone();
+    p.changes.clear();
+    for ph in &mut p.phases {
+        ph.spec_rev = None;
+    }
+    for t in &mut p.tasks {
+        if matches!(t.state, TaskState::Reopened | TaskState::Cancelled) {
+            t.state = TaskState::Unknown;
+        }
+        t.rev = None;
+        t.changes.clear();
+        t.split_from = None;
+        t.split_into.clear();
+        t.mockups.clear();
+        t.kind = None;
+        t.why = None;
+    }
+    p
+}
+
+/// Whether `plan` holds anything of the change-request plan (§3.1).
+pub fn has_changes(plan: &BuildPlan) -> bool {
+    !plan.changes.is_empty()
+        || plan.phases.iter().any(|p| p.spec_rev.is_some())
+        || plan.tasks.iter().any(|t| matches!(t.state, TaskState::Reopened | TaskState::Cancelled) || t.rev.is_some() || !t.changes.is_empty() || t.split_from.is_some() || !t.split_into.is_empty() || !t.mockups.is_empty() || t.kind.is_some() || t.why.is_some())
+}
+
+/// A `plan` or `plan_version` message as [`for_older_client`] says (its frontier computed again
+/// from that plan); any other message as it is.
+pub fn msg_for_older_client(msg: kaava_ipc::ServerMsg) -> kaava_ipc::ServerMsg {
+    use kaava_ipc::ServerMsg as M;
+    match msg {
+        // A plan with nothing of the change-request plan in it goes as it is (no copy).
+        M::Plan { plan: Some(ref p), .. } | M::PlanVersion { plan: Some(ref p), .. } if !has_changes(p) => msg,
+        M::Plan { path, file, plan: Some(plan), error, seen_at, versions, commits, source, changed, frontier: _ } => {
+            let old = for_older_client(&plan);
+            let frontier = frontier(&old).map(Box::new);
+            M::Plan { path, file, plan: Some(Box::new(old)), error, seen_at, versions, commits, source, changed, frontier }
+        }
+        M::PlanVersion { path, at, plan: Some(plan), rev } => M::PlanVersion { path, at, plan: Some(Box::new(for_older_client(&plan))), rev },
+        m => m,
+    }
 }
 
 /// A v2 task's size: `S`, `M` or `L` (any case); another word is unknown; none is none.
@@ -170,9 +311,13 @@ fn size_of(v: Option<&Value>) -> Option<TaskSize> {
 /// The graph's frontier (the Chief of Staff plan, §2.4; `plan`'s `frontier`), pure: none for a
 /// plan with no tasks.
 ///
-/// - **Ready:** `not_started`, not in a cycle, and every `after` names a task that is `done`.
-/// - **Blocked:** `not_started` otherwise, with what it waits on: each `after` not `done` (a
-///   dangling one too, since nothing can ever finish it), in the task's own order.
+/// - **Ready:** `not_started` or `reopened`, not in a cycle, and every `after` names a task that is
+///   `done`.
+/// - **Blocked:** `not_started` or `reopened` otherwise, with what it waits on: each `after` not
+///   `done` (a dangling one too, since nothing can ever finish it; a cancelled one too, named again
+///   in `waits_on_cancelled`), in the task's own order.
+/// - **Cancelled** (the change-request plan, §3.1): in `cancelled`, never Ready, never done, in no
+///   area; each `after` edge onto one, from a task that isn't cancelled, in `waits_on_cancelled`.
 /// - **Cycles:** each strongly connected set of two or more tasks (or a task after itself), once,
 ///   its tasks in plan order; never Ready.
 /// - **Areas:** per `area` (in the order they first appear; tasks with none last), its tasks and
@@ -205,7 +350,19 @@ pub fn frontier(plan: &BuildPlan) -> Option<PlanFrontier> {
         if t.size == Some(TaskSize::L) {
             f.large.push(t.id.clone());
         }
-        if t.state != TaskState::NotStarted {
+        // A change request's states (their plan, §3.1): a cancelled task is never Ready and never
+        // done, and an edge onto it is named (the lead rewrites it; Kaava never drops it).
+        if t.state == TaskState::Cancelled {
+            f.cancelled.push(t.id.clone());
+            continue;
+        }
+        for a in &t.after {
+            if index.get(a.as_str()).is_some_and(|&j| tasks[j].state == TaskState::Cancelled) {
+                f.waits_on_cancelled.push(WaitsOnCancelled { id: t.id.clone(), on: a.clone() });
+            }
+        }
+        // A reopened task is like a not-started one: Ready when every `after` is done.
+        if !matches!(t.state, TaskState::NotStarted | TaskState::Reopened) {
             continue;
         }
         let waits: Vec<String> = t.after.iter().filter(|a| index.get(a.as_str()).is_none_or(|&j| tasks[j].state != TaskState::Done)).cloned().collect();
@@ -239,7 +396,8 @@ pub fn frontier(plan: &BuildPlan) -> Option<PlanFrontier> {
         depth[i].unwrap_or(0)
     }
     let mut areas: Vec<(Option<String>, u32, HashMap<u32, u32>)> = Vec::new();
-    for (i, t) in tasks.iter().enumerate() {
+    // Cancelled tasks count in no area (as in neither a phase's done nor its total).
+    for (i, t) in tasks.iter().enumerate().filter(|(_, t)| t.state != TaskState::Cancelled) {
         let slot = match areas.iter().position(|(a, _, _)| *a == t.area) {
             Some(p) => p,
             None => {
@@ -325,6 +483,8 @@ fn state_of(v: Option<&Value>) -> TaskState {
         Some("in_review") => TaskState::InReview,
         Some("done") => TaskState::Done,
         Some("failed") => TaskState::Failed,
+        Some("reopened") => TaskState::Reopened,
+        Some("cancelled") => TaskState::Cancelled,
         _ => TaskState::Unknown,
     }
 }
@@ -587,21 +747,166 @@ Some words, and a block in another language first:
         assert!(!v1.v2 && v1.cos.is_none() && v1.tasks.iter().all(|t| t.area.is_none() && t.context.is_empty()));
     }
 
-    /// The change-request plan's contract (CM-A0): this reader, from before its states and fields,
-    /// reads a plan with `reopened`, `cancelled` and `changes` as before. Nothing is dropped or
-    /// refused, the two new states are unknown (so never Ready), and the new fields are ignored.
-    /// CM-A1 reads them; this test then changes with it.
+    const CHANGES: &str = include_str!("../../kaava-ipc/fixtures/plan_v2_changes_sample.md");
+
+    /// CM-A1: the change-request plan is read whole: the two states, the task, phase and plan
+    /// fields, and the plan's `changes`; the result is exactly the contract's `plan_changes` (the
+    /// plan and its frontier as the supervisor sends them).
     #[test]
-    fn a_plan_with_change_requests_reads_as_before_here() {
-        let p = parse_file(include_str!("../../kaava-ipc/fixtures/plan_v2_changes_sample.md").as_bytes(), true).unwrap();
-        assert!(p.v2);
+    fn a_plan_with_change_requests_is_read_as_the_contract_says() {
+        let p = parse_file(CHANGES.as_bytes(), true).unwrap();
         assert_eq!((p.tasks.len(), p.dropped), (10, 0));
-        let unknown: Vec<&str> = p.tasks.iter().filter(|t| t.state == TaskState::Unknown).map(|t| t.id.as_str()).collect();
+        let states: Vec<(&str, TaskState)> = p.tasks.iter().filter(|t| matches!(t.state, TaskState::Reopened | TaskState::Cancelled)).map(|t| (t.id.as_str(), t.state)).collect();
+        assert_eq!(states, [("T04", TaskState::Cancelled), ("T05", TaskState::Reopened), ("T06", TaskState::Reopened), ("T07", TaskState::Cancelled)]);
+        assert_eq!((p.phases[0].spec_rev, p.changes.len()), (Some(2), 2));
+        let t05 = &p.tasks[2];
+        assert_eq!((t05.rev, t05.changes.as_slice(), t05.mockups.as_slice(), t05.merged.as_deref()), (Some(2), &["C1".to_owned()][..], &["themes".to_owned()][..], Some("a1b2c3d")));
+        assert_eq!(p.tasks[9].kind, Some(TaskKind::DesignPass));
+        assert_eq!((p.tasks[1].split_into.len(), p.tasks[7].split_from.as_deref(), p.tasks[4].why.as_deref()), (2, Some("T04"), Some("font picker dropped (C1)")));
+        let msgs: serde_json::Value = serde_json::from_str(include_str!("../../kaava-ipc/fixtures/cos_change_msgs.json")).unwrap();
+        let want = msgs["server"].as_array().unwrap().iter().find(|m| m["name"] == "plan_changes").unwrap()["json"].clone();
+        assert_eq!(serde_json::to_value(&p).unwrap(), want["plan"], "the plan as the contract sends it");
+        // The contract's frontier shows only what the cancelled rules decide (its areas are the v2 plan's).
+        let mut f = serde_json::to_value(frontier(&p).unwrap()).unwrap();
+        f.as_object_mut().unwrap().remove("areas");
+        assert_eq!(f, want["frontier"], "the frontier as the contract sends it");
+    }
+
+    /// The frontier's cancelled rules (§3.1, CM4): a cancelled task is never Ready nor done, a
+    /// task after it is Blocked on it and named in `waits_on_cancelled`; a reopened task is Ready
+    /// when its `after` is done and Blocked otherwise, and never done (its dependants wait).
+    #[test]
+    fn cancelled_is_never_ready_and_reopened_is_never_done() {
+        let q = parse_file(
+            br#"{"tasks": [
+            {"id": "a", "phase": "1", "name": "n", "state": "done"},
+            {"id": "x", "phase": "1", "name": "n", "state": "cancelled"},
+            {"id": "y", "phase": "1", "name": "n", "state": "cancelled", "after": ["x"]},
+            {"id": "r", "phase": "1", "name": "n", "state": "reopened", "after": ["a"], "merged": "abc"},
+            {"id": "s", "phase": "1", "name": "n", "state": "reopened", "after": ["x"]},
+            {"id": "b", "phase": "1", "name": "n", "state": "not_started", "after": ["r"]},
+            {"id": "c", "phase": "1", "name": "n", "state": "not_started", "after": ["a", "x"]},
+            {"id": "w", "phase": "1", "name": "n", "state": "working", "after": ["x"]}]}"#,
+            false,
+        )
+        .unwrap();
+        let f = frontier(&q).unwrap();
+        assert_eq!(ids(&f.ready), ["r"]);
+        assert_eq!(f.blocked, [BlockedTask { task: "s".into(), waits: vec!["x".into()] }, BlockedTask { task: "b".into(), waits: vec!["r".into()] }, BlockedTask { task: "c".into(), waits: vec!["x".into()] }]);
+        assert_eq!(ids(&f.cancelled), ["x", "y"]);
+        // A cancelled task's own edge is no wait; a working task's edge onto a cancelled one is named.
+        let w: Vec<(&str, &str)> = f.waits_on_cancelled.iter().map(|w| (w.id.as_str(), w.on.as_str())).collect();
+        assert_eq!(w, [("s", "x"), ("c", "x"), ("w", "x")]);
+        assert_eq!(f.areas, [AreaWidth { area: None, tasks: 6, widest: 4 }], "cancelled tasks count in no area (r, s, c and w are one level)");
+    }
+
+    /// CM4's fuzz pass on the change-request sample: every cut and flipped byte that parses gives a
+    /// frontier that never panics, never names a cancelled task Ready, names only tasks of the plan
+    /// as cancelled, and keeps every change entry's id a `C<n>`.
+    #[test]
+    fn a_damaged_change_plan_never_invents() {
+        let check = |p: &BuildPlan| {
+            assert!(p.changes.iter().all(|c| change_id(&c.id)) && p.changes.len() <= V2_CHANGES_MAX);
+            if let Some(f) = frontier(p) {
+                for r in &f.ready {
+                    assert!(p.tasks.iter().any(|t| &t.id == r && matches!(t.state, TaskState::NotStarted | TaskState::Reopened)), "{r} Ready");
+                }
+                for c in &f.cancelled {
+                    assert!(p.tasks.iter().any(|t| &t.id == c && t.state == TaskState::Cancelled));
+                }
+                for w in &f.waits_on_cancelled {
+                    assert!(f.cancelled.contains(&w.on) && !f.ready.contains(&w.id));
+                }
+            }
+        };
+        let bytes = CHANGES.as_bytes();
+        for cut in 0..bytes.len() {
+            if let Ok(p) = parse_file(&bytes[..cut], true) {
+                check(&p);
+            }
+        }
+        let mut seed = 0x51ed_270b_27d4_c3a9u64;
+        for _ in 0..3000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let mut b = bytes.to_vec();
+            let i = (seed as usize) % b.len();
+            b[i] = (seed >> 32) as u8;
+            if let Ok(p) = parse_file(&b, true) {
+                check(&p);
+            }
+        }
+    }
+
+    /// The change fields' caps and refusals (§3.1, CM4): an entry with no `C<n>` id or a repeated
+    /// one is dropped and counted; past 50 entries too; lists cut at 64 ids, `mockups` at 8,
+    /// `why` and `summary` at 400 characters; a revision must be a whole number from 1; an unknown
+    /// kind or state word is unknown, never guessed; `sent` and `waiting` are never the plan's.
+    #[test]
+    fn the_change_fields_are_capped_and_never_guessed() {
+        let many: Vec<String> = (0..70).map(|i| format!("\"T{i}\"")).collect();
+        let screens: Vec<String> = (0..10).map(|i| format!("\"s{i}\"")).collect();
+        let long = "w".repeat(V2_WHY_MAX + 5);
+        let mut changes: Vec<String> = vec![
+            format!(r#"{{"id": "C1", "kind": "scope_cut", "state": "declined", "summary": "{long}", "added": [{}], "rev": "3"}}"#, many.join(",")),
+            r#"{"id": "C1", "kind": "feature"}"#.into(),
+            r#"{"id": "X1"}"#.into(),
+            r#"{"kind": "feature"}"#.into(),
+            r#"{"id": "C2", "kind": "redesign", "state": "sent", "rev": 0}"#.into(),
+            r#"{"id": "C3", "state": "waiting", "rev": -1}"#.into(),
+        ];
+        changes.extend((4..60).map(|i| format!(r#"{{"id": "C{i}"}}"#)));
+        let json = format!(
+            r#"{{"schema": "kaava.build-plan/2", "phases": [{{"id": "1", "name": "P", "spec_rev": "x"}}], "tasks": [{{"id": "t", "phase": "1", "name": "n", "state": "Reopened", "mockups": [{}], "changes": [{}], "why": "{long}", "kind": "spike", "rev": 2.5}}], "changes": [{}]}}"#,
+            screens.join(","),
+            many.join(","),
+            changes.join(",")
+        );
+        let p = parse_file(json.as_bytes(), false).unwrap();
+        assert_eq!(p.changes.len(), V2_CHANGES_MAX);
+        // 1 repeated + 2 without a C id + the 9 past the cap (C1-C3 and C4-C59 are 59).
+        assert_eq!(p.dropped, 3 + (3 + 56 - V2_CHANGES_MAX as u32));
+        let c1 = &p.changes[0];
+        assert_eq!((c1.kind, c1.state, c1.added.len(), c1.rev), (Some(ChangeKind::ScopeCut), Some(ChangeState::Declined), V2_CHANGE_IDS_MAX, Some(3)));
+        assert_eq!(c1.summary.as_ref().unwrap().chars().count(), V2_SUMMARY_MAX + 1);
+        assert_eq!((p.changes[1].kind, p.changes[1].state, p.changes[1].rev), (Some(ChangeKind::Unknown), Some(ChangeState::Unknown), None));
+        assert_eq!((p.changes[2].state, p.changes[2].rev), (Some(ChangeState::Unknown), None));
+        let t = &p.tasks[0];
+        assert_eq!(t.state, TaskState::Unknown, "a state word in another case is not guessed");
+        assert_eq!((t.mockups.len(), t.changes.len(), t.kind, t.rev, p.phases[0].spec_rev), (V2_TASK_MOCKUPS_MAX, V2_CHANGE_IDS_MAX, Some(TaskKind::Unknown), None, None));
+        assert_eq!(t.why.as_ref().unwrap().chars().count(), V2_WHY_MAX + 1);
+        assert!(change_id("C1") && change_id("C204") && !change_id("C") && !change_id("c1") && !change_id("C1a") && !change_id("CC1"));
+    }
+
+    /// Today's clients (the hazard CM-A0 named): the desktop's and phone's `checkPlan` refuse a whole
+    /// plan with a state they don't know. A client that hasn't said it understands `cos_changes` is
+    /// sent the plan as this reader read it before CM-A1: the new states unknown, the new fields
+    /// left out, its frontier computed from that (no `cancelled`, no `waits_on_cancelled`, the two
+    /// states never Ready). A `plan_version` too; another message is as it was.
+    #[test]
+    fn an_older_client_is_sent_the_plan_as_before() {
+        let p = parse_file(CHANGES.as_bytes(), true).unwrap();
+        let old = for_older_client(&p);
+        let unknown: Vec<&str> = old.tasks.iter().filter(|t| t.state == TaskState::Unknown).map(|t| t.id.as_str()).collect();
         assert_eq!(unknown, ["T04", "T05", "T06", "T07"]);
-        assert!(p.changes.is_empty() && p.phases[0].spec_rev.is_none() && p.tasks.iter().all(|t| t.changes.is_empty() && t.kind.is_none()));
-        let f = frontier(&p).unwrap();
-        assert!(!f.ready.iter().any(|r| unknown.contains(&r.as_str())));
+        let v = serde_json::to_value(&old).unwrap();
+        for k in ["rev", "changes", "split_from", "split_into", "mockups", "kind", "why"] {
+            assert!(v["tasks"].as_array().unwrap().iter().all(|t| t.get(k).is_none()), "{k} sent to an older client");
+        }
+        assert!(v.get("changes").is_none() && v["phases"][0].get("spec_rev").is_none());
+        assert!(v["tasks"].as_array().unwrap().iter().all(|t| !matches!(t["state"].as_str(), Some("reopened" | "cancelled"))));
+        let msg = kaava_ipc::ServerMsg::Plan { path: "C:\\p".into(), file: None, plan: Some(Box::new(p.clone())), error: None, seen_at: None, versions: vec![], commits: vec![], source: None, changed: vec![], frontier: frontier(&p).map(Box::new) };
+        let kaava_ipc::ServerMsg::Plan { plan, frontier: Some(f), .. } = msg_for_older_client(msg) else { panic!("not a plan") };
+        assert_eq!(*plan.unwrap(), old);
         assert!(f.cancelled.is_empty() && f.waits_on_cancelled.is_empty());
+        assert!(!f.ready.iter().any(|r| unknown.contains(&r.as_str())), "{:?}", f.ready);
+        assert_eq!(ids(&f.ready), ["T09", "T10"]);
+        let v = kaava_ipc::ServerMsg::PlanVersion { path: "p".into(), at: 1, plan: Some(Box::new(p.clone())), rev: None };
+        let kaava_ipc::ServerMsg::PlanVersion { plan: Some(q), .. } = msg_for_older_client(v) else { panic!("not a version") };
+        assert_eq!(*q, old);
+        let other = kaava_ipc::ServerMsg::Error { message: "x".into() };
+        assert_eq!(msg_for_older_client(other.clone()), other);
     }
 
     /// C18 extended: v2's caps (200 tasks, 16 after, 8 context) hold for a v2 plan only.
@@ -647,7 +952,7 @@ Some words, and a block in another language first:
         let check = |p: &BuildPlan| {
             if let Some(f) = frontier(p) {
                 for r in &f.ready {
-                    assert!(p.tasks.iter().any(|t| &t.id == r && t.state == TaskState::NotStarted));
+                    assert!(p.tasks.iter().any(|t| &t.id == r && matches!(t.state, TaskState::NotStarted | TaskState::Reopened)));
                     assert!(!f.cycles.iter().flatten().any(|c| c == r));
                 }
             }

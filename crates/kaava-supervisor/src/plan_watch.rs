@@ -325,6 +325,15 @@ impl PlanHub {
         }
     }
 
+    /// Each plan `backlog` watches that was read already, sent to it again (its client said what it
+    /// reads: [`kaava_ipc::ClientMsg::ClientFeatures`]).
+    pub fn resend(&self, backlog: &Arc<Backlog>) {
+        let st = self.st.lock().unwrap();
+        for w in st.plans.values().filter(|w| w.file_hash.is_some() && w.listeners.iter().any(|b| Arc::ptr_eq(b, backlog))) {
+            backlog.send(w.msg());
+        }
+    }
+
     /// `backlog` no longer watches folder `path`'s plan; the last watcher gone, its watch stops.
     pub fn unwatch(&self, path: &str, backlog: &Arc<Backlog>) {
         let key = key_of(path);

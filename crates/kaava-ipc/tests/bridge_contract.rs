@@ -165,9 +165,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::WatchSpyBatched => 130,
         // Change requests and mockups (their plan, §5): refused, every one.
         M::InboxStage { .. } => 131, M::InboxRemove { .. } => 132, M::ImageRead { .. } => 133, M::CaptureAllow { .. } => 134, M::Capture { .. } => 135, M::CaptureHand { .. } => 136,
+        // A reader's features (CM-A1): refused until the phone reads the change-request plan.
+        M::ClientFeatures { .. } => 137,
     }
 }
-const VARIANTS: usize = 137;
+const VARIANTS: usize = 138;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
