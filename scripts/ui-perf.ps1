@@ -80,11 +80,12 @@
     reviewscrub the review plan's V7: review's load, a card's review opened and its timeline strip
              scrubbed (End, then 20 arrow keys): from each keydown to the popover's step and frame
              shown, and the supervisor's git spawns over the scrub
-    reviewbig the review plan's V6 at its own fixture: one stand-in whose transcript is 64 MiB
-             (--prefill-mib 64) at its prompt (--idle-after 8) in the large repository with 200 dirty
-             files (scripts\repo-safety\review_load.py, built once and kept, about 50 000 files);
-             5 probes: the card clicked, to its shell and to its sections drawn, cold then cached,
-             with each probe's git spawns
+    reviewbig the review plan's V6 at its own fixture: a shell (tab 1, shown) and one stand-in whose
+             transcript is 64 MiB (--prefill-mib 64) at its prompt (--idle-after 8), both in the large
+             repository with 200 dirty files (scripts\repo-safety\review_load.py, built once and kept,
+             about 50 000 files): the stand-in's turn ends in a tab not shown, so it is Done and its
+             card offers its review; 5 probes: the card clicked, to its shell and to its sections
+             drawn, cold then cached, with each probe's git spawns
     idlebanner the radar's X2: 8 stand-ins in collide's 2 worktrees, sharing the pool, at their prompt
              once their first pass and 10 s of edits are done (--collide -Collide --idle-after 10, no
              build storm): banners up and nothing changing. As runidle: the driver (a banner drawn;
@@ -105,6 +106,24 @@
     cosrun   CS6: cosidle's load with the 3 stand-in leads appending a report line a minute
              (ui-perf.mjs cosleads, beside the run: no Claude); the UI's and the supervisor's CPU with
              the Graph view shown, then with the board closed (CS8: its re-renders)
+    cosbase  CS6's baseline: cosrun's load and driver with no lead reporting (no cosleads), so cosrun
+             against cosbase is the leads' cost alone, the board's close and the pane's return in both
+    cos60    CS8 at its own size: cosrun's load with a plan of 60 tickets (cosfolder --tickets 60)
+             and the leads reporting every 10 s; the Graph view's first render, then over -Seconds
+             each re-render's ms, and the graph's DOM
+    coslag   CS9: one stand-in (a turn ending every 12 s, --turn-every 12) in the Chief of Staff
+             project, the Graph view open. 5 probes of a report line the driver appends to a lead's
+             report file, to the board changed; then Mission Control's Chief of Staff... sheet, the
+             stand-in picked as the lead and Fill the composer clicked (nothing sent or typed), and 5
+             probes of a kaava-questions reply the driver appends to its transcript while it works,
+             from its turn end to the questions panel showing that round
+    smart4   Smart mode's SM1: 3 stand-in leads (claude-transcripts --subagents 4: 4 background
+             subagents each, one call a second among them) in the Chief of Staff project, each lead
+             reporting a line a minute that names its spawns (cosleads --spawns 4); the Graph view
+             shown, the UI's and the supervisor's CPU, the supervisor's messages to the page a second,
+             then its switches (Wake SM1)
+    smart40  the same with 40 subagents a lead (--subagents 40, --spawns 40): SM1 is smart40 against
+             smart4 on one bin
   The cases with git spawns (reviewscrub, reviewbig, idlebanner, runidle, plantimeline) run their
   scratch supervisor with KAAVA_GIT_STATS=1: a `git spawn <ms> <call>` line on its stderr for each.
 
@@ -277,7 +296,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cosrun') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cosrun', 'cosbase', 'cos60', 'coslag', 'smart4', 'smart40') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -711,8 +730,9 @@ $loads = @{
   # V1 with a card open, and V7's scrub: review's load.
   reviewcard = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60' }
   reviewscrub = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60'; GitStats = $true }
-  # V6's own fixture: one stand-in, its transcript 64 MiB, at its prompt in review_load.py's large repository.
-  reviewbig = @{ Spec = 'claude-session:1'; Sessions = 1; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--prefill-mib 64 --idle-after 8'; Large = $true; GitStats = $true }
+  # V6's own fixture: a shell shown (tab 1) and one stand-in, its transcript 64 MiB, at its prompt in
+  # review_load.py's large repository: its turn ends in a tab not shown, so it is Done (reviewable).
+  reviewbig = @{ Spec = 'idle,claude-session:1'; Sessions = 2; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--prefill-mib 64 --idle-after 8'; Large = $true; GitStats = $true }
   # X2: collide's stand-ins (no flood), at their prompt once their edits are done, banners up.
   idlebanner = @{ Spec = 'claude-session:8'; Sessions = 8; Wait = 15; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = "--collide $Collide --idle-after 10"; Wake = 'X2'; GitStats = $true }
   # A8's grid: whole's load, the preview grid on.
@@ -723,6 +743,16 @@ $loads = @{
   # folder (Cos: ui-perf.mjs cosfolder); cosrun's stand-in leads append a line every CosLeads s.
   cosidle  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; Wake = 'CS5' }
   cosrun   = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; CosLeads = 60 }
+  # CS6's baseline: cosrun's load with no lead reporting.
+  cosbase  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true }
+  # CS8 at 60 tickets (CosTickets: cosfolder's and cosleads' --tickets), the leads reporting every 10 s.
+  cos60    = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; CosTickets = 60; CosLeads = 10 }
+  # CS9: one stand-in whose turns end every 12 s (the questions panel's lead); the driver writes the probes.
+  coslag   = @{ Spec = 'claude-session:1'; Sessions = 1; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--turn-every 12'; Folders = @('cosp'); Cos = $true }
+  # SM1: 3 stand-in leads with 4 or 40 subagents each (one call a second among them), each lead's lines
+  # naming its spawns (CosSpawns: cosleads --spawns); the switches after the driver (Wake SM1).
+  smart4   = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--subagents 4'; Folders = @('cosp'); Cos = $true; CosLeads = 60; CosSpawns = 4; Wake = 'SM1' }
+  smart40  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--subagents 40'; Folders = @('cosp'); Cos = $true; CosLeads = 60; CosSpawns = 40; Wake = 'SM1' }
   typical = @{ Spec = 'claude-like:8'; Sessions = 8; Wait = 3 }
   # The split gate (plan Task 15): whole's load, two panes on screen (two claude-like; one and the flood).
   splitc  = @{ Spec = 'claude-like:8,flood'; Sessions = 9; Wait = 3 }
@@ -970,8 +1000,9 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       New-Item -ItemType Directory -Force $folders | Out-Null
       $env:UI_PERF_CWDS = $folders -join ';'
       if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }
-      # cosidle, cosrun: the Chief of Staff's v2 plan and goal folder (no report file yet).
-      if ($L.Cos) { "  cos: " + (node $driver cosfolder $folders[0]) }
+      # The Chief of Staff cases: its v2 plan (cos60: of 60 tickets) and goal folder (no report file yet).
+      $cosTickets = if ($L.CosTickets) { @('--tickets', "$($L.CosTickets)") } else { @() }
+      if ($L.Cos) { "  cos: " + (node $driver cosfolder $folders[0] @cosTickets) }
     }
     # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).
     if ($L.Worktrees) { $env:UI_PERF_CWDS = (New-CollideRepo $run) -join ';' }
@@ -1059,12 +1090,18 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       # The probes write into the stand-ins' Claude folder (the run's own scratch one).
       if ($L.ClaudeDir) { $argv += @('--claude-dir', $claudeDir) }
       if ($L.Plan) { $argv += @('--plan-file', $planFile) }
+      # coslag: the project whose leads' report files the board probes append to.
+      if ($L.Cos) { $argv += @('--cos-project', (Join-Path $run "p\$($L.Folders[0])")) }
       # -ProfiledPair: the run's threads sampled while the driver runs (Get-RunThreads).
       $tp = if ($ProfiledPair) { @{ Lines = [Collections.Generic.List[string]]::new(); Clock = [Diagnostics.Stopwatch]::StartNew(); Next = 0.0; Procs = @{}; Names = @{}; Wv2 = (Join-Path $run 'wv2') } } else { $null }
-      # cosrun: the stand-in leads append their report lines beside the driver (no Claude; no window).
+      # cosrun, cos60, smart4, smart40: the stand-in leads append their report lines beside the driver
+      # (no Claude; no window); cos60's of its 60 tickets, the smart cases' naming their spawns.
       if ($L.CosLeads) {
         $leadsSecs = $secs + 120
-        $leads = Start-Process -FilePath $node -ArgumentList (Join-Args @($driver, 'cosleads', (Join-Path $run "p\$($L.Folders[0])"), '--seconds', "$leadsSecs", '--every', "$($L.CosLeads)")) -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $run 'cosleads.out') -RedirectStandardError (Join-Path $run 'cosleads.err')
+        $leadsArgs = @($driver, 'cosleads', (Join-Path $run "p\$($L.Folders[0])"), '--seconds', "$leadsSecs", '--every', "$($L.CosLeads)")
+        if ($L.CosTickets) { $leadsArgs += @('--tickets', "$($L.CosTickets)") }
+        if ($L.CosSpawns) { $leadsArgs += @('--spawns', "$($L.CosSpawns)") }
+        $leads = Start-Process -FilePath $node -ArgumentList (Join-Args $leadsArgs) -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $run 'cosleads.out') -RedirectStandardError (Join-Path $run 'cosleads.err')
         [void]$script:OurPids.Add([uint32]$leads.Id)
       }
       # The driver runs beside the guard, which keeps polling until it exits.

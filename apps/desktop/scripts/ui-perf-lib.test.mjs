@@ -57,6 +57,11 @@ import {
   cosGraphMeasures,
   cosPlanMd,
   cosReportLine,
+  cosSpawned,
+  cosProbeLine,
+  cosQuestionsText,
+  COS_SPAWNED_PER_LINE,
+  probeLead,
 } from './ui-perf-lib.mjs';
 
 /** Performance.getMetrics' reply shape. */
@@ -460,7 +465,7 @@ describe('the latency probes (X3, U7)', () => {
     const drv = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8');
     expect(drv).toContain("} else if (kase === 'radarlag' || kase === 'usagelag') {");
     // Only the run's own scratch folder is written: the probes' files live under its projects and its worktree.
-    const probe = drv.slice(drv.indexOf("} else if (kase === 'radarlag' || kase === 'usagelag') {"), drv.indexOf("} else if (kase === 'idle') {"));
+    const probe = drv.slice(drv.indexOf("} else if (kase === 'radarlag' || kase === 'usagelag') {"), drv.indexOf('} else if (kase in COS_CASES) {'));
     const writes = [...probe.matchAll(/(appendFileSync|writeFileSync|unlinkSync|mkdirSync)\((lead\(pair\.[ab]\)|path\.dirname\(file\)|[^,()]+)/g)].map((w) => w[2].trim());
     expect(writes.length).toBeGreaterThan(5);
     for (const w of writes) expect(['lead(pair.a)', 'lead(pair.b)', 'file', 'path.dirname(file)', 'other', 'otherFile'], w).toContain(w);
@@ -955,7 +960,8 @@ describe("the 2026-11-28 round's unmeasured gates (C13, C14, C17, V1c, V6, V7, X
     for (const kase of ['idlebanner', 'reviewscrub', 'reviewbig', 'plantimeline', 'runidle']) expect([kase, load(kase)]).toEqual([kase, expect.stringContaining('GitStats = $true')]);
   });
   it("V6's own fixture: one stand-in, its transcript 64 MiB, at its prompt in review_load.py's large repository", () => {
-    expect(load('reviewbig')).toContain("Spec = 'claude-session:1'");
+    // A shell first (tab 1, shown), so the stand-in's turn end lands in a tab not shown: Done, reviewable.
+    expect(load('reviewbig')).toContain("Spec = 'idle,claude-session:1'; Sessions = 2;");
     expect(load('reviewbig')).toContain("StandInArgs = '--prefill-mib 64 --idle-after 8'");
     expect(load('reviewbig')).toContain('Large = $true');
   });
@@ -1040,7 +1046,7 @@ describe("the Chief of Staff's cases (CS5, CS6, CS8)", () => {
     expect(cosGraphMeasures([{ name: 'kaava:cosgraph', duration: 31.24, detail: { nodes: 700, tickets: 60 } }, { name: 'kaava:cosgraph', duration: 4 }, { name: 'kaava:cosgraph', duration: 9.06 }])).toEqual({ firstMs: 31.2, rerenders: 2, rerenderMaxMs: 9.1, nodes: 700, tickets: 60 });
   });
   it('the cases are known to ui-perf.ps1 and the driver, with stand-in leads only (no real Claude)', () => {
-    expect(COS_CASES).toEqual({ cosidle: 'CS5', cosrun: 'CS6' });
+    expect(COS_CASES).toEqual({ cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1' });
     for (const c of Object.keys(COS_CASES)) {
       expect(ps1).toMatch(new RegExp(`'${c}'[,)]`));
       expect(ps1).toMatch(new RegExp(`^  ${c} +=? ?@\\{[^\\n]*Cos = \\$true`, 'm'));
@@ -1052,5 +1058,102 @@ describe("the Chief of Staff's cases (CS5, CS6, CS8)", () => {
     expect(driver).toMatch(/cmd === 'cosleads'/);
     expect(driver).toContain('kaava:cosgraph');
     expect(driver).toContain('} else if (kase in COS_CASES) {');
+  });
+});
+
+describe("the overnight round's harness gaps (V6's fixture, CS6's baseline, CS8 at 60, CS9, SM1)", () => {
+  const ps1 = readFileSync(new URL('../../../scripts/ui-perf.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const driver = readFileSync(new URL('./ui-perf.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const load = (kase) => ps1.match(new RegExp(`^  ${kase} += @\\{([^\\n]*)\\}$`, 'm'))?.[1] ?? '';
+  const NEW = ['cosbase', 'cos60', 'coslag', 'smart4', 'smart40'];
+  it('every new case is a case of the harness with a load, and a Chief of Staff case of the driver', () => {
+    const cases = ps1.match(/foreach \(\$c in \$Case\) \{ if \(@\(([^)]*)\)/)[1];
+    for (const kase of NEW) {
+      expect([kase, cases.includes(`'${kase}'`)]).toEqual([kase, true]);
+      expect([kase, load(kase).length > 0]).toEqual([kase, true]);
+      expect([kase, kase in COS_CASES]).toEqual([kase, true]);
+      // The harness header names it.
+      expect([kase, new RegExp(`^    ${kase} +\\S`, 'm').test(ps1)]).toEqual([kase, true]);
+    }
+  });
+  it("cosbase is cosrun's load with the leads off, and nothing else changed", () => {
+    expect(load('cosbase')).toBe(load('cosrun').replace('; CosLeads = 60', ''));
+    expect(load('cosbase')).not.toContain('CosLeads');
+  });
+  it('cos60: a 60-ticket plan and leads reporting every 10 s, both told the 60', () => {
+    expect(load('cos60')).toContain('CosTickets = 60; CosLeads = 10');
+    expect(ps1).toContain("$cosTickets = if ($L.CosTickets) { @('--tickets', \"$($L.CosTickets)\") } else { @() }");
+    expect(ps1).toContain('node $driver cosfolder $folders[0] @cosTickets');
+    expect(ps1).toContain("if ($L.CosTickets) { $leadsArgs += @('--tickets', \"$($L.CosTickets)\") }");
+    const md = cosPlanMd({ tickets: 60 });
+    const plan = JSON.parse(md.split('```json\n')[1].split('\n```')[0]);
+    expect(plan.tasks).toHaveLength(60);
+    expect(plan.tasks.at(-1).id).toBe('T60');
+    expect(Object.keys(cosFolderFiles({ tickets: 60 }))).toHaveLength(61);
+    // A line's ticket is one of the plan's.
+    const tickets = new Set(plan.tasks.map((t) => t.id));
+    for (let n = 0; n < 130; n++) {
+      const l = JSON.parse(cosReportLine('kaava-docs-lead', n, Date.UTC(2026, 10, 29), { tickets: 60 }));
+      if (l.ticket) expect(tickets.has(l.ticket)).toBe(true);
+    }
+    expect(JSON.parse(cosReportLine('kaava-docs-lead', 59, 0, { tickets: 60 })).ticket).toBeUndefined(); // a heartbeat
+    expect(JSON.parse(cosReportLine('kaava-docs-lead', 57, 0, { tickets: 60 })).ticket).toBe('T58');
+    expect(driver).toContain("} else if (kase === 'cos60') {");
+    expect(driver).toContain("M['CS8.rerenderMs']");
+  });
+  it('coslag: one stand-in whose turns end, in the Chief of Staff project; the driver writes both probes', () => {
+    expect(load('coslag')).toContain("Spec = 'claude-session:1'; Sessions = 1;");
+    expect(load('coslag')).toContain("StandInArgs = '--turn-every 12'");
+    expect(load('coslag')).toContain('ClaudeDir = $true');
+    expect(load('coslag')).not.toContain('CosLeads');
+    expect(ps1).toContain(`if ($L.Cos) { $argv += @('--cos-project', (Join-Path $run "p\\$($L.Folders[0])")) }`);
+    const branch = driver.slice(driver.indexOf("} else if (kase === 'coslag') {"), driver.indexOf("} else if (kase === 'smart4' || kase === 'smart40') {"));
+    expect(branch).toContain("M['CS9.boardMs']");
+    expect(branch).toContain("M['CS9.panelMs']");
+    // The lead is the stand-in, never a new tab (option 0: claude --worktree); Fill the composer types nothing.
+    expect(branch).toContain(`.find((o) => o.value !== '0')`);
+    expect(branch).not.toMatch(/'compose'|type: 'input'|send_input|run_start/);
+    // Only the run's own scratch files are written: a lead's report file, the stand-in's transcript.
+    const writes = [...branch.matchAll(/(appendFileSync|writeFileSync|unlinkSync|mkdirSync|rmSync)\(([^,]+),/g)].map((w) => w[2].trim());
+    expect(writes).toEqual(['path.join(reports', 'file']);
+  });
+  it("CS9's probe lines: a board line naming its probe; a reply whose kaava-questions block is one round", () => {
+    const at = Date.UTC(2026, 10, 29, 3, 0);
+    const b = cosProbeLine('kaava-desktop-lead', 3, at);
+    expect(b.endsWith('\n') && b.split('\n').length === 2).toBe(true);
+    expect(JSON.parse(b)).toEqual({ v: 1, at: '2026-11-29T03:00:00.000Z', lead: 'kaava-desktop-lead', kind: 'started', ticket: 'T04', outcome: 'probe 3', running: 1, out: 3 });
+    const text = cosQuestionsText(2);
+    const block = JSON.parse(text.split('```kaava-questions\n')[1].split('\n```')[0]);
+    expect(block).toEqual({ round: 2, questions: [{ n: 1, q: 'Probe question 2 of the harness', recommended: 'Yes', why: 'made up' }], done: false, summary: null });
+    const r = JSON.parse(probeRecord('questions', { conv: 'c-1', cwd: 'C:\\p', tag: 1002, text, at: '2026-11-29T03:00:01.000Z' }));
+    expect([r.type, r.isSidechain, r.sessionId, r.timestamp, r.message.content[0]]).toEqual(['assistant', false, 'c-1', '2026-11-29T03:00:01.000Z', { type: 'text', text }]);
+  });
+  it("probeLead: the one stand-in's lead transcript, not a subagent's or the plugin noise's", () => {
+    const id = '0123abcd-0000-4000-8000-000000000001.jsonl';
+    expect(probeLead([{ name: 'b', files: ['agent-00000aa.jsonl', id] }, { name: 'a', files: ['agent-1.jsonl'] }])).toEqual({ folder: 'b', a: id });
+    expect(probeLead([{ name: 'a', files: ['agent-1.jsonl', '0123abcd-0000-4000-8000-000000000001'] }])).toBeNull();
+  });
+  it('SM1: smart4 and smart40 differ only in their spawns: the stand-ins\' subagents and the leads\' spawned', () => {
+    expect(load('smart4')).toContain("StandInArgs = '--subagents 4'");
+    expect(load('smart40')).toContain("StandInArgs = '--subagents 40'");
+    expect(load('smart40')).toBe(load('smart4').replace("'--subagents 4'", "'--subagents 40'").replace('CosSpawns = 4;', 'CosSpawns = 40;'));
+    expect(load('smart4')).toContain("CosLeads = 60; CosSpawns = 4; Wake = 'SM1'");
+    expect(ps1).toContain("if ($L.CosSpawns) { $leadsArgs += @('--spawns', \"$($L.CosSpawns)\") }");
+    expect(driver).toContain("M[`${gate}.uiMsgsPerSec`]");
+  });
+  it("a Smart lead's lines name every spawn in turn, 16 a line at most, with its spend", () => {
+    expect(COS_SPAWNED_PER_LINE).toBe(16);
+    const seen = new Set();
+    for (let n = 0; n < 3; n++) {
+      const l = JSON.parse(cosReportLine('kaava-supervisor-lead', n, 0, { spawns: 40 }));
+      expect(l.spawned).toHaveLength(16);
+      expect(l.spend).toEqual({ tokens: null, est: true });
+      for (const sp of l.spawned) seen.add(sp.tokens);
+    }
+    expect(seen.size).toBe(40); // every spawn within ceil(40 / 16) lines
+    expect(cosSpawned(0, 4)).toHaveLength(4);
+    expect(cosSpawned(1, 4).map((x) => x.tokens)).toEqual([1000, 1001, 1002, 1003]);
+    expect(cosSpawned(0, 40)[4]).toMatchObject({ outcome: 'retried', tries: 2, model: 'sonnet', ticket: 'T05' });
+    expect(JSON.parse(cosReportLine('kaava-supervisor-lead', 1, 0)).spawned).toBeUndefined(); // cosrun's lines unchanged
   });
 });

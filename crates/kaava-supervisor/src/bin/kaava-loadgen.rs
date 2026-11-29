@@ -51,6 +51,9 @@
 //!                                              to N MiB (tool calls and their answers, each Edit naming one
 //!                                              of 200 files, src\d<0|1>\f<k>.rs under its folder, the
 //!                                              files review_load.py leaves dirty; nothing is written to them)
+//!   [--subagents N]                            Smart mode's SM1: N background subagents (1 to 64; 2 without
+//!                                              it), one call a second among them in turn, so the transcripts'
+//!                                              write rate is the same whatever N: only the spawns differ
 //!                                              A copy started bare (below) takes these from a sidecar
 //!                                              <exe>.args
 //! kaava-loadgen light [secs] [--seed N]        status redraw once a second plus a line every 10 s
@@ -299,6 +302,28 @@ struct Load {
     idle_after: Option<u64>,
     /// `--prefill-mib N`: the transcript filled to N MiB before the first call.
     prefill_mib: Option<u64>,
+    /// `--subagents N`: N background subagents (2 without it), one call a second among them.
+    subagents: Option<u32>,
+}
+
+/// The most `--subagents` (SM1's 40 and some room).
+const SUBAGENTS_MAX: u32 = 64;
+
+/// claude-transcripts' background subagents' ids for stand-in `seed`: 2, or `--subagents N`; none
+/// for one that goes idle (`--idle-after`).
+fn subagent_ids(seed: u64, load: &Load) -> Vec<String> {
+    if load.idle_after.is_some() {
+        return Vec::new();
+    }
+    (1..=u64::from(load.subagents.unwrap_or(2))).map(|k| format!("{:016x}", seed.wrapping_mul(31).wrapping_add(k))).collect()
+}
+
+/// The subagent that writes its call at second `tick`: each in turn, one a second.
+fn subagent_at(agents: &[String], tick: u64) -> Option<&String> {
+    if agents.is_empty() {
+        return None;
+    }
+    agents.get((tick % agents.len() as u64) as usize)
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -322,6 +347,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--turn-every" => load.turn_every = Some(num("--turn-every", it.next())?),
             "--idle-after" => load.idle_after = Some(num("--idle-after", it.next())?),
             "--prefill-mib" => load.prefill_mib = Some(num("--prefill-mib", it.next())?),
+            "--subagents" => load.subagents = Some(u32::try_from(num("--subagents", it.next())?).map_err(|_| "bad --subagents".to_string())?),
             _ if mode.is_none() => mode = Some(Mode::parse(a).ok_or_else(|| format!("unknown mode {a:?}"))?),
             _ if limit.is_none() => limit = Some(Duration::from_secs(a.parse().map_err(|_| format!("bad secs {a:?}"))?)),
             _ => return Err(format!("unexpected argument {a:?}")),
@@ -338,7 +364,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         return Err("--burst-kib needs --kibps (an unpaced flood is all burst)".into());
     }
     if load != Load::default() && mode != Mode::ClaudeTranscripts {
-        return Err("--collide, --usage, --turn-every, --idle-after and --prefill-mib apply to claude-transcripts only".into());
+        return Err("--collide, --usage, --turn-every, --idle-after, --prefill-mib and --subagents apply to claude-transcripts only".into());
+    }
+    if load.subagents.is_some_and(|n| n == 0 || n > SUBAGENTS_MAX) {
+        return Err(format!("--subagents must be 1 to {SUBAGENTS_MAX}"));
+    }
+    if load.subagents.is_some() && load.idle_after.is_some() {
+        return Err("--subagents and --idle-after don't go together (a stand-in at its prompt runs no subagent)".into());
     }
     if load.idle_after.is_some() && load.turn_every.is_some() {
         return Err("--idle-after and --turn-every don't go together (one turn, or many)".into());
@@ -714,9 +746,9 @@ mod transcripts {
             let oid = new_key();
             (dir.join(format!("{oid}.jsonl")), oid, ocwd)
         });
-        // Two background subagents, but none for a stand-in that goes idle (`--idle-after`: at its
-        // prompt, nothing of it runs).
-        let agents: Vec<String> = if load.idle_after.is_some() { Vec::new() } else { vec![format!("{:016x}", seed.wrapping_mul(31).wrapping_add(1)), format!("{:016x}", seed.wrapping_mul(31).wrapping_add(2))] };
+        // Two background subagents (`--subagents N`: N), but none for a stand-in that goes idle
+        // (`--idle-after`: at its prompt, nothing of it runs).
+        let agents = crate::subagent_ids(seed, &load);
         for a in &agents {
             let tid = format!("toolu_{a}");
             append(&lead, &usage(record("assistant", &id, &cwd, None, serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Agent", "input": {"description": "Made-up background work", "subagent_type": "general-purpose", "prompt": "made up"}}]}))));
@@ -783,9 +815,9 @@ mod transcripts {
                     append(&lead, &blob);
                 }
             }
-            // Each subagent (background work, through the lead's idle ends too): a whole call every
-            // 2 s, the two a second apart.
-            if let Some(a) = agents.get((tick % 2) as usize) {
+            // The subagents (background work, through the lead's idle ends too): a whole call a
+            // second among them, in turn (the default two: each every 2 s, a second apart).
+            if let Some(a) = crate::subagent_at(&agents, tick) {
                 let tid = format!("toolu_{a}_{tick}");
                 let file = subagents.join(format!("agent-{a}.jsonl"));
                 append(&file, &usage(record("assistant", &id, &cwd, Some(a), call(&tid, tick, &files))));
@@ -990,6 +1022,32 @@ mod tests {
         assert_eq!(parse_args(&s(&["claude-transcripts", "--turn-every", "6"])).unwrap().load.turn_every, Some(6));
         assert!(parse_args(&s(&["claude-transcripts", "--collide"])).is_err());
         assert!(parse_args(&s(&["claude-transcripts", "--collide", "-1"])).is_err());
+    }
+
+    /// SM1's load: N subagents, one call a second among them whatever N; the default two as before
+    /// (the same ids, each every 2 s); none at a prompt; out of range or idle refused.
+    #[test]
+    fn subagents_take_turns_one_a_second() {
+        let a = parse_args(&s(&["claude-transcripts", "--subagents", "40"])).unwrap();
+        assert_eq!(a.load.subagents, Some(40));
+        let ids = subagent_ids(7, &a.load);
+        assert_eq!(ids.len(), 40);
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 40, "distinct");
+        let two = subagent_ids(7, &Load::default());
+        assert_eq!(two, vec![format!("{:016x}", 7u64 * 31 + 1), format!("{:016x}", 7u64 * 31 + 2)], "the default two, as before");
+        assert_eq!(ids[..2], two[..], "the first two are the default's");
+        let by_tick: Vec<&String> = (0..80).filter_map(|t| subagent_at(&ids, t)).collect();
+        assert_eq!(by_tick.len(), 80, "one call every second");
+        for id in &ids {
+            assert_eq!(by_tick.iter().filter(|x| **x == id).count(), 2, "each every 40 s");
+        }
+        assert_eq!((subagent_at(&two, 0), subagent_at(&two, 1), subagent_at(&two, 2)), (Some(&two[0]), Some(&two[1]), Some(&two[0])));
+        assert_eq!(subagent_at(&[], 5), None);
+        assert!(subagent_ids(7, &Load { idle_after: Some(5), ..Load::default() }).is_empty());
+        for bad in [&["claude-transcripts", "--subagents", "0"][..], &["claude-transcripts", "--subagents", "65"], &["claude-transcripts", "--subagents"], &["claude-signals", "--subagents", "4"], &["claude-transcripts", "--subagents", "4", "--idle-after", "5"]] {
+            assert!(parse_args(&s(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_args(&s(&["claude-transcripts", "--subagents", "64"])).unwrap().load.subagents, Some(64));
     }
 
     /// A stand-in the supervisor starts bare takes its options from `<exe>.args`; given arguments

@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import screens from '../../../../crates/kaava-ipc/fixtures/peek_screens.json';
 import { TERMINAL_THEME } from '../design/tokens';
-import { BOLD, DIM, HIDDEN, INVERSE, isScreen, STRIKE, UNDERLINE, type PeekScreen } from '../peek';
+import { BOLD, DIM, HIDDEN, INVERSE, ITALIC, isScreen, STRIKE, UNDERLINE, type PeekScreen } from '../peek';
 import { drawScreen, fitScale, paletteOf, runColours, screenCounters, screenRows } from './PeekScreen';
 
 const palette = paletteOf(TERMINAL_THEME);
@@ -55,6 +55,60 @@ describe('the picture of a screen', () => {
     // Another palette draws everything again.
     drawScreen(host, s, paletteOf({ ...TERMINAL_THEME }));
     expect(screenCounters.rows - before).toBe(1 + s.rows);
+  });
+
+  it('a screen that scrolled moves its rows up and builds only the new ones (A8: a tile of a working session)', () => {
+    // Claude Code at work: a line of output every half second above a status line that redraws.
+    // At a tile's 2 fps each frame is the last one scrolled by a line or more, with a new status:
+    // every row's place changed, but only the new lines and the status are new.
+    const at = (n: number, status: string): PeekScreen => ({
+      cols: 40,
+      rows: 12,
+      cursor: [2, 11],
+      styles: [[null, null, 0], [3, null, BOLD]],
+      lines: [...Array.from({ length: 11 }, (_, y) => [[0, 4, 1, `L${String(n + y).padStart(2, '0')}`], [5, 10, 0, `output ${n + y}`]] as PeekScreen['lines'][number]), [[0, status.length, 0, status]]],
+    });
+    const host = document.createElement('div');
+    drawScreen(host, at(0, '⠋ Working… (1s)'), palette);
+    const rowsBefore = [...host.children];
+    const before = screenCounters.rows;
+    const next = at(1, '⠙ Working… (1s)');
+    drawScreen(host, next, palette);
+    expect(screenCounters.rows - before).toBe(2); // the new line and the status, not all 12
+    expect(drawnRows(host, 40)).toEqual(screenRows(next));
+    // The rows kept are the same elements, a row higher; the top one is gone.
+    expect(host.children[0]).toBe(rowsBefore[1]);
+    expect(host.children[9]).toBe(rowsBefore[10]);
+    expect(host.children).toHaveLength(12);
+    // Three lines at once, and the cursor's row still drawn with its cursor.
+    const three = at(4, '⠹ Working… (2s)');
+    drawScreen(host, three, palette);
+    expect(screenCounters.rows - before).toBe(2 + 4);
+    expect(drawnRows(host, 40)).toEqual(screenRows(three));
+    expect(host.children[11].querySelector('.pk-cursor')).not.toBeNull();
+    expect(host.querySelectorAll('.pk-cursor')).toHaveLength(1);
+  });
+
+  it('cuts to its cells only a run that can draw past them: not plain ASCII, or italic', () => {
+    const host = document.createElement('div');
+    const s: PeekScreen = { cols: 40, rows: 1, styles: [[null, null, 0], [null, null, ITALIC]], lines: [[[0, 5, 0, 'plain'], [6, 2, 0, '⠋'], [9, 4, 0, '日本'], [14, 6, 1, 'italic']]] };
+    drawScreen(host, s, palette);
+    const spans = [...host.firstElementChild!.children];
+    expect(spans.map((x) => x.classList.contains('pk-clip'))).toEqual([false, true, true, true]);
+  });
+
+  it('a screen scrolled many times is placed from 0 again, its rows still in order', () => {
+    const host = document.createElement('div');
+    const at = (n: number): PeekScreen => ({ cols: 10, rows: 3, styles: [[null, null, 0]], lines: [0, 1, 2].map((y) => [[0, String(n + y).length, 0, String(n + y)]]) });
+    for (let n = 0; n <= 10_001; n += 1) drawScreen(host, at(n), palette);
+    expect(drawnRows(host, 10).map((r) => r.trim())).toEqual(['10001', '10002', '10003']);
+    // A length in rows (1.2em each), as the DOM gives it back (`calc(2.4em)`).
+    const rows = (css: string): number => Math.round(parseFloat(css.replace(/^.*?calc\(/, '')) / 1.2);
+    expect([...host.children].map((r) => rows((r as HTMLElement).style.top))).toEqual([0, 1, 2]);
+    expect(host.style.transform).toBe('');
+    drawScreen(host, at(10_002), palette);
+    expect(rows(host.style.transform)).toBe(-1);
+    expect([...host.children].map((r) => rows((r as HTMLElement).style.top))).toEqual([1, 2, 3]);
   });
 
   it('puts text in as text, never as markup', () => {
