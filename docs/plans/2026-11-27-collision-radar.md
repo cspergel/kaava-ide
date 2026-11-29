@@ -228,6 +228,20 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 - **X2's spawns, likely cause:** they are one burst about 50 s into the idle minute: four `DiffNumstat` and two `LogCount`, the shape of the timeline's turn-end git points (one `diff-index --numstat` per worktree at a turn end, at most one per worktree per 60 s). The stand-ins' one turn ends just before the idle minute (`--idle-after 10`), and the 60 s spacing pushes the second worktree's points into it. Not the radar. `log-redact` (0.29 a second) is the supervisor's log writer; the harness's `KAAVA_GIT_STATS=1` lines are some of what it writes. Neither is a radar wakeup.
 - **Results:** `%TEMP%\kaava-overnight\perf-cpu`, `perf-prof2`, `perf-idlecases`, `perf-regress`.
 
+**Measured 2026-11-29 (re-measure round)** (main `7b04cd3`, bin `perftest-7b04cd3`, against `perftest-8c98829`; the method is in the Spy plan's Task 13, "Measured 2026-11-29 (re-measure round)"; `collide`, `edits` and `review` in one series with `-GitStats` (every scratch supervisor's git spawns by call on its stderr), 3 rounds (the fourth paused for the user)):
+
+| # | Case | Budget | `8c98829` | Head `7b04cd3` | Verdict |
+|---|---|---|---|---|---|
+| X1 supervisor | `collide` against `edits` | ≤ +0.1 | 5.36 (5.20-6.11) against 6.14 (4.16-6.60): −0.78 | **7.15** (5.74-8.11) against 4.71 (4.32-5.15): **+2.44** | **FAIL** (the old bin −0.78 in the same series) |
+| X1 UI | the same, 8 banners up and static (0 strips, 0 fits) | ≤ +0.1 | 5.74 against 5.90: −0.16 (uiCdp 6.23 against 5.77, +0.46) | **6.58** against 6.27: **+0.31** (uiCdp 6.23 against 5.71, **+0.52**) | **FAIL** |
+| X1 git spawns | per run (about 85 s of spawns), both cases | | `collide` and `edits` alike: **88** `Status`, 2 `Where`, 2 `CheckIgnore` in every run | the same, **88 / 2 / 2** in every run of both cases | |
+| X2 | `idlebanner` (after `bdec888`) | 0 radar wakeups, 0 git spawns; UI 0 frames | | **not run:** paused for the user | |
+
+- **The suspect, tested:** "every git status runs on a short-lived `repo-git` thread, and only `collide` asks for extra statuses (the radar's prompt statuses)". It doesn't hold: in every run of both bins, `collide` and `edits` start exactly the same git calls, 88 statuses each, with the same busiest 5 s (12). The radar's prompt check (`radar/mod.rs` `disk_changed`) asked for none in this load: each collided file's change is explained by the stand-in's own edit call. So the statuses' short-lived threads are the same in both cases and can't be X1's gap.
+- **What X1's supervisor figure is, then:** the supervisor's CPU in this load (two worktrees, 9 sessions, the build storm) moves by 1-3 points from run to run in all three cases and both bins. On the head, `collide` was high in all three rounds (5.74, 7.15, 8.11); on `8c98829`, `edits` was high twice (6.60, 6.14) and `collide` wasn't. With the same git calls in both cases, the head's `collide` excess is in work that isn't git: the radar's model and its sends, or the bursts last round's profiled pair couldn't name. At 3 rounds, on this load, X1's +0.1 can't be called either way; the head's three high `collide` runs are the one consistent sign.
+- **Not done:** a profiled or ETW run to catch a burst. The 5 s thread sampler misses threads shorter than its gap, and ETW's CPU sampling (`wpr`) needs an elevated prompt this round doesn't have. With the git spawns ruled out, the next look is the radar's own thread at 1 s (the profiled pair's `-ThreadEvery 1`) on `collide` alone.
+- **Results:** `%TEMP%\kaava-remeasure\perf-x1all`, `perf-x1\c<k>\run-*\state\supervisor.err` (the spawn lines, kept).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

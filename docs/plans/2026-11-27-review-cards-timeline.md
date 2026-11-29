@@ -313,6 +313,20 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 - **Not measured:** V2 with a card expanded and idle, V3-V5, V8-V11 (their benches and tests); V12 (`pnpm k7`: ReviewCard **6.53 KB** ≤ 8, Timeline **2.53** ≤ 6, `timeline` 1.79: **PASS**).
 - **Results:** `%TEMP%\kaava-overnight\perf-cpu`, `perf-prof`, `perf-prof2` (with `*.threads.jsonl` and `*.trace.json`), `perf-lat`.
 
+**Measured 2026-11-29 (re-measure round)** (main `7b04cd3`, bin `perftest-7b04cd3`; the method is in the Spy plan's Task 13, "Measured 2026-11-29 (re-measure round)"; `reviewbig` 4 runs, the head alone; `review` and `edits` in the X1 series with `perftest-8c98829` alternated, 3 rounds (the fourth paused for the user)):
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| V6 at its fixture | `reviewbig`: a shell shown, a stand-in whose transcript is 64 MiB at its prompt in the large repository with 200 dirty files; 5 probes a run | cold p95 ≤ 300 ms (4 git spawns); cached ≤ 50 ms; the card's shell ≤ 16 ms | cold **357, 369, 612, 383** ms (median 376; the 612 in the busiest round); its shell **1.2-1.6** ms; **4** git spawns cold. Cached 16 probes **1.6-2.2** ms, the shell 0.6-1.1 ms; git spawns on the cached probes **4, 0, 4, 0** in every run | cold **FAIL**; shell and cached **PASS** |
+| V1 supervisor | `review` against `edits`, no card | ≤ +0.15 | head 6.14 (5.51-6.58) against 4.71: **+1.43**; `8c98829` 5.02 against 6.14, −1.12 | **FAIL** by these 3 rounds; the old bin's −1.12 in the same series says this load's supervisor figure moves ±1.5 here |
+| V1 UI | the same | +0.0 | head 6.00 against 6.27: **−0.27** (uiCdp 6.26 against 5.71, +0.55); `8c98829` −0.18 (uiCdp +0.43) | **PASS** by perf-sample; over by uiCdp |
+
+- **V6 at its fixture, likely cause:** the cold review waits on its four git reads of the large repository (50 000 files, 200 dirty) and the 64 MiB transcript's window. The shell is drawn at once (1.2-1.6 ms) and the kept copy makes every later open about 2 ms. The four reads come back about 360 ms after the click, so the cold budget needs the reads to run while the card is still closed (when its tab turns Done, say), or a cheaper diff than the four.
+- **The cached probes' git spawns (4, 0, 4, 0):** the page draws its kept copy at once, but the supervisor builds the review again on every second open, four git reads each time. The ones in between find its cache. Why every other open, and not every open (RV11 drops the cache when the card closes) or none, isn't explained by this round. It costs nothing on screen; it does cost four git processes every second reopen.
+- **The review load's turn-end reads doubled on the head:** in every `review` run, the head starts **8 `DiffNumstat` and 4 `LogCount`** against `8c98829`'s **4 and 2** (the statuses are the same, 88). Each turn-end round now runs twice per worktree, likely `bdec888`'s change (a waiting round goes at once when no tab in the worktree works) adding a round rather than moving one. Worth a look in `timeline/hub.rs`.
+- **Still to run (paused for the user):** V6 light (`reviewlag`, 1 run).
+- **Results:** `%TEMP%\kaava-remeasure\perf-newall` (`reviewbig`), `perf-x1all`, `perf-x1\c<k>` (the spawn lines).
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

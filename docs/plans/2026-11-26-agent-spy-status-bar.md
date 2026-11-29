@@ -618,6 +618,26 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
   - **Read again (the fix lane), and fixed:** the forced count is the same under `whole` (626 in the 5 s against 615): those are the frame's own text-input and commit updates (`WillBeginMainFrame` and `Commit`, no script on the stack), not the tiles' code, which reads no layout. What the grid adds is the work behind them: each tile frame of a working session is the last one scrolled by a line, so every row's key changed and `drawScreen` built all ~40 rows again (2 172 spans in 5 s, 392 text shapings a second, 344 paints), each span its own clip. Now a scrolled screen keeps its rows where they are and moves the screen up (`scrolledBy`; rows placed absolutely, the host's `transform`, its fit as `scale`), so a frame builds its new line and its status only; and a run is clipped only when it can draw past its cells (not plain ASCII, or italic). A headless repro (3 tiles at 2 fps of a claude-like scroll, the app's CSS): the main thread's cost of the grid **11.3 → 5.5 ms a second** (paint 2.7 → 0.7, layout 2.9 → 0.8). The gate is still to be measured with `peekgrid`.
 - **Not measured this round:** A3-A7 and A10 (their tests); R1-R10 (repo safety's own benches); K5; K11.
 
+**Measured 2026-11-29 (re-measure round)** (main `7b04cd3`, the bin `perftest-7b04cd3` built with the harness's identifier and `CARGO_INCREMENTAL=0`; "before" is `perftest-8c98829`, and A1's baseline `0b4b474-hw` as before; 06:49-09:40 EST, then paused)
+- **The method is the overnight round's:** one round at a time, each after three 10 s windows under 10 % CPU; the bins alternated, the order flipped every round; the 15 s per-process sampler; the head's tools for every bin. One addition: each round also waits for the user to have been idle 10 minutes.
+- **The PC:** quieter than overnight. The screen recorder used a steady 0.38 of a core until about 08:40; the WSL VM came and went (0.2 of a core at most in a round's average). Other processes were over 10 % of the machine in 10-20 % of the samples of a few rounds; none is marked noisy.
+- **The user came back at 09:40.** The X1 series' fourth round saw input (354 events in its first run, then 5 minutes without 10 s idle twice): that run was retried and then skipped by the guard, not counted. I paused the series there. A8, X2, X1's fourth round and the regression round wait for the user to be away again; this section says what is still to run.
+- **Foreground:** 0 ms in front and 0 ms on a monitor in every run; the one run with input was not counted.
+- **Harness changes on this branch:**
+  - `reviewbig`'s stand-in works 60 s, not 8: a turn that ends before the desktop is up (the load's wait, the launch and the 25 s settle) leaves its tab Idle even when not shown, and the card never offers its review. With 8 s it failed again (both tabs Idle).
+  - `-GitStats`: every case's scratch supervisor with `KAAVA_GIT_STATS=1`, for X1's per-run git spawns by call.
+- **Results:** `%TEMP%\kaava-remeasure` (`perf-<series>\c<k>` for each round; `perf-newall`, `perf-x1all` gathered; `cpu-<series>.jsonl`; `series-<series>.log`).
+
+| # | Case | Budget | `0b4b474-hw` | `8c98829` | Head `7b04cd3` | Verdict |
+|---|---|---|---|---|---|---|
+| A1 supervisor | `spy`, 4 rounds, the three bins in one series | ≤ +0.4 | 3.08 (2.73-3.51) | 3.73 (3.64-3.77), +0.65 | **3.72** (3.54-4.37), **+0.64** | **FAIL** |
+| A1 UI | the same | ≤ +0.7 | 5.03 (4.42-5.30); uiCdp 4.93 | 5.73, +0.70; uiCdp 5.43 | **4.76** (4.71-5.51), **−0.27**; uiCdp 5.15 (**+0.22**) | **PASS** |
+| K7 | `pnpm k7` | main JS ≤ 190; CSS ≤ 50; each chunk within its cap | | 186.71; 46.29 | main JS **186.72**; CSS **46.29**; Peek 3.84 (was 3.47) of 6; CosBoard **3.00 / 3.00** | **PASS**, CosBoard at its cap |
+
+- **A1 supervisor:** the head and `8c98829` are level (3.72 against 3.73). So `3a0f38d` (a changed lead transcript looked at and read in one open) doesn't show at this resolution, and the gap to `0b4b474-hw` is +0.64 for both. Paired by round, the head against the baseline is +1.59, +0.16, +0.23, +0.96 (`8c98829`: +0.86, +0.34, +0.23, +1.04). The baseline's own spread (2.73-3.51) is most of that: without round 1 (the busiest, others 9.5 % on average), the head is +0.31 and `8c98829` +0.36. The overnight repeat's +0.44 sits in the same range. So A1's supervisor half is at the budget, give or take this PC's noise, on both bins; the gate needs more rounds than 4 to call, or a quieter machine.
+- **A8's grid, the overnight diagnosis corrected:** the fix lane found the forced layouts are the frame's own (the same count under `whole`), and the grid's cost was each tile frame rebuilding all its rows after a one-line scroll (the bullet above). Its re-measure is in the "still to run" list.
+- **Still to run (paused for the user):** A8 `peekgrid` against `whole` (4 rounds, the two bins), its trace round, and K2 `idle` (1 round).
+
 ---
 
 ## Size

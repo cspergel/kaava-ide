@@ -114,6 +114,16 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Phase 1's (`docs/hands-on/phase1.md`);
   - the Spy's H3, the tour's O4 and the forecaster's H-U2;
   - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
+- **The re-measure round: part done 2026-11-29 on `7b04cd3`** (after the X2, A1 and A8 fix lanes and the harness gaps; "before" `8c98829`). Each affected plan has its "Measured 2026-11-29 (re-measure round)" section; the method is the Spy plan's Task 13. It paused at 09:40 when the user came back: 0 ms in front and on a monitor, the one run with input not counted.
+  - **Pass:** A1 UI (−0.27; uiCdp +0.22), K7 (main JS 186.72 / 190; CosBoard 3.00 / 3 at its cap), CS6 supervisor (0.00 against `cosbase`), CS6 UI shown, CS8 at 60 tickets (first render 2.0 ms, re-render 1.3 ms, 460 nodes), CS9 (board p95 123 ms; questions panel 11 ms), SM1's wakeups (level from 4 to 40 subagents), V6's fixture's shell (1.6 ms) and cached opens (2.2 ms).
+  - **Fail:**
+    - **A1 supervisor** +0.64 (the head and `8c98829` level, so `3a0f38d` doesn't show; without the busiest round +0.31).
+    - **X1** supervisor +2.44, UI +0.31 (uiCdp +0.52), 3 rounds. The suspect (extra statuses on short-lived `repo-git` threads under `collide`) is ruled out: `collide` and `edits` start exactly the same git calls, 88 statuses a run each.
+    - **V6 at its fixture** (`reviewbig`, now running): cold 357-612 ms against 300, waiting on its four git reads of the large repository.
+    - **SM1** supervisor +0.33 with 40 subagents a lead against 4; the page's messages 2.45-2.5 a second against 2; K6 2 552 nodes under `smart40`.
+    - **V1 supervisor** +1.43 (3 rounds; the old bin −1.12 in the same series: this load's noise). CS6 UI hidden +0.08 by the letter.
+  - **Found:** the review load's turn-end git reads doubled on the head (8 `DiffNumstat`, 4 `LogCount` a run against 4 and 2), likely from `bdec888`.
+  - **Still to run** (needs the user away): A8 `peekgrid` against `whole` and its trace; X2 `idlebanner`; X1's fourth round; V6 light (`reviewlag`), C17 (`plantimeline`) and K2 (`idle`), one round each. `scripts\ui-perf.ps1` on this branch has `reviewbig`'s 60 s turn (with 8 s it failed again: a turn ending before the desktop is up leaves the tab Idle) and `-GitStats`.
 - **The overnight measuring round: done 2026-11-29 on `8c98829`.** Each plan's gate table has its "Measured 2026-11-29 (overnight round)" section; the conditions and the noise are in the Spy plan's Task 13. The PC was busier than last round (other agents' WSL and Python work), so each round waited for 30 s under 10 % CPU first, and the noisy rounds are named. 0 ms in front and 0 ms on a monitor in every run.
   - **Fixed and now passing:** U1 (supervisor −0.26, UI −0.09); A1 UI (+0.06); V6 light (cold p95 137 ms, seen before p95 9 ms).
   - **Pass (new cases):** C13 (`runidle`), C14 UI (strip hidden and shown), CS5 (`cosidle`), CS6 supervisor (0.00), CS8 at 12 tickets, U7's status-line half (p95 281 ms), V7's latency (p95 9 ms), C17 cached and its scrub.

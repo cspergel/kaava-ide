@@ -280,7 +280,10 @@ param(
   # A profiled pair (exactly two -Bin): each UI run's per-thread CPU of its own processes, the
   # WebView2 GPU and compositor threads included, sampled every -ThreadEvery s; and -Trace.
   [switch]$ProfiledPair,
-  [ValidateRange(1, 60)][int]$ThreadEvery = 5
+  [ValidateRange(1, 60)][int]$ThreadEvery = 5,
+  # Every case's scratch supervisor with KAAVA_GIT_STATS=1 (its git spawns on its stderr, by call),
+  # not only the cases that count them: X1's collide against edits, the repo hub's statuses per run.
+  [switch]$GitStats
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -732,7 +735,9 @@ $loads = @{
   reviewscrub = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = '--collide 0 --turn-every 60'; GitStats = $true }
   # V6's own fixture: a shell shown (tab 1) and one stand-in, its transcript 64 MiB, at its prompt in
   # review_load.py's large repository: its turn ends in a tab not shown, so it is Done (reviewable).
-  reviewbig = @{ Spec = 'idle,claude-session:1'; Sessions = 2; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--prefill-mib 64 --idle-after 8'; Large = $true; GitStats = $true }
+  # Its one turn lasts 60 s, so it ends after the desktop is up (the load's wait, the launch and the
+  # 25 s settle: about 40 s): a turn that ends before any client watches leaves the tab Idle, not Done.
+  reviewbig = @{ Spec = 'idle,claude-session:1'; Sessions = 2; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--prefill-mib 64 --idle-after 60'; Large = $true; GitStats = $true }
   # X2: collide's stand-ins (no flood), at their prompt once their edits are done, banners up.
   idlebanner = @{ Spec = 'claude-session:8'; Sessions = 8; Wait = 15; StandIn = 'claude-transcripts'; ClaudeDir = $true; Worktrees = $true; StandInArgs = "--collide $Collide --idle-after 10"; Wake = 'X2'; GitStats = $true }
   # A8's grid: whole's load, the preview grid on.
@@ -981,7 +986,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if (Test-Path (Join-Path $binDir 'spy-off.txt')) { $empty = Join-Path $run 'claude-empty'; New-Item -ItemType Directory -Force $empty | Out-Null; $env:KAAVA_CLAUDE_CONFIG_DIR = $empty }
     }
     # The cases that count git spawns: the scratch supervisor alone says each on its stderr.
-    if ($L.GitStats) { $env:KAAVA_GIT_STATS = '1' }
+    if ($L.GitStats -or $GitStats) { $env:KAAVA_GIT_STATS = '1' }
     $sup = Start-ScratchSupervisor $binDir $state $claude
     Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR, Env:KAAVA_GIT_STATS -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode

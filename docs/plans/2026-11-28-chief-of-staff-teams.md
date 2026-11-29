@@ -841,6 +841,31 @@ Main `8c98829`, bin `perftest-8c98829`; the conditions, noise record and folders
 - **K7's caps for this plan:** BuildMapGraph 4.93 / 5, CosBoard 2.99 / 3, cosFill 3.98 / 4, CosStart 4.61 / 6, teamShape 1.70 / 3, BuildMap 10.11 / 12, TeamBuilder 9.74 / 10, CosLog 0.76 / 3, CosSpend 0.97 / 6: all **PASS**, three at their cap.
 - **Results:** `%TEMP%\kaava-overnight\perf-newcpu` (`cosrun`), `perf-idlecases` (`cosidle`).
 
+### Measured 2026-11-29 (re-measure round)
+
+Main `7b04cd3`, bin `perftest-7b04cd3`; the method is the overnight round's (the Spy plan's Task 13, "Measured 2026-11-29 (re-measure round)"). These are the first runs of the cases added in `3a759d5`: `cosbase`, `cos60`, `coslag`, `smart4` and `smart40`, each 4 runs, with `cosrun` again beside `cosbase`. The head alone: CS6 and SM1 are each a pair of cases on one bin. None of these cases failed for a harness fault; the questions panel's selectors worked first time.
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| CS6 supervisor | `cosrun` against `cosbase` (the same load and driver, no lead reporting) | ≤ +0.05 | **0.00** against 0.00 (the shown half once 0.05) | **PASS** |
+| CS6 UI, board hidden | the same | +0.0 | 0.81 (0.67-1.82) against 0.73 (0.52-1.76): **+0.08** | **FAIL by the letter**; inside `cosbase`'s own spread |
+| CS6 UI, board shown | the same | ≤ +0.1 | 0.18 (0-0.99) against 0.73 (0.05-1.30): **−0.55** | **PASS** |
+| CS8 | `cos60`: a plan of 60 tickets, the leads reporting every 10 s | first render ≤ 50 ms; re-render ≤ 16 ms; DOM ≤ 900 | first render **1.7-2.0** ms; 33 re-renders, the slowest **1.3** ms; the graph's DOM **460** nodes (the chrome 1 138) | **PASS** |
+| CS9 board | `coslag`: a report line appended → the Graph view changed, 20 probes | p95 ≤ 1 s | median 113, the most **123** ms | **PASS** |
+| CS9 questions panel | `coslag`: a `kaava-questions` reply appended while the lead works → its turn end to the round shown, 20 probes | ≤ 300 ms | median 10, the most **11** ms | **PASS** |
+| SM1 supervisor | `smart40` (3 leads, 40 subagents each) against `smart4` (4 each), one call a second among them either way | ≤ +0.05 | 1.02 (0.94-1.07) against 0.68 (0.60-0.78): **+0.33** | **FAIL** |
+| SM1 wakeups | the same: the supervisor's switches over 60 s after the driver | proportional to report lines; 0 per subagent | 216-228 a second against 216-221: **level** (`tokio-rt-worker` 114-121, `pty-reader` 37-38, `claude-spy` 20-26, `fs-watch-spy` 5-14, `cos-watch` 0.08-0.10) | **PASS** |
+| SM1 messages to the page | the same | ≤ 2 a second | **2.45** (`smart40`) and **2.5** (`smart4`) | **FAIL**, both |
+| K6 under `smart40` | chrome DOM | ≤ 1 500 | **2 552** (`smart4` 826) | **FAIL** |
+
+- **CS6's hidden half:** `cosrun`'s 0.81 is `cosbase`'s 0.73 plus 0.08, and the runs pair up by conditions (both 1.76-1.82 in the same noisy round). So the leads' own cost with the board hidden is about 0.1 or less; what both halves pay is the pane's return after the board closes. The overnight round's "the hidden half costs more than the shown one" is the close and the pane's return, in both cases.
+- **SM1, likely cause:**
+  - **The supervisor's +0.33:** with 120 subagents the supervisor's switches stay level. So it isn't more wakeups; it's more work per wakeup: each lead's 40 subagent transcripts are tracked (seen, statted and listed) by the Spy, against 4. The Spy's thread switches a little more (21-26 against 20-22 a second). Smart mode's own reader (`spawn_facts`) isn't on a watch or timer, as built.
+  - **The page:** 120 subagents put 2 552 chrome nodes on the page (likely the rail's subagent rows: 826 with 12), and its UI is +0.55 (5.45 against 4.90). The messages are 2.45-2.5 a second in both cases, so they don't grow with the subagents; what the extra half a message a second over the cap is wasn't broken down by kind.
+  - **The next lever:** the rail's subagent rows capped or folded past a few per lead (the Spy plan's D2 rows), and the Spy's per-subagent tracking made lazy while "Show subagents" is off.
+- **CS8, against the overnight round:** CS8 at 12 tickets measured 1.0-1.1 ms. At 60 tickets the first render is 1.7-2.0 ms, far under 50.
+- **Results:** `%TEMP%\kaava-remeasure\perf-newall` (the smoke round's runs as r4, the three counted rounds as r1-r3), `series-smoke.log`, `series-newc.log`.
+
 ## Part S: Smart mode (a later phase, estimated separately)
 
 **The user's ask (2026-11-28):** the user designates several team leads. Each lead then picks, on its own, whatever agents, models and efforts it judges right per task, for the fewest tokens at the accuracy the task's specificity needs.
