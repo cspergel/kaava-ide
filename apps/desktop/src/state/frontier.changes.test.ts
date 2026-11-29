@@ -47,6 +47,11 @@ describe('a plan after change requests', () => {
     expect(g.columns.flatMap((c) => c.cards).map((c) => c.id)).not.toContain('T07');
     expect(ids(g).ready).not.toContain('T08');
     expect(g.ready).toEqual(['T05', 'T09', 'T10']);
+    // A frontier that doesn't list it (a supervisor from before CM-A1) and calls it ready: still never Ready.
+    const old = view(plan, { ...fr, cancelled: [], waits_on_cancelled: [], ready: [...fr.ready, 'T07'] });
+    expect(old.columns.flatMap((c) => c.cards).map((c) => c.id)).not.toContain('T07');
+    expect(old.cancelled.map((t) => t.id)).toEqual(['T04', 'T07']);
+    expect(card(old, 'T08').marks).toEqual(['waits on cancelled T07']);
   });
 
   it('never makes a reopened ticket Merged, whatever its old merge commit', () => {
