@@ -2,7 +2,8 @@
 //! readers never type into a tab, and name no `/model` or `/effort`), CS2 (they write nothing: no
 //! file is created, written, moved or removed by `src/cos/`), CS3 (their git is git.rs's two
 //! read-only plumbing calls, nothing else). Each over the non-test code of `src/cos/` (a file up to
-//! its `#[cfg(test)]`, `tests.rs` left out), so a later change that types or writes fails here.
+//! its `#[cfg(test)]`, `tests.rs` and `change_tests.rs` left out), so a later change that types or
+//! writes fails here.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ fn sources() -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(&dir).unwrap().flatten() {
         let p = e.path();
-        if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "tests.rs") {
+        if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "tests.rs" && n != "change_tests.rs") {
             let text = std::fs::read_to_string(&p).unwrap();
             let code = text.split("#[cfg(test)]").next().unwrap_or_default().to_owned();
             out.push((p, code));

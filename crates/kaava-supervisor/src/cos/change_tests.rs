@@ -266,6 +266,78 @@ fn a_bad_index_or_look_entry_is_never_half_read() {
     assert_eq!((l.screen.as_str(), l.mockup_found, l.shot_found, l.verdict, l.notes.len()), ("login", false, false, kaava_ipc::cos::LookVerdict::Unknown, 1));
 }
 
+/// The damaged copies of `text` a fuzz pass reads: every cut, and `n` single flipped bytes.
+fn damaged(text: &str, n: usize, mut seed: u64) -> Vec<Vec<u8>> {
+    let b = text.as_bytes();
+    let mut out: Vec<Vec<u8>> = (0..b.len()).step_by(3).map(|c| b[..c].to_vec()).collect();
+    for _ in 0..n {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let mut v = b.to_vec();
+        let i = (seed as usize) % v.len();
+        v[i] = (seed >> 32) as u8;
+        out.push(v);
+    }
+    out
+}
+
+/// CM4's fuzz pass (CM-A8): the mockups index, the review block's look and scores, the change
+/// report lines, a spec's front matter and shot names, cut and flipped: never a panic, and nothing
+/// invented: only the screens and files the damaged text names, at most 12 notes a screen, every score 1-5, every
+/// change id a `C<n>`, every list within its cap.
+#[test]
+fn a_damaged_look_or_change_file_never_invents() {
+    // The index.
+    let d = tempfile::tempdir().unwrap();
+    let idx = include_str!("../../../kaava-ipc/fixtures/cos_mockups_index.md");
+    let mut headers = look::Headers::default();
+    for v in damaged(idx, 600, 0x1234_5678_9abc_def1) {
+        let text = String::from_utf8_lossy(&v).into_owned();
+        write(d.path(), "mockups/index.md", &text);
+        let (m, e) = look::index(d.path(), &mut headers);
+        assert!(m.is_empty() || e.is_none());
+        assert!(m.len() <= kaava_ipc::cos::MAX_MOCKUPS);
+        for x in &m {
+            assert!(crate::mockups::plain_rel(&x.file) && text.contains(&x.screen) && text.contains(&x.file) && x.missing && x.bytes == 0, "{x:?}");
+        }
+    }
+    // The review block.
+    let review = include_str!("../../../kaava-ipc/fixtures/cos_review_look.md");
+    for v in damaged(review, 1500, 0x0bad_cafe_f00d_d00d) {
+        let text = String::from_utf8_lossy(&v).into_owned();
+        if let Ok(b) = blocks::review_full(&text, "spec") {
+            for l in &b.look {
+                assert!(text.contains(&l.screen) && l.notes.len() <= kaava_ipc::cos::MAX_LOOK_NOTES, "{l:?}");
+                assert!(l.notes.iter().all(|n| !n.text.is_empty() && n.text.chars().count() <= kaava_ipc::cos::MAX_LOOK_NOTE_CHARS + 1));
+            }
+            assert!(b.scores.iter().flat_map(|s| &s.criteria).all(|c| (1..=5).contains(&c.score)));
+        }
+    }
+    // The report lines.
+    for line in include_str!("../../../kaava-ipc/fixtures/cos_change_reports.jsonl").lines() {
+        for v in damaged(line, 300, 0x5555_aaaa_1234_4321) {
+            if let Some(l) = reports::parse_line(&v) {
+                assert!(l.change.as_deref().is_none_or(crate::build_plan::change_id));
+                assert!(l.criteria.iter().all(|c| (1..=5).contains(&c.score)) && l.criteria.len() <= reports::CRITERIA_MAX);
+                assert!(l.reopened.len() <= reports::IDS_MAX && l.added.len() <= reports::IDS_MAX && l.cancelled.len() <= reports::IDS_MAX);
+                assert!(l.rev.is_none_or(|r| r >= 1));
+            }
+        }
+    }
+    // A spec's front matter and shot names.
+    for v in damaged("---\nrev: 2\nat: 2026-11-29\nchange: C1\n---\n# Spec\n", 500, 0x1111_2222_3333_4444) {
+        if let Some(fm) = specrev::front_matter(&String::from_utf8_lossy(&v)) {
+            assert!(specrev::get(&fm, "rev").and_then(specrev::rev_word).is_none_or(|r| r >= 1));
+        }
+    }
+    for v in damaged("themes.T05.20261129-1402.png", 500, 0x9999_8888_7777_6666) {
+        if let Some((s, t, wall)) = look::shot_name(&String::from_utf8_lossy(&v)) {
+            assert!(!s.is_empty() && t.as_deref().is_none_or(|t| !t.is_empty()) && wall >= 0);
+        }
+    }
+}
+
 /// CS12 kept: a change record's words are read for its front matter only, and nothing of them is
 /// in the message.
 #[test]

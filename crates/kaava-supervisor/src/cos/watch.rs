@@ -3,8 +3,10 @@
 //! read-only, and the result sent to its watchers.
 //!
 //! - **Never recursive:** one watch per folder the readers look in (the folder, each goal and its
-//!   `tickets\`, `reports\` and `reviews\`, `log\`, `log\retros\`, `context\`), each on its own
-//!   entries; only `.md` and `.jsonl` names wake a read, and a folder's name coming or going
+//!   `tickets\`, `reports\`, `reviews\`, `spec-revs\` and `changes\`, `log\`, `log\retros\`,
+//!   `context\`, and the change-request plan's `mockups\` and `shots\`), each on its own entries;
+//!   only `.md` and `.jsonl` names (and in `mockups\` and `shots\` an image's or HTML file's name:
+//!   its header only is read) wake a read, and a folder's name coming or going
 //!   re-arms the watches. Until the folder exists, its nearest existing parent's folder names are
 //!   watched for it to appear. `docs\`'s plan file names wake a read too (the plan's tickets).
 //! - **Coalesced, at most 2 a second:** a change arms a build [`SETTLE`] later, never sooner than
