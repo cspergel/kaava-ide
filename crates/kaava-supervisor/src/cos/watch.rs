@@ -208,7 +208,26 @@ impl CosHub {
                 cache.spec_known = s.exec(move |db| crate::state::mockups::spec_revs(db, &k)).unwrap_or_default();
             }
         }
+        // And the look history (CM-A3).
+        if !cache.look_loaded {
+            cache.look_loaded = true;
+            if let Some(s) = &self.store {
+                let k = key.to_owned();
+                cache.look_known = s.exec(move |db| crate::state::mockups::look_rows(db, &k)).unwrap_or_default();
+            }
+        }
         let (mut state, runs) = super::build(&inputs, cache);
+        let looks = std::mem::take(&mut cache.look_seen);
+        if !looks.is_empty()
+            && let Some(s) = &self.store
+        {
+            let k = key.to_owned();
+            s.submit(move |db| {
+                if let Err(e) = crate::state::mockups::note_look(db, &k, &looks) {
+                    eprintln!("a look history row was not noted: {e:#}");
+                }
+            });
+        }
         let seen = std::mem::take(&mut cache.spec_seen);
         if !seen.is_empty()
             && let Some(s) = &self.store
@@ -656,6 +675,22 @@ impl CosHub {
             let d = root.join(shared);
             if d.is_dir() {
                 add(&d, false, Box::new(files));
+            }
+        }
+        // The mockups and the shots (the change-request plan, §3.3): the index and each image's name
+        // wake a build (its header only is read, CM6; the inbox's copies are confirmed then).
+        for d in ["mockups", "shots"] {
+            let p = root.join(d);
+            if p.is_dir() {
+                add(
+                    &p,
+                    false,
+                    Box::new(|rel: &str| {
+                        let l = rel.to_ascii_lowercase();
+                        let image = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".html", ".htm"].iter().any(|e| l.ends_with(e));
+                        if !rel.contains(['\\', '/']) && (image || l.ends_with(".md")) { FILE } else { 0 }
+                    }),
+                );
             }
         }
         let retros = root.join("log").join("retros");

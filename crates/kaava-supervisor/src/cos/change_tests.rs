@@ -52,7 +52,43 @@ pub(super) fn project() -> tempfile::TempDir {
     write(r, &format!("{G}/reports/kaava-ui-lead.jsonl"), &(lines[5..].join("\n") + "\n"));
     write(r, "docs/cos/offline-reading/spec.md", "---\nrev: 3\n---\n# Spec\n");
     write(r, "docs/cos/offline-reading/spec-revs/rev-1.md", "# Spec, edited after it was frozen\n");
+    // The mockups (CM-A3): the index, each file at the contract's size with a header of its pixel
+    // size; the login mockup's file is missing.
+    write(r, "docs/cos/mockups/index.md", include_str!("../../../kaava-ipc/fixtures/cos_mockups_index.md"));
+    sized(r, "docs/cos/mockups/2026-11-29-themes.png", &png(1536, 1024), 1_258_291);
+    sized(r, "docs/cos/mockups/2026-11-28-themes.png", &png(1536, 1024), 1_190_112);
+    sized(r, "docs/cos/mockups/2026-11-28-settings.png", &png(1536, 1024), 1_302_114);
+    sized(r, "docs/cos/mockups/2026-11-28-account-narrow.html", b"<!doctype html><html><body>", 38_912);
+    // The shots, by name; one unnamed; a file that is no image (the lead's .gitignore).
+    for n in ["themes.T05.20261129-1402.png", "settings.na.20261128-1600.png", "themes.T05.20261128-1100.png"] {
+        sized(r, &format!("docs/cos/shots/{n}"), &png(1440, 900), 4096);
+    }
+    write(r, "docs/cos/shots/notes.png", "not a png");
+    write(r, "docs/cos/shots/.gitignore", "*\n");
+    // The reviews: the Spec review's block with its Look list and look score, the Standards
+    // review's with its finding and usability score; both written at the contract's time.
+    write(r, &format!("{G}/reviews/spec.md"), include_str!("../../../kaava-ipc/fixtures/cos_review_look.md"));
+    let std = &want_goal("settings-page")["reviews"]["standards"];
+    let block = serde_json::json!({ "axis": "standards", "findings": std["findings"], "summary": std["summary"], "scores": std["scores"] });
+    write(r, &format!("{G}/reviews/standards.md"), &format!("# Standards\n\n```kaava-review\n{block}\n```\n"));
+    for f in ["spec", "standards"] {
+        let p = r.join(G.replace('/', "\\")).join("reviews").join(format!("{f}.md"));
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_795_965_000_000)).unwrap();
+    }
     d
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    crate::mockups::image::tests::png(w, h)
+}
+
+/// A file of `len` bytes that starts with `head`.
+fn sized(root: &Path, rel: &str, head: &[u8], len: usize) {
+    let mut b = head.to_vec();
+    b.resize(len, 0);
+    let p = root.join(rel.replace('/', "\\"));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, b).unwrap();
 }
 
 pub(super) fn build_it(dir: &Path, cache: &mut Cache) -> CosState {
@@ -143,6 +179,91 @@ fn a_change_waits_until_answered_and_mismatches_are_shown() {
     let v = |x: &[&str]| x.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(m("C2"), [("added".to_owned(), 1, 2, v(&["T12", "T77"])), ("cancelled".to_owned(), 0, 1, v(&["T09"]))]);
     assert_eq!(m("C5"), [("added".to_owned(), 1, 0, v(&[])), ("cancelled".to_owned(), 1, 0, v(&[]))]);
+}
+
+/// CM-A3: the mockups index, the shots (newest first, unnamed last, paired and marked when taken
+/// before their screen's mockup), the reviews with their Look row (files found or not) and
+/// scores, and the look history (an earlier review's row from Kaava's record, then this one's),
+/// exactly as the contract's `cos_changes` says. A shot's time is its name's, read as this PC's
+/// local time.
+#[test]
+fn the_mockups_shots_and_look_are_read_as_the_contract_says() {
+    let d = project();
+    let mut cache = Cache { spec_known_loaded: true, look_loaded: true, ..Cache::default() };
+    cache.look_known.push(look::Row { goal: "settings-page".into(), screen: "themes".into(), mockup: Some("mockups/2026-11-28-themes.png".into()), at: 1_795_881_600_000, rev: Some(1), verdict: kaava_ipc::cos::LookVerdict::Differs, notes: 5, look: None, usability: None });
+    let s = build_it(d.path(), &mut cache);
+    let want = contract();
+    assert_eq!(serde_json::to_value(&s.mockups).unwrap(), want["mockups"]);
+    assert!(s.mockups_error.is_none());
+    let mut shots = want["shots"].clone();
+    for sh in shots.as_array_mut().unwrap() {
+        if let Some(at) = sh["at"].as_i64() {
+            sh["at"] = serde_json::json!(look::local_to_unix(at));
+        }
+    }
+    assert_eq!(serde_json::to_value(&s.shots).unwrap(), shots);
+    let g = goal(&s, "settings-page");
+    let wg = want_goal("settings-page");
+    assert_eq!(serde_json::to_value(&g.reviews).unwrap(), wg["reviews"]);
+    assert_eq!(serde_json::to_value(&g.look_history).unwrap(), wg["look_history"]);
+    // This review's rows are to be recorded (the earlier one was Kaava's already); a second build
+    // of the same review makes none.
+    assert_eq!(cache.look_seen.iter().map(|r| r.screen.as_str()).collect::<Vec<_>>(), ["themes", "settings"], "no_shot is no point");
+    cache.look_seen.clear();
+    build_it(d.path(), &mut cache);
+    assert!(cache.look_seen.is_empty());
+}
+
+/// CM6: a mockup or shot costs one header read (at most 32 bytes) per size and time: a second
+/// build reads no header again; a new shot costs one.
+#[test]
+fn an_image_costs_one_header_read() {
+    let d = project();
+    let mut cache = Cache { spec_known_loaded: true, look_loaded: true, ..Cache::default() };
+    build_it(d.path(), &mut cache);
+    // Three PNG mockups and four .png shots (the HTML mockup and the missing one need none).
+    assert_eq!(cache.headers.reads, 7);
+    assert!(cache.headers.bytes <= 7 * 32, "{}", cache.headers.bytes);
+    build_it(d.path(), &mut cache);
+    assert_eq!(cache.headers.reads, 7, "nothing read again");
+    sized(d.path(), "docs/cos/shots/themes.T06.20261130-0900.png", &png(800, 600), 1 << 20);
+    let s = build_it(d.path(), &mut cache);
+    assert_eq!(cache.headers.reads, 8);
+    assert_eq!((s.shots[0].file.as_str(), s.shots[0].w, s.shots[0].h), ("shots/themes.T06.20261130-0900.png", Some(800), Some(600)));
+}
+
+/// CM4 and CM10 on the index: a bad block is named and nothing of it is shown; an entry with no
+/// screen or a file outside the folder is left out; a review's `look` entry with no verdict or
+/// screen is left out, a note with no text too; a file the review names that isn't there is not
+/// found, never matched to another.
+#[test]
+fn a_bad_index_or_look_entry_is_never_half_read() {
+    let d = project();
+    let r = d.path();
+    write(r, "docs/cos/mockups/index.md", "# Mockups\n\n```kaava-mockups\n{ \"v\": 1, \"mockups\": [\n  { \"screen\": \"themes\" \"file\": \"mockups/a.png\" }\n]}\n```\n");
+    let mut cache = Cache { spec_known_loaded: true, look_loaded: true, ..Cache::default() };
+    let s = build_it(r, &mut cache);
+    assert!(s.mockups.is_empty());
+    let e = s.mockups_error.unwrap();
+    assert_eq!(e.line, Some(5), "the bad entry's line in the file: {e:?}");
+    assert!(e.message.contains("expected `,` or `}`"), "{e:?}");
+    write(r, "docs/cos/mockups/index.md", "```kaava-mockups\n{\"mockups\": [{\"file\": \"mockups/a.png\"}, {\"screen\": \"x\", \"file\": \"../secret.png\"}, {\"screen\": \"y\", \"file\": \"mockups/2026-11-28-settings.png\", \"superseded_by\": \"mockups/z.png\"}]}\n```\n");
+    let s = build_it(r, &mut cache);
+    assert_eq!(s.mockups.iter().map(|m| (m.screen.as_str(), m.current)).collect::<Vec<_>>(), [("y", false)]);
+    write(r, "docs/cos/mockups/index.md", "no block here\n");
+    assert_eq!(build_it(r, &mut cache).mockups_error.unwrap().message, "no ```kaava-mockups block");
+    write(
+        r,
+        &format!("{G}/reviews/spec.md"),
+        "```kaava-review\n{\"axis\": \"spec\", \"look\": [{\"screen\": \"themes\"}, {\"verdict\": \"close\"}, {\"screen\": \"login\", \"mockup\": \"mockups/2026-11-27-login.png\", \"shot\": \"../../x.png\", \"verdict\": \"sparkles\", \"notes\": [{\"severity\": \"high\"}, {\"text\": \"one\"}]}], \"scores\": [{\"axis\": \"look\", \"criteria\": []}]}\n```\n",
+    );
+    let s = build_it(r, &mut cache);
+    let g = goal(&s, "settings-page");
+    let spec = g.reviews.spec.as_ref().unwrap();
+    assert!(spec.error.is_none() && spec.scores.is_empty(), "{spec:?}");
+    assert_eq!(g.reviews.look.len(), 1);
+    let l = &g.reviews.look[0];
+    assert_eq!((l.screen.as_str(), l.mockup_found, l.shot_found, l.verdict, l.notes.len()), ("login", false, false, kaava_ipc::cos::LookVerdict::Unknown, 1));
 }
 
 /// CS12 kept: a change record's words are read for its front matter only, and nothing of them is

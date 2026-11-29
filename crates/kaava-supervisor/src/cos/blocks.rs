@@ -3,7 +3,8 @@
 //! newest block of its fence in its text, strict JSON, checked whole: a bad block is ignored and
 //! named ([`BlockError`]), never half-read (CS4).
 
-use kaava_ipc::cos::{BlockError, Finding, MAX_FINDINGS, MAX_QUESTION_CHARS, MAX_QUESTIONS, Offer, OfferKind, OfferSource, QuestionsBlock, Severity};
+use kaava_ipc::cos::{BlockError, Finding, LookNote, LookPair, LookVerdict, MAX_FINDINGS, MAX_LOOK_NOTE_CHARS, MAX_LOOK_NOTES, MAX_LOOK_SCREENS, MAX_QUESTION_CHARS, MAX_QUESTIONS, Offer, OfferKind, OfferSource, QuestionsBlock, ReviewScore, ScoreAxis, Severity};
+use serde_json::Value;
 use serde::Deserialize;
 
 /// The newest block of `fence` (its opening line starts with it, then ends or has white space)
@@ -68,6 +69,12 @@ struct RawReview {
     findings: Vec<RawFinding>,
     #[serde(default)]
     summary: Option<String>,
+    // The change-request plan's additions (§3.5, "Decided 2026-11-29"): read entry by entry, so a
+    // bad one is left out and the block is still read; not a list, none.
+    #[serde(default)]
+    look: Option<Value>,
+    #[serde(default)]
+    scores: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +91,29 @@ struct RawFinding {
 /// (the rest counted), and its summary; or why its block was not read. `axis` is the file's own
 /// (`standards` or `spec`): a block that names the other axis is refused, never moved.
 pub fn review(text: &str, axis: &str) -> Result<(Vec<Finding>, u32, Option<String>), BlockError> {
+    review_full(text, axis).map(|r| (r.findings, r.more, r.summary))
+}
+
+/// A review block whole: [`review`]'s, and the change-request plan's `look` list (§3.5) and
+/// `scores` ("Decided 2026-11-29").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewBlock {
+    pub findings: Vec<Finding>,
+    pub more: u32,
+    pub summary: Option<String>,
+    /// Each screen's pair as the reviewer wrote it (its files' `found` are the caller's to check).
+    pub look: Vec<LookPair>,
+    pub scores: Vec<ReviewScore>,
+}
+
+/// The most scores a block keeps (a look and a usability score for each of the most screens).
+pub const MAX_SCORES: usize = 2 * MAX_LOOK_SCREENS;
+
+/// As [`review`], with the `look` list and the `scores`. A `look` entry with no screen or no
+/// verdict, a note with no text, a score with no screen: left out, never guessed. At most
+/// [`MAX_LOOK_SCREENS`] screens and [`MAX_LOOK_NOTES`] notes each (the rest counted in `more`),
+/// [`MAX_LOOK_NOTE_CHARS`] characters a note.
+pub fn review_full(text: &str, axis: &str) -> Result<ReviewBlock, BlockError> {
     let Some((body, at)) = newest(text, kaava_ipc::cos::REVIEW_FENCE) else { return Err(BlockError { line: None, message: "no ```kaava-review block".into() }) };
     let r: RawReview = serde_json::from_str(&body).map_err(|e| json_error(&e, at))?;
     if r.axis.trim() != axis {
@@ -97,7 +127,43 @@ pub fn review(text: &str, axis: &str) -> Result<(Vec<Finding>, u32, Option<Strin
         .map(|f| Finding { severity: f.severity, file: f.file.filter(|s| !s.trim().is_empty()), line: f.line, text: cap(f.text.trim(), 600) })
         .filter(|f| !f.text.is_empty())
         .collect();
-    Ok((findings, more, r.summary.map(|s| cap(s.trim(), 400)).filter(|s| !s.is_empty())))
+    let look = r.look.as_ref().and_then(Value::as_array).map(|a| a.iter().filter_map(look_pair).take(MAX_LOOK_SCREENS).collect()).unwrap_or_default();
+    let scores = r.scores.as_ref().and_then(Value::as_array).map(|a| a.iter().filter_map(score).take(MAX_SCORES).collect()).unwrap_or_default();
+    Ok(ReviewBlock { findings, more, summary: r.summary.map(|s| cap(s.trim(), 400)).filter(|s| !s.is_empty()), look, scores })
+}
+
+/// A short word of a block (a screen, an area, a ticket): one line, at most 64 characters.
+fn word(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 64 && !s.contains(['\n', '\r'])).map(str::to_owned)
+}
+
+/// A file path a block names, as written (one line, at most 400 characters).
+fn path(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 400 && !s.contains(['\n', '\r'])).map(str::to_owned)
+}
+
+fn look_pair(v: &Value) -> Option<LookPair> {
+    let screen = word(v.get("screen"))?;
+    let verdict: LookVerdict = serde_json::from_value(v.get("verdict")?.clone()).ok()?;
+    let notes_in: &[Value] = v.get("notes").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let notes: Vec<LookNote> = notes_in
+        .iter()
+        .filter_map(|n| {
+            let text = n.get("text")?.as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let severity = n.get("severity").map_or(Severity::Unknown, |s| serde_json::from_value(s.clone()).unwrap_or(Severity::Unknown));
+            Some(LookNote { severity, area: word(n.get("area")), text: cap(text, MAX_LOOK_NOTE_CHARS), ticket: word(n.get("ticket")) })
+        })
+        .collect();
+    let more = notes.len().saturating_sub(MAX_LOOK_NOTES) as u32;
+    Some(LookPair { screen, mockup: path(v.get("mockup")), mockup_found: false, shot: path(v.get("shot")), shot_found: false, verdict, notes: notes.into_iter().take(MAX_LOOK_NOTES).collect(), more })
+}
+
+fn score(v: &Value) -> Option<ReviewScore> {
+    let axis: ScoreAxis = serde_json::from_value(v.get("axis")?.clone()).ok()?;
+    Some(ReviewScore { axis, screen: word(v.get("screen"))?, criteria: super::reports::criteria(v.get("criteria")) })
 }
 
 #[derive(Deserialize)]

@@ -7,7 +7,10 @@
 use anyhow::{Context, Result};
 use rusqlite::params;
 
+use kaava_ipc::cos::LookVerdict;
+
 use super::Db;
+pub use crate::cos::look::Row;
 
 /// Kaava's first hash of each frozen spec revision of project `project`: `(goal, rev, sha256)`.
 pub fn spec_revs(db: &mut Db, project: &str) -> Result<Vec<(String, u32, String)>> {
@@ -27,9 +30,63 @@ pub fn note_spec_revs(db: &mut Db, project: &str, rows: &[(String, u32, String)]
     Ok(())
 }
 
+/// The word `look_history` keeps for a verdict.
+fn verdict_word(v: LookVerdict) -> String {
+    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into())
+}
+
+/// Project `project`'s look history rows, oldest first (at most 20 a screen are shown; 4096 read).
+pub fn look_rows(db: &mut Db, project: &str) -> Result<Vec<Row>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT goal, screen, mockup, at, rev, verdict, notes, look_total, look_n, usability_total, usability_n FROM look_history WHERE project = ?1 ORDER BY at, rowid LIMIT 4096",
+    )?;
+    let n = |v: Option<i64>| v.and_then(|v| u32::try_from(v).ok());
+    let rows = stmt.query_map([project], |r| {
+        Ok(Row {
+            goal: r.get(0)?,
+            screen: r.get(1)?,
+            mockup: r.get(2)?,
+            at: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+            rev: n(r.get(4)?),
+            verdict: serde_json::from_value(serde_json::Value::String(r.get(5)?)).unwrap_or(LookVerdict::Unknown),
+            notes: n(r.get(6)?).unwrap_or(0),
+            look: n(r.get(7)?).zip(n(r.get(8)?)),
+            usability: n(r.get(9)?).zip(n(r.get(10)?)),
+        })
+    })?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// Records look history rows (a row already there for its goal, screen and time stays).
+pub fn note_look(db: &mut Db, project: &str, rows: &[Row]) -> Result<()> {
+    let tx = db.conn().transaction()?;
+    for r in rows {
+        tx.execute(
+            "INSERT OR IGNORE INTO look_history (project, goal, screen, mockup, at, rev, verdict, notes, look_total, look_n, usability_total, usability_n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![project, r.goal, r.screen, r.mockup, r.at as i64, r.rev, verdict_word(r.verdict), r.notes, r.look.map(|x| x.0), r.look.map(|x| x.1), r.usability.map(|x| x.0), r.usability.map(|x| x.1)],
+        )
+        .context("note a look history row")?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §2.8: the look history's rows come back as written (counts and words only), a repeat of a
+    /// goal's screen at the same time is no second row, and a project sees only its own.
+    #[test]
+    fn look_rows_are_kept_as_counts() {
+        let (_d, mut db) = db();
+        let row = |screen: &str, at: u64| Row { goal: "g".into(), screen: screen.into(), mockup: Some("mockups/a.png".into()), at, rev: Some(2), verdict: LookVerdict::Close, notes: 2, look: Some((20, 5)), usability: None };
+        note_look(&mut db, "C:\\a", &[row("themes", 5), row("settings", 5)]).unwrap();
+        note_look(&mut db, "C:\\a", &[Row { notes: 9, ..row("themes", 5) }]).unwrap();
+        let got = look_rows(&mut db, "C:\\a").unwrap();
+        assert_eq!(got, [row("themes", 5), row("settings", 5)]);
+        assert!(look_rows(&mut db, "C:\\b").unwrap().is_empty());
+    }
 
     fn db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();
