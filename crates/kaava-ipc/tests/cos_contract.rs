@@ -138,6 +138,7 @@ fn full() -> CosState {
         merges: vec![merge("T01", "worktree-agent-a1", Some(0)), merge("T02", "worktree-agent-a2", Some(2)), merge("T03", "worktree-agent-a3", None)],
         effect: vec![LeewayEffect { level: Leeway::Plan, runs: 3, median_merge_ms: Some(2_280_000), tickets: 21, tokens: Some(2_940_000), est: true, reworked: 2, findings: 5 }],
         root: None,
+        known_goals: vec![],
     }
 }
 
@@ -193,6 +194,7 @@ fn server(name: &str) -> ServerMsg {
                 merges: vec![],
                 effect: vec![],
                 root: None,
+                known_goals: vec![],
             }),
         },
         "questions_reply" => {
@@ -404,6 +406,12 @@ fn the_role_bodies_fixture_holds_its_shape() {
     for k in ["merger", "team_lead"] {
         assert!(body(k).contains("When a tool is denied") && body(k).contains("\"blocked\"") && body(k).contains("\"ack\": true"), "{k}");
     }
+    // E2E run 4: auto mode denied the merger's merges and the worktree guard refused compound and
+    // heredoc commands; a refused command is never run again without the user's answer.
+    for k in ["merger", "implementer"] {
+        assert!(body(k).contains("no heredocs, no `&&` chains") && body(k).to_lowercase().contains("never run a refused command again"), "{k}");
+    }
+    assert!(body("team_lead").contains("never re-run a refused command"));
     for k in ["leeway: ask", "leeway: plan", "leeway: goal"] {
         assert!(body(k).contains("The line that answers it repeats the same \"id\""), "{k}");
     }

@@ -28,7 +28,7 @@ import { cosOf, goalOf, say } from '../state/cosView';
 import { checkFrontier, graphView, v2Tasks, type GraphCard } from '../state/frontier';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
-import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
+import { approvedTeam, fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { cosStyles } from './cos-css';
 import { clockTime } from './names';
 import { rectOf } from './Popover';
@@ -84,7 +84,8 @@ export function GraphView(p: GraphProps): JSX.Element {
   const fr = useMemo(() => checkFrontier(p.frontier), [p.frontier]);
   // Smart mode's Spend view (Part S): its own chunk, once a lead reports spawns or a saved lead is Smart.
   const [Spend, setSpend] = useState<typeof import('./CosSpend').CosSpend | null>(null);
-  const spends = !!goal?.reports.some((r) => 'spend' in r) || !!teamOf(p.runs, folder)?.spec.teams.some((n) => n.models === 'smart');
+  const team = approvedTeam(p.runs, folder);
+  const spends = !!goal?.reports.some((r) => 'spend' in r) || !!team && [team.lead, ...team.teams].some((n) => n.models === 'smart');
   useEffect(() => void (spends && !Spend && import('./CosSpend').then((m) => setSpend(() => m.CosSpend))), [spends]);
   if (!tasks || !fr) return <p class="note">This plan's graph can't be read (a newer or damaged message). Nothing is shown rather than a guess.</p>;
   const g = graphView(p.plan, tasks, fr, {

@@ -141,7 +141,7 @@ export function AgentFiles(p: Props): JSX.Element {
             type="button"
             class="btn btn-quiet"
             disabled={preview.files.length === 0 && !preview.setting && !preview.mirror?.files.length}
-            onClick={() => send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })), ...(preview.mirror ? { mirror_files: preview.mirror.files.map((f) => ({ file: f.file, text: f.text })) } : {}) })}
+            onClick={() => (preview.undo === undefined && (link.approved.value = { folder, spec, at: Date.now() }), send({ type: 'agent_files_write', token: preview.token, files: preview.files.map((f) => ({ file: f.file, text: f.text })), ...(preview.mirror ? { mirror_files: preview.mirror.files.map((f) => ({ file: f.file, text: f.text })) } : {}) }))}
           >
             Approve
           </button>

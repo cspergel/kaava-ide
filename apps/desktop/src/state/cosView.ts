@@ -137,6 +137,8 @@ export interface CosState {
   offers: Offer[];
   merges: MergeCheck[];
   effect: LeewayEffect[];
+  /** Every goal Kaava has read in the project (its own record; E2E run 4), by folder name. */
+  known_goals: string[];
 }
 
 type O = Record<string, unknown>;
@@ -227,11 +229,12 @@ export function checkCos(raw: unknown): CosState | null {
   const effect = list(raw.effect, (e) =>
     isObj(e) && LEEWAYS.includes(e.level as Leeway) && n(e.runs) && opt(e.median_merge_ms, n) && n(e.tickets) && opt(e.tokens, n) && optB(e.est) && n(e.reworked) && n(e.findings) ? ({ ...e, est: e.est === true } as unknown as LeewayEffect) : null,
   );
-  if (!pack || !goals || !offers || !merges || !effect) return null;
+  if (!pack || !goals || !offers || !merges || !effect || !strs(raw.known_goals)) return null;
   return {
     project: raw.project, folder: raw.folder, found: raw.found === true, at: raw.at,
     settings: { heartbeat_min: s.heartbeat_min, ...(s.leeway ? { leeway: s.leeway as Leeway } : {}) },
     goals, log: { ...(log as unknown as LogLint), index: log.index === true, retros: (log.retros as number | undefined) ?? 0 }, pack, offers, merges, effect,
+    known_goals: (raw.known_goals as string[] | undefined) ?? [],
   };
 }
 

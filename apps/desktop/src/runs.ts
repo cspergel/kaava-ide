@@ -283,6 +283,8 @@ export const runsLink = {
   /** The Chief of Staff sheet, open for a project, or not; and its questions panel's last read. */
   cos: signal<CosOpen | null>(null),
   questions: signal<QuestionsReply | null>(null),
+  /** The team whose agent files were last approved, and for which folder (kept with no Save: E2E run 4). */
+  approved: signal<{ folder: string; spec: TeamSpec; at: number } | null>(null),
   /** The supervisor lists FEATURE_SMART; and its last `spawn_facts` (the Spend view checks it). */
   smartOn: signal(false),
   spawns: signal<Record<string, unknown> | null>(null),

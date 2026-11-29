@@ -51,6 +51,17 @@ impl Facts {
         [self.link_cwd.as_deref(), self.start_cwd.as_deref(), self.own_worktree.as_deref()].into_iter().flatten().find_map(|f| claude_agent::worktree::worktree_home(Path::new(f)).map(|h| h.top).filter(|t| t.is_dir()))
     }
 
+    /// A Chief of Staff lead's worktree (E2E run 4): [`Self::worktree`], else the one its
+    /// transcript at `transcript` last named, still there. A lead ended by `/exit` had its link and
+    /// its transcript moved to the main checkout (its start folder too, for `claude --worktree`
+    /// typed there), and its review read the main checkout's uncommitted files.
+    pub fn lead_worktree(&self, transcript: Option<&Path>) -> Option<PathBuf> {
+        self.worktree().or_else(|| {
+            let named = claude_agent::locate::worktree_path(transcript?)?;
+            claude_agent::worktree::worktree_home(Path::new(&named)).map(|h| h.top).filter(|t| t.is_dir())
+        })
+    }
+
     /// Its transcript, found in Claude's folder (read-only).
     pub fn transcript(&self) -> Option<PathBuf> {
         let conv = self.conversation_id.as_deref()?;
@@ -207,7 +218,9 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let tnow = now_of(&facts, transcript.as_deref(), cp.as_ref());
     // A Chief of Staff lead (E2E run 3): its own worktree, read whole against its merge base (the
     // run's card said "Changes 1 file +1", the main checkout's `.gitignore`, for 16 commits).
-    let lead = hub.is_lead(id).then(|| facts.worktree()).flatten();
+    // A lead ended by `/exit` (its link moved to the main checkout) or resumed in a new tab (E2E
+    // run 4): known by its tab or its conversation, its worktree from its transcript if need be.
+    let lead = hub.is_lead(id, facts.conversation_id.as_deref()).then(|| facts.lead_worktree(transcript.as_deref())).flatten();
     let files = lead.clone().or_else(|| facts.folder()).and_then(|f| crate::repo::GitFiles::find(&f));
     let head = files.as_ref().and_then(|g| g.head());
     let stash_now = files.as_ref().map(|g| crate::git::stash_count(&g.common));

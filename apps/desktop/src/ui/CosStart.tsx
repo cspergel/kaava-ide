@@ -236,6 +236,9 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const small = looksSmall(shape) && !d.big && !never && !d.team;
   const goalFill = (): void => {
     // A plain Claude tab, started on this click; the composer holds /goal for it, and the user's Enter sends it.
+    // The sheets close first (E2E run 4: the composer opened under Mission Control's), keeping the draft.
+    link.cos.value = null;
+    store.plans.close();
     c.play({ mode: 'ask', text: GOAL_FILL, caret: [6, GOAL_FILL.length], to: [] });
     c.summon();
     c.newTab(() => actions.spawn('claude', false, open.folder));

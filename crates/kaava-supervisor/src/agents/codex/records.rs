@@ -159,14 +159,14 @@ impl RecordParser for CodexRecords {
             }
             ("event_msg", Some("user_message")) => {
                 if let Some(m) = p.message {
-                    out.prompts.push(Prompt { hash: prompt_hash(&m), at, queued: false });
+                    out.prompts.push(Prompt { hash: prompt_hash(&m), at, queued: false, alt: None });
                 }
             }
             ("event_msg", Some("item_completed")) => {
                 if let Some(item) = p.item.filter(|i| i.kind == "UserMessage") {
                     let text: Vec<String> = item.content.into_iter().filter(|c| c.kind == "text").filter_map(|c| c.text).collect();
                     if !text.is_empty() {
-                        out.prompts.push(Prompt { hash: prompt_hash(&text.join("\n")), at, queued: false });
+                        out.prompts.push(Prompt { hash: prompt_hash(&text.join("\n")), at, queued: false, alt: None });
                     }
                 }
             }

@@ -59,6 +59,28 @@ describe('the plans watched', () => {
     expect(send.mock.calls).toEqual([[{ type: 'unwatch_plan', path: wt }], [{ type: 'watch_plan', path: 'C:\\Work\\App' }]]);
   });
 
+  // E2E run 4: the plan header said "No plan" for 30 s after a Resume, until the lead's worktree was read again.
+  it("keeps the last plan, re-reading, while a resumed lead's folder is said again; the next plan then decides", () => {
+    const { p, send } = setup();
+    const wt = 'C:\\Work\\App\\.claude\\worktrees\\kaava-s02-cos-g';
+    const plan = { type: 'plan' as const, path: wt, versions: [], plan: { name: 'P' } };
+    p.sync([proj('App')]);
+    p.connect(send, ['plan']);
+    p.redirect('c:\\work\\app', wt);
+    p.take(plan);
+    p.hold('c:\\work\\app');
+    p.take({ type: 'plan', path: wt, versions: [] }); // a "no plan" read while it is re-read
+    expect(p.byProject.value.get('c:\\work\\app')).toMatchObject({ plan: { name: 'P' }, rereading: true });
+    p.redirect('c:\\work\\app', wt); // where it reads, said again
+    p.take(plan);
+    expect(p.byProject.value.get('c:\\work\\app')?.rereading).toBeUndefined();
+    // Held, said again, and truly no plan there: "No plan".
+    p.hold('c:\\work\\app');
+    p.redirect('c:\\work\\app', wt);
+    p.take({ type: 'plan', path: wt, versions: [] });
+    expect(p.byProject.value.get('c:\\work\\app')?.plan).toBeUndefined();
+  });
+
   it('a closed link forgets the watches; the next welcome watches again', () => {
     const { p, send } = setup();
     p.sync([proj('App')]);

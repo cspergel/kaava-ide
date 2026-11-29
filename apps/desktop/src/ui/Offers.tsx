@@ -37,13 +37,15 @@ const useCos = (p: CosProps): CosState | null => {
 };
 
 /**
- * Whether this is the project's first Chief of Staff goal ever (E2E run 3: "Ask (first run)" showed
- * for a second goal): no other goal in its folder, no recorded run, and its saved team, if any, is
- * this goal's.
+ * Whether this is the project's first Chief of Staff goal ever (E2E runs 3 and 4: "Ask (first run)"
+ * showed for a second goal, whose lead's fresh worktree held only its own folder): from Kaava's own
+ * record (`known_goals`, the supervisor's), no goal but this one; no other goal in its folder, no
+ * recorded run, and its saved team, if any, is this goal's.
  */
 export function firstRun(cos: CosState, p: Pick<CosProps, 'folder' | 'cosPlan' | 'runs'>): boolean {
   const c = teamOf(p.runs, p.folder)?.spec.cos;
-  return cos.goals.length < 2 && !cos.effect.some((e) => e.runs) && (!c || c.folder === p.cosPlan.folder);
+  const me = goalOf(cos, p.cosPlan.folder)?.slug;
+  return cos.known_goals.every((g) => g === me) && cos.goals.length < 2 && !cos.effect.some((e) => e.runs) && (!c || c.folder === p.cosPlan.folder);
 }
 
 /** "Leeway: Plan, then go"; a project's first run is at Ask until the user raises it (question 9). */

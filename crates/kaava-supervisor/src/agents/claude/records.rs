@@ -15,7 +15,7 @@
 //!   (`Batch::usage_span`), so the usage reader counts them without reading them again.
 //! - **Prompts, for the composer's receipts** ([`Prompt`], `Batch::prompts`; the controller plan,
 //!   M1.2): each `user` record's own text and each `queue-operation` enqueue's, as a hash
-//!   ([`prompt_hash`]), never kept as text. Lines that may hold one pass [`PROMPT_NEEDLES`].
+//!   ([`Prompt::of`]: a `<pasted_content>` block hashed as its text), never kept as text. Lines that may hold one pass [`PROMPT_NEEDLES`].
 //! - **Build and test runs** (`Batch::checks`; the Spy plan, Task 11): a shell call naming a
 //!   runner, and its end from its result ([`super::checks`]): counts and states, never the output.
 
@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use super::clock;
 use crate::agents::{
-    record::{AgentCall, Batch, Event, FileEdit, Prompt, Todos, cap_line, prompt_hash},
+    record::{AgentCall, Batch, Event, FileEdit, Prompt, Todos, cap_line},
     tail::{Parsed, RecordParser, Tail},
 };
 
@@ -265,7 +265,7 @@ fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<F
                 // The user's own prompt (not Claude's meta record: a command's caveat, a compact
                 // summary), for the composer's receipts.
                 if !sidechain && r.get("isMeta").and_then(Value::as_bool) != Some(true) && r.get("isCompactSummary").and_then(Value::as_bool) != Some(true) {
-                    prompts.push(Prompt { hash: prompt_hash(&s), at, queued: false });
+                    prompts.push(Prompt::of(&s, at, false));
                 }
                 notifications(&s, at, out);
             }
@@ -288,7 +288,7 @@ fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<F
         Some("queue-operation") if r.get("operation").and_then(Value::as_str) == Some("enqueue") => {
             if let Some(c) = r.get("content").and_then(Value::as_str) {
                 if !sidechain {
-                    prompts.push(Prompt { hash: prompt_hash(c), at, queued: true });
+                    prompts.push(Prompt::of(c, at, true));
                 }
                 notifications(c, at, out);
             }

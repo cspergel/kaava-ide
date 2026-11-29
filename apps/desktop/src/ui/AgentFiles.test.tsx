@@ -119,6 +119,9 @@ describe('the per-agent models flow', () => {
     byRole(shown, 'button', 'Approve')[0].click();
     const texts = base.preview.files.map((x) => ({ file: x.file, text: x.text }));
     expect(sent.at(-1)).toEqual({ type: 'agent_files_write', token: base.preview.token, files: texts, mirror_files: texts });
+    // E2E run 4: the approved team is kept with no Save (the Spend view's budget and allowlist).
+    expect(runsLink.approved.value).toMatchObject({ folder: FOLDER, spec: { name: 'Chief of Staff · g', lead: { label: 'Chief of Staff' } } });
+    runsLink.approved.value = null;
   });
 
   it('after a write: Kaava\'s files and the settings outcome, and Undo is a preview of the last write undone', async () => {

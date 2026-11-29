@@ -178,3 +178,42 @@ fn a_leads_review_reads_its_worktree_branch_against_its_merge_base() {
     assert_eq!(rv.changes.commits, Some(3));
     assert!(!rv.risks.iter().any(|k| k.text.starts_with("edited outside its own copy")), "{:?}", rv.risks);
 }
+
+/// E2E run 4 (2026-11-28): the lead, a `claude --worktree` tab typed in the main checkout, ended
+/// by `/exit`: its link and its transcript moved to the main checkout, so its review read the main
+/// checkout (Changes ".gitignore +1", "No tests seen"). Its transcript still names the worktree it
+/// worked in: the review reads that branch against its merge base.
+#[test]
+fn an_ended_leads_review_reads_the_worktree_its_transcript_names() {
+    use kaava_supervisor::review::{self, Facts};
+    let r = Repo::new(&[("README.md", &lf(3, "readme")), (".gitignore", b"target\n")]);
+    let first = r.head();
+    let wt = r.path.join(".claude").join("worktrees").join("kaava-s02-cos-g");
+    r.git(&["worktree", "add", "-q", "-b", "worktree-kaava-s02-cos-g", &wt.to_string_lossy()]);
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    std::fs::write(wt.join("src").join("t0.rs"), lf(4, "t0")).unwrap();
+    r.git_in(&wt, &["add", "-A"]);
+    r.git_in(&wt, &["commit", "-q", "-m", "ticket 0"]);
+    r.write(".gitignore", b"target\nnode_modules\n"); // the main checkout's own uncommitted line
+    let main = r.path.to_string_lossy().into_owned();
+    let conv = "12defb8e-6b59-489a-a48b-d928938494d6";
+    let rec = |ws: serde_json::Value| serde_json::json!({"type": "worktree-state", "sessionId": conv, "worktreeSession": ws}).to_string();
+    let t = r.path.join("transcript.jsonl");
+    let lines = [
+        rec(serde_json::json!({"originalCwd": main, "worktreePath": wt.to_string_lossy(), "worktreeName": "kaava-s02-cos-g", "worktreeBranch": "worktree-kaava-s02-cos-g", "originalHeadCommit": first})),
+        serde_json::json!({"type": "relocated", "sessionId": conv, "relocatedCwd": main}).to_string(),
+        rec(serde_json::Value::Null),
+    ];
+    std::fs::write(&t, lines.join("\n") + "\n").unwrap();
+    let ended = Facts { conversation_id: Some(conv.into()), link_cwd: Some(main.clone()), start_cwd: Some(main.clone()), alive: false, ..Facts::default() };
+    assert_eq!(ended.worktree(), None, "its link and start folder are the main checkout's");
+    let got = ended.lead_worktree(Some(&t)).expect("the worktree its transcript names");
+    assert_eq!(got, wt);
+    assert_eq!(review::lead_base(&got).as_deref(), Some(first.as_str()), "diffed against its merge base");
+    let git = review::sources::git_facts(&kaava_supervisor::repo::GitFiles::find(&got).unwrap(), Some(&first), 10).unwrap();
+    let paths: Vec<&str> = git.stats.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["src/t0.rs"], "the branch's files, never the main checkout's .gitignore");
+    // A worktree that is gone: none (the main checkout is never taken for it).
+    r.git(&["worktree", "remove", "--force", &wt.to_string_lossy()]);
+    assert_eq!(ended.lead_worktree(Some(&t)), None);
+}

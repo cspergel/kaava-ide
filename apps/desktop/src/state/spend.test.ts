@@ -52,7 +52,12 @@ describe('the spend', () => {
     expect(agentName('DB: "main"\n---')).toBe('kaava-db-main');
     expect(agentName('日本')).toBe('kaava-agent');
     expect(agentName('a'.repeat(60))).toBe(`kaava-${'a'.repeat(40)}`);
-    expect(nodeOf([{ label: 'Desktop lead' }, { label: 'Supervisor lead', budget: 5 }], 'kaava-supervisor-lead')?.budget).toBe(5);
+    const team = { lead: { label: 'Chief of Staff', models: 'smart' as const, budget: 9 }, teams: [{ label: 'Desktop lead' }, { label: 'Supervisor lead', budget: 5 }] };
+    expect(nodeOf(team, 'kaava-supervisor-lead')?.budget).toBe(5);
+    // E2E run 4: the main lead reports as "kaava-lead"; its node is the team's own lead.
+    expect(nodeOf(team, 'kaava-lead')?.budget).toBe(9);
+    expect(nodeOf(team, 'kaava-chief-of-staff')?.budget).toBe(9);
+    expect(nodeOf(team, 'kaava-docs-lead')).toBeUndefined();
     expect([tokens(950), tokens(410_000), tokens(1_250_000)]).toEqual(['950', '410k', '1.25M']);
   });
 });
@@ -70,6 +75,11 @@ describe('the drill-down', () => {
 
   it('says each call, and where the transcripts and the reports disagree, both ways', () => {
     expect(factWords(facts.spawns[0])).toBe("kaava-supervisor-impl-1 · T02 cache schema · haiku · low · 4k tokens · a team lead's");
+    // E2E run 4: a background call's status was shown raw; the lead's own outcome wins where it has one.
+    const bg = { id: 'a9', agent_type: 'kaava-lead-sonnet-medium', description: 'T03 reader', model: 'sonnet', status: 'async_launched', depth: 1 };
+    expect(factWords(bg)).toBe('kaava-lead-sonnet-medium · T03 reader · sonnet · started (async)');
+    expect(factWords(bg, [{ ticket: 'T03', model: 'sonnet', outcome: 'pass' }])).toBe('kaava-lead-sonnet-medium · T03 reader · sonnet · pass');
+    expect(factWords(bg, [{ ticket: 'T03', model: 'haiku', outcome: 'fail' }, { ticket: 'T04', outcome: 'pass' }]), 'another model or ticket').toContain('started (async)');
     expect(drift([{ model: 'haiku', n: 1 }], facts.spawns)).toEqual([]);
     expect(drift([{ model: 'opus', n: 1 }], facts.spawns)).toEqual(['seen haiku · not reported', 'reported opus · not seen']);
     expect(drift([{ model: 'opus', n: 1 }], []), 'nothing read: nothing said').toEqual([]);

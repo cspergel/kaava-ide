@@ -431,10 +431,15 @@ fn cos_hub(manager: &Arc<SessionManager>) -> Arc<crate::cos::watch::CosHub> {
         leads.iter().find_map(|l| lead_root(&m, project, l.session_id))
     }));
     // A lead's worktree known only once Claude links it (E2E run 3): looked up again then.
-    let c = Arc::downgrade(&hub);
+    let (c, m) = (Arc::downgrade(&hub), Arc::downgrade(manager));
     manager.on_link(Arc::new(move |id| {
         if let Some(c) = c.upgrade() {
-            c.lead_moved(id);
+            // Its conversation is its goal's from now on: a Resume of it in another tab leads too.
+            let conv = m.upgrade().and_then(|m| m.link_of(id)).and_then(|l| l.conversation_id);
+            if let Some(conv) = &conv {
+                c.lead_linked(id, conv);
+            }
+            c.lead_moved(id, conv.as_deref());
         }
     }));
     let m = Arc::downgrade(manager);
@@ -550,7 +555,7 @@ pub async fn serve_with(
     let cos = cos_hub(&manager);
     // A Chief of Staff lead's review reads its worktree branch (E2E run 3): the watch names the leads.
     let c = Arc::downgrade(&cos);
-    reviews.use_leads(Arc::new(move |id| c.upgrade().is_some_and(|c| c.is_lead(id))));
+    reviews.use_leads(Arc::new(move |id, conv| c.upgrade().is_some_and(|c| c.is_lead(id, conv))));
     let timeline = timeline_hub(&manager, &repos, &cos);
     let plans = crate::plan_watch::PlanHub::new(manager.store().cloned(), Arc::new(crate::plan_watch::Git));
     // The playbook runner's `tasks:` condition (the controller plan, M2.2): each plan read, weakly.
@@ -1142,7 +1147,19 @@ impl Conn {
             }
             ClientMsg::WatchCos { project, leads } => {
                 self.store()?;
+                let ids: Vec<SessionId> = leads.iter().map(|l| l.session_id).collect();
                 self.shared.cos.watch(&project, leads, &self.backlog)?;
+                // A lead named now (E2E run 4): its conversation is remembered, and an open card
+                // built before it was named is built again (as a lead's: its worktree branch).
+                let manager = &self.shared.manager;
+                for id in ids {
+                    if let Some(conv) = manager.link_of(id).and_then(|l| l.conversation_id) {
+                        self.shared.cos.lead_linked(id, &conv);
+                    }
+                    if !self.shared.reviews.open_for(id).is_empty() {
+                        crate::review::refresh(manager, &self.shared.reviews, id);
+                    }
+                }
             }
             ClientMsg::UnwatchCos { project } => self.shared.cos.unwatch(&project, &self.backlog),
             ClientMsg::QuestionsReply { session_id, after } => self.blocking(move |m| crate::cos::questions::reply(&m, session_id, after)),

@@ -52,6 +52,35 @@ describe('the Spend view in the Graph', () => {
     expect(send.mock.calls.map((c) => c[0].type).filter((t) => t !== 'watch_cos' && t !== 'watch_plan')).toEqual([]);
   });
 
+  // E2E run 4: a Smart main lead (a flat tree, its team approved and loaded with no Save) had no
+  // budget chip and no allowlist flag: its report is "kaava-lead", its node the team's own lead.
+  it("gives a Smart main lead its budget chip and allowlist flag, from the approved team", async () => {
+    const { runsLink } = await import('../runs');
+    const team = { name: 'Chief of Staff · g', lead: { label: 'Chief of Staff', subagents: [], tab: true, models: 'smart' as const, budget: 500_000, allowed: ['haiku', 'sonnet'] }, teams: [], limits: { total: 4, parallel: 2 }, agent_files: true };
+    runsLink.playbooks.value = [{ id: 'p-old', name: 'old', steps: [], builtin: false, updated: 1, project: 'C:\\Work\\App', team: { ...team, lead: { label: 'Chief of Staff', subagents: [], tab: true } } }];
+    runsLink.approved.value = { folder: 'C:\\Work\\App', spec: team, at: 2 };
+    try {
+      for (const [tokens, mark] of [[400_000, 'warn'], [500_000, 'over'], [399_999, 'ok']] as const) {
+        const cos = structuredClone(COS) as unknown as { cos: { goals: Array<{ reports: Array<Record<string, unknown>> }> } };
+        cos.cos.goals[0].reports = [{ ...cos.cos.goals[0].reports[0], lead: 'kaava-lead', spend: { ...smart.lead_spend, tokens } }];
+        const { root, send } = await graphWith(cos as unknown as CosMsg);
+        const li = await vi.waitFor(() => root.querySelector<HTMLElement>('[data-spend] li') ?? Promise.reject(new Error('no spend yet')), { timeout: 5000, interval: 5 });
+        expect(li.querySelector('[data-mark]')?.getAttribute('data-mark'), li.textContent ?? '').toBe(mark);
+        expect(li.textContent).toContain('of 500k tokens');
+        expect(li.textContent).toContain('kaava-lead used opus; allowed: haiku, sonnet');
+        const wrap = [...li.querySelectorAll('button')].find((b) => b.textContent === 'Ask the lead to wrap up');
+        expect(!!wrap, `wrap up at ${mark}`).toBe(mark === 'over');
+        wrap?.click();
+        expect(send.mock.calls.map((c) => c[0].type), 'a fill only: nothing sent').not.toContain('compose');
+        for (const u of unmounts) u();
+        unmounts = [];
+      }
+    } finally {
+      runsLink.playbooks.value = [];
+      runsLink.approved.value = null;
+    }
+  });
+
   it('shows no Spend without spawns', async () => {
     const { root } = await graphWith(COS);
     expect(root.querySelector('[data-graph]')).not.toBeNull();

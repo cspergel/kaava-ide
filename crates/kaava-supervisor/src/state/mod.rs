@@ -180,6 +180,11 @@ impl Store {
         marked
     }
 
+    /// Whether [`Self::close`] ran: work handed over now is dropped.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     fn stop(&mut self) {
         drop(self.tx.take());
         if let Some(t) = self.thread.take() {

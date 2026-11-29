@@ -7313,7 +7313,7 @@ mod tests {
         assert_eq!(m.receipts().pending(), 1);
         settle(&m, BUSY, t0 + Duration::from_secs(1));
         assert_eq!(receipts(&b), ["m1 1 sent"], "a receipt from the screen alone");
-        m.receipts().prompts(1, &[Prompt { hash: prompt_hash("fix it\nplease"), at: Some(start), queued: false }]);
+        m.receipts().prompts(1, &[Prompt { hash: prompt_hash("fix it\nplease"), at: Some(start), queued: false, alt: None }]);
         assert_eq!(receipts(&b), ["m1 1 delivered", "m1 1 started"]);
         assert!(m.receipts().asked_since(1, Some(start)));
         m.compose("m2", &[1], "next", true, &b).unwrap();

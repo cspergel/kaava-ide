@@ -13,11 +13,115 @@ pub const TARGET_CAP: usize = 80;
 /// A prompt a transcript records: its text's [`prompt_hash`], its record's time, and whether it
 /// was queued (the agent was working: Claude's `queue-operation` enqueue) rather than taken at
 /// once (Claude's `user` record).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Prompt {
     pub hash: u64,
     pub at: Option<u64>,
     pub queued: bool,
+    /// The hash of its pasted text alone, for a record that holds typed text beside a paste
+    /// ([`unpaste`]): a message Kaava pasted after the user typed a few words still matches. `None`
+    /// for a record with no paste, or one that is only pastes.
+    pub alt: Option<u64>,
+}
+
+/// As derived, `alt` shown only when there is one (the golden records file predates it).
+impl std::fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Prompt");
+        d.field("hash", &self.hash).field("at", &self.at).field("queued", &self.queued);
+        if let Some(alt) = self.alt {
+            d.field("alt", &alt);
+        }
+        d.finish()
+    }
+}
+
+impl Prompt {
+    /// The prompt a transcript record's text `text` is: hashed as [`unpaste`] reads it, and its
+    /// pasted text alone as [`Prompt::alt`] when there is typed text beside it.
+    pub fn of(text: &str, at: Option<u64>, queued: bool) -> Self {
+        let parts = paste_parts(text);
+        let alt = parts.as_ref().filter(|p| !p.typed.trim().is_empty()).map(|p| prompt_hash(&p.pasted.join("\n")));
+        let hash = match &parts {
+            Some(p) => prompt_hash(&p.whole),
+            None => prompt_hash(text),
+        };
+        Self { hash, at, queued, alt }
+    }
+
+    /// Whether this record is the text whose [`prompt_hash`] is `hash`.
+    pub fn matches(&self, hash: u64) -> bool {
+        self.hash == hash || self.alt == Some(hash)
+    }
+}
+
+const PASTE_OPEN: &str = "<pasted_content";
+const PASTE_CLOSE: &str = "</pasted_content";
+
+struct PasteParts {
+    /// The text with each block unwrapped.
+    whole: String,
+    /// The text outside the blocks.
+    typed: String,
+    /// Each block's text, in order.
+    pasted: Vec<String>,
+}
+
+/// `text` with its paste blocks unwrapped, if it has any whole one (opened and closed).
+fn paste_parts(text: &str) -> Option<PasteParts> {
+    if !text.contains(PASTE_OPEN) {
+        return None;
+    }
+    let mut out = PasteParts { whole: String::with_capacity(text.len()), typed: String::new(), pasted: Vec::new() };
+    let mut rest = text;
+    while let Some(i) = rest.find(PASTE_OPEN) {
+        // The open tag: `<pasted_content` then its attributes (any id, any quoting) up to `>`.
+        let after = &rest[i + PASTE_OPEN.len()..];
+        if !after.starts_with(['>', ' ', '\t']) {
+            break;
+        }
+        let Some(gt) = after.find('>').filter(|&g| !after[..g].contains(['\n', '<'])) else { break };
+        let body = &after[gt + 1..];
+        let Some(c) = body.find(PASTE_CLOSE) else { break };
+        let Some(cgt) = body[c..].find('>').filter(|&g| !body[c..c + g].contains('\n')) else { break };
+        let before = rest[..i].trim_end_matches(['\r', '\n']);
+        let inner = &body[..c];
+        let inner = inner.strip_prefix("\r\n").or_else(|| inner.strip_prefix('\n')).unwrap_or(inner);
+        let inner = inner.strip_suffix("\r\n").or_else(|| inner.strip_suffix('\n')).unwrap_or(inner);
+        if !before.is_empty() {
+            if !out.typed.is_empty() {
+                out.typed.push('\n');
+            }
+            out.typed.push_str(before);
+            out.whole.push_str(before);
+        }
+        if !out.whole.is_empty() {
+            out.whole.push('\n');
+        }
+        out.whole.push_str(inner);
+        out.pasted.push(inner.to_owned());
+        rest = body[c + cgt + 1..].trim_start_matches(['\r', '\n']);
+    }
+    if out.pasted.is_empty() {
+        return None;
+    }
+    if !rest.is_empty() {
+        out.whole.push('\n');
+        out.whole.push_str(rest);
+        out.typed.push_str(rest);
+    }
+    Some(out)
+}
+
+/// A transcript user message as the user wrote it: Claude Code 2.1.330 records a composer paste
+/// as `\n\n<pasted_content id="46be">\n…\n</pasted_content id="46be">\n`; each whole block (any id,
+/// any number of them, with the line ends around it) is its text, on its own line beside any
+/// typed text. A text with no whole block is as it was.
+pub fn unpaste(text: &str) -> std::borrow::Cow<'_, str> {
+    match paste_parts(text) {
+        Some(p) => std::borrow::Cow::Owned(p.whole),
+        None => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 /// The hash a prompt's text is matched by (the composer's receipts): FNV-1a over the text with its
@@ -117,5 +221,64 @@ pub fn cap_line(s: &str) -> String {
             format!("{}…", &line[..at])
         }
         None => line.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape run 4 recorded, verbatim (Claude Code 2.1.330).
+    const RUN4: &str = "\n\n<pasted_content id=\"46be\">\nBuild the spec in docs/SPEC.md.\nKeep the tests first.\n</pasted_content id=\"46be\">\n";
+
+    #[test]
+    fn a_pasted_prompt_matches_the_text_kaava_filled() {
+        let filled = "Build the spec in docs/SPEC.md.\nKeep the tests first.";
+        let p = Prompt::of(RUN4, None, false);
+        assert_eq!(p.hash, prompt_hash(filled));
+        assert_ne!(prompt_hash(RUN4), prompt_hash(filled), "the raw text never matched");
+        assert!(p.alt.is_none(), "only a paste: no alt");
+        // Kaava types its paste with CRs: the same hash.
+        assert!(p.matches(prompt_hash(&filled.replace('\n', "\r"))));
+        assert_eq!(unpaste(RUN4), filled);
+        let crlf = RUN4.replace('\n', "\r\n");
+        assert_eq!(Prompt::of(&crlf, None, false).hash, prompt_hash(filled), "CRLF around and inside");
+    }
+
+    #[test]
+    fn any_id_and_several_pastes_unwrap() {
+        for id in ["1", "a0f3c9e2b7", "x-y_z", ""] {
+            let t = format!("<pasted_content id=\"{id}\">\nhello there\n</pasted_content id=\"{id}\">");
+            assert_eq!(Prompt::of(&t, None, false).hash, prompt_hash("hello there"), "id {id:?}");
+        }
+        assert_eq!(Prompt::of("<pasted_content id='7'>\nhi\n</pasted_content id='7'>", None, false).hash, prompt_hash("hi"), "single quotes");
+        assert_eq!(Prompt::of("<pasted_content>\nhi\n</pasted_content>", None, false).hash, prompt_hash("hi"), "no id");
+        let two = "\n\n<pasted_content id=\"a\">\none\n</pasted_content id=\"a\">\n\n\n<pasted_content id=\"b\">\ntwo\n</pasted_content id=\"b\">\n";
+        assert_eq!(Prompt::of(two, None, false).hash, prompt_hash("one\ntwo"));
+        assert_eq!(unpaste(two), "one\ntwo");
+    }
+
+    #[test]
+    fn typed_text_beside_a_paste_still_matches_the_paste() {
+        let before = "ack B1\n\n<pasted_content id=\"46be\">\nthe long part\nand more\n</pasted_content id=\"46be\">\n";
+        let p = Prompt::of(before, None, false);
+        assert_eq!(p.hash, prompt_hash("ack B1\nthe long part\nand more"));
+        assert!(p.matches(prompt_hash("the long part\nand more")), "Kaava's paste after a typed prefix");
+        assert_eq!(unpaste(before), "ack B1\nthe long part\nand more");
+        let after = "<pasted_content id=\"9\">\nthe long part\n</pasted_content id=\"9\">\nand also this";
+        let p = Prompt::of(after, None, false);
+        assert_eq!(p.hash, prompt_hash("the long part\nand also this"));
+        assert!(p.matches(prompt_hash("the long part")));
+        assert!(!p.matches(prompt_hash("and also this")));
+        assert_eq!(unpaste(after), "the long part\nand also this");
+    }
+
+    #[test]
+    fn plain_and_broken_text_is_as_it_was() {
+        for t in ["ack B01", "fix it\nnow", "see <pasted_content here", "<pasted_content id=\"1\">\nnever closed", "<pasted_contentx>a</pasted_contentx>"] {
+            let p = Prompt::of(t, Some(3), true);
+            assert_eq!(p, Prompt { hash: prompt_hash(t), at: Some(3), queued: true, alt: None }, "{t:?}");
+            assert_eq!(unpaste(t), t);
+        }
     }
 }

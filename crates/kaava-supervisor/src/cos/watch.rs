@@ -102,6 +102,24 @@ struct HubState {
     builds: u64,
     /// When the last builds began (the tests' record, the newest [`STARTS_KEPT`]).
     starts: Vec<Instant>,
+    /// Every lead tab a watch named in this run, and the conversations they were linked to (E2E
+    /// run 4): an ended lead, or one resumed in another tab, is still its goal's lead for its review
+    /// after the watch names another tab, or none (each bounded: [`KNOWN_MAX`]).
+    known_tabs: Vec<SessionId>,
+    /// `(project key, conversation)`.
+    known_convs: Vec<(String, String)>,
+}
+
+/// How many lead tabs and conversations are remembered (the oldest dropped first).
+const KNOWN_MAX: usize = 64;
+
+fn remember<T: PartialEq>(list: &mut Vec<T>, v: T) {
+    if !list.contains(&v) {
+        if list.len() >= KNOWN_MAX {
+            list.remove(0);
+        }
+        list.push(v);
+    }
 }
 
 /// The Chief of Staff folders' watch (see the module docs). One per server.
@@ -167,16 +185,16 @@ impl CosHub {
         self.fs.get_or_init(|| Arc::new(FsWatcher::named("fs-watch-cos")))
     }
 
-    fn settings(&self, key: &str) -> (Settings, Vec<String>, Vec<kaava_ipc::cos::LeewayEffect>, Vec<kaava_ipc::cos::Offer>) {
-        let Some(s) = &self.store else { return (Settings::default(), vec![], vec![], vec![]) };
+    fn settings(&self, key: &str) -> (Settings, Vec<String>, Vec<kaava_ipc::cos::LeewayEffect>, Vec<kaava_ipc::cos::Offer>, Vec<String>) {
+        let Some(s) = &self.store else { return (Settings::default(), vec![], vec![], vec![], vec![]) };
         let k = key.to_owned();
-        s.exec(move |db| Ok((crate::state::cos::settings(db, &k)?, crate::state::cos::hidden(db, &k)?, crate::state::cos::effect(db, &k)?, super::ledger::offers(&super::ledger::rows(db, &k)?)))).unwrap_or_default()
+        s.exec(move |db| Ok((crate::state::cos::settings(db, &k)?, crate::state::cos::hidden(db, &k)?, crate::state::cos::effect(db, &k)?, super::ledger::offers(&super::ledger::rows(db, &k)?), crate::state::cos::goals(db, &k)?))).unwrap_or_default()
     }
 
     /// Builds project `project`'s state with `cache` and the leads `leads` (and records the runs it
     /// finds that `recorded` doesn't hold), read in `root` (a lead's worktree) when there is one.
     fn build_with(&self, key: &str, project: &Path, root: Option<&Path>, leads: &[CosLeadTab], cache: &mut Cache, recorded: &mut Vec<String>) -> CosState {
-        let (settings, hidden, effect, routing) = self.settings(key);
+        let (settings, hidden, effect, routing, mut known) = self.settings(key);
         let at = root.unwrap_or(project);
         let plan = plan_of(at);
         let tabs: Vec<(SessionId, TabState)> = self.tabs.get().map(|f| f()).unwrap_or_default();
@@ -195,6 +213,20 @@ impl CosHub {
                 }
             });
         }
+        // The goals read here that Kaava had not recorded (E2E run 4: "first run" is from its record).
+        let new: Vec<String> = state.goals.iter().map(|g| g.slug.clone()).filter(|g| !known.contains(g)).collect();
+        if !new.is_empty()
+            && let Some(s) = &self.store
+        {
+            let (k, slugs) = (key.to_owned(), new.clone());
+            s.submit(move |db| {
+                if let Err(e) = crate::state::cos::note_goals(db, &k, &slugs) {
+                    eprintln!("a Chief of Staff goal was not noted: {e:#}");
+                }
+            });
+        }
+        known.extend(new);
+        state.known_goals = known;
         // The project's own message, saying where it was read.
         state.project = project.to_string_lossy().into_owned();
         state.root = root.map(|r| r.to_string_lossy().into_owned());
@@ -237,6 +269,9 @@ impl CosHub {
         // Where its lead writes (no lock held: the session manager is asked).
         let root = self.roots.get().and_then(|f| f(Path::new(project), &leads));
         let mut st = self.st.lock().unwrap();
+        for l in &leads {
+            remember(&mut st.known_tabs, l.session_id);
+        }
         let mine = st.projects.values().filter(|w| w.listeners.iter().any(|(b, _)| Arc::ptr_eq(b, backlog))).count();
         let now = Instant::now();
         match st.projects.get_mut(&key) {
@@ -318,8 +353,26 @@ impl CosHub {
     }
 
     /// Whether tab `id` is a lead some watch names now (its review reads its worktree branch).
-    pub fn is_lead(&self, id: kaava_ipc::SessionId) -> bool {
-        self.st.lock().unwrap().projects.values().any(|w| w.listeners.iter().any(|(_, l)| l.iter().any(|x| x.session_id == id)))
+    pub fn is_lead(&self, id: kaava_ipc::SessionId, conv: Option<&str>) -> bool {
+        let st = self.st.lock().unwrap();
+        st.projects.values().any(|w| w.listeners.iter().any(|(_, l)| l.iter().any(|x| x.session_id == id))) || st.known_tabs.contains(&id) || conv.is_some_and(|c| st.known_convs.iter().any(|(_, k)| k == c))
+    }
+
+    /// Lead tab `id` is linked to conversation `conv` (its watch named it, now or before): a tab
+    /// resumed from that conversation leads too (E2E run 4: the lead restarted as S03 after S02, and
+    /// its review read the main checkout). A tab no watch named is not remembered.
+    pub fn lead_linked(&self, id: kaava_ipc::SessionId, conv: &str) {
+        if !crate::state::records::is_uuid(conv) {
+            return;
+        }
+        let mut st = self.st.lock().unwrap();
+        let mut keys: Vec<String> = st.projects.iter().filter(|(_, w)| w.listeners.iter().any(|(_, l)| l.iter().any(|x| x.session_id == id))).map(|(k, _)| k.clone()).collect();
+        if keys.is_empty() && st.known_tabs.contains(&id) {
+            keys.push(String::new()); // named once, in no watch now: a lead of no project known
+        }
+        for k in keys {
+            remember(&mut st.known_convs, (k, conv.to_owned()));
+        }
     }
 
     /// Tab `id`'s link changed (where it works is known now: a `claude --worktree` lead's worktree
@@ -327,15 +380,27 @@ impl CosHub {
     /// its worktree from now on if that moved (E2E run 3: the watch was sent before the lead's
     /// worktree existed, read the main checkout, and nothing sent it again). Only on that event:
     /// no timer, 0 idle wakeups.
-    pub fn lead_moved(&self, id: kaava_ipc::SessionId) {
+    ///
+    /// `conv`: the conversation the tab is linked to now. A tab resumed from a lead's conversation
+    /// that no watch names yet (E2E run 4: the plan header said "No plan" for 30 s after a Resume,
+    /// until the client's watch named the new tab) is looked up at once, as its project's lead.
+    pub fn lead_moved(&self, id: kaava_ipc::SessionId, conv: Option<&str>) {
         let Some(roots) = self.roots.get() else { return };
         let mine: Vec<(String, PathBuf, Vec<CosLeadTab>)> = {
             let st = self.st.lock().unwrap();
             st.projects
                 .iter()
                 .filter_map(|(k, w)| {
-                    let leads: Vec<CosLeadTab> = w.listeners.iter().flat_map(|(_, l)| l.iter().cloned()).collect();
-                    leads.iter().any(|l| l.session_id == id).then(|| (k.clone(), w.project.clone(), leads))
+                    let mut leads: Vec<CosLeadTab> = w.listeners.iter().flat_map(|(_, l)| l.iter().cloned()).collect();
+                    if leads.iter().any(|l| l.session_id == id) {
+                        return Some((k.clone(), w.project.clone(), leads));
+                    }
+                    let resumed = conv.is_some_and(|c| st.known_convs.iter().any(|(pk, kc)| pk == k && kc == c));
+                    resumed.then(|| {
+                        let name = leads.first().map_or_else(|| "kaava-lead".to_owned(), |l| l.lead.clone());
+                        leads.insert(0, CosLeadTab { lead: name, session_id: id });
+                        (k.clone(), w.project.clone(), leads)
+                    })
                 })
                 .collect()
         };
@@ -346,6 +411,9 @@ impl CosHub {
             let mut st = self.st.lock().unwrap();
             if let Some(w) = st.projects.get_mut(&key)
                 && w.root != root
+                // A lead that ended by `/exit` has its link moved to the main checkout (E2E run 4):
+                // its worktree, still there, is still where the goal is read.
+                && !(root.is_none() && w.root.as_ref().is_some_and(|r| r.is_dir()))
             {
                 w.root = root;
                 w.rearm = true;
@@ -747,20 +815,121 @@ mod tests {
         append(&reports.join("kaava-lead.jsonl"), "{\"kind\":\"started\",\"ticket\":\"T01\"}\n");
         made.store(true, Ordering::SeqCst);
         let builds = hub.builds();
-        hub.lead_moved(9);
+        hub.lead_moved(9, None);
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(hub.builds(), builds, "another tab's link built nothing");
         assert_eq!(hub.root_of(&path), None);
-        hub.lead_moved(7);
+        hub.lead_moved(7, None);
         let v = next(&b, Duration::from_secs(5));
         assert_eq!(v["cos"]["root"].as_str(), Some(wt.to_string_lossy().as_ref()), "read in the lead's worktree once its link came");
         assert_eq!(v["cos"]["goals"][0]["reports"][0]["recent"][0]["ticket"], "T01");
         // The same link again: the root is unchanged, nothing is built.
         std::thread::sleep(Duration::from_millis(1500));
         let builds = hub.builds();
-        hub.lead_moved(7);
+        hub.lead_moved(7, None);
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(hub.builds(), builds, "an unchanged root built again");
+        hub.unwatch(&path, &b);
+        hub.stop();
+    }
+
+    /// E2E run 4: after a Resume the plan header said "No plan" for 30 s. The ended lead's link
+    /// moved to the main checkout (its worktree stays where the goal is read), and the resumed tab,
+    /// linked to the lead's conversation, is looked up at its link, before any watch names it.
+    #[test]
+    fn a_resumed_leads_link_reads_its_worktree_at_once_and_an_ended_lead_keeps_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const CONV: &str = "12defb8e-6b59-489a-a48b-d928938494d6";
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        let wt = project.join(".claude").join("worktrees").join("kaava-s02-cos-g");
+        let wt3 = project.join(".claude").join("worktrees").join("kaava-s03-cos-g");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&wt3).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let hub = CosHub::new(Some(Arc::new(Store::open(&state).unwrap())), Arc::new(NoGit));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (a, b3, gone) = (wt.clone(), wt3.clone(), Arc::clone(&ended));
+        hub.use_roots(Arc::new(move |_, leads: &[CosLeadTab]| match leads.first().map(|l| l.session_id) {
+            Some(3) => Some(b3.clone()),
+            Some(2) if !gone.load(Ordering::SeqCst) => Some(a.clone()),
+            _ => None,
+        }));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        hub.watch(&path, vec![CosLeadTab { lead: "kaava-lead".into(), session_id: 2 }], &b).unwrap();
+        hub.lead_linked(2, CONV);
+        assert_eq!(hub.root_of(&path), Some(wt.clone()));
+        // `/exit`: its link moves to the main checkout; its worktree is still there.
+        ended.store(true, Ordering::SeqCst);
+        hub.lead_moved(2, Some(CONV));
+        assert_eq!(hub.root_of(&path), Some(wt.clone()), "an ended lead's worktree, still there, is kept");
+        // Another conversation's tab changes nothing; the resumed tab's link moves it at once.
+        hub.lead_moved(9, Some("475f712f-ca6b-429a-b5e9-acf779222fa9"));
+        assert_eq!(hub.root_of(&path), Some(wt.clone()));
+        hub.lead_moved(3, Some(CONV));
+        assert_eq!(hub.root_of(&path), Some(wt3.clone()), "the resumed tab, before any watch names it");
+        hub.unwatch(&path, &b);
+        hub.stop();
+    }
+
+    /// E2E run 4: the lead (S02) ended by `/exit` and was resumed as S03; the watch then named S03
+    /// only, or none once its view closed, and S02's review (and S03's, before its watch came) read
+    /// the main checkout. A tab a watch named stays a lead, and a tab linked to a lead's
+    /// conversation is one; a tab never named is not, and its link remembers nothing.
+    #[test]
+    fn an_ended_lead_and_its_resumed_tab_are_still_leads() {
+        const CONV: &str = "12defb8e-6b59-489a-a48b-d928938494d6";
+        const OTHER: &str = "475f712f-ca6b-429a-b5e9-acf779222fa9";
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let hub = CosHub::new(Some(Arc::new(Store::open(&state).unwrap())), Arc::new(NoGit));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        let lead = |id| CosLeadTab { lead: "kaava-lead".into(), session_id: id };
+        assert!(!hub.is_lead(3, Some(CONV)), "nothing named yet");
+        hub.watch(&path, vec![lead(2)], &b).unwrap();
+        hub.lead_linked(2, CONV);
+        hub.lead_linked(9, OTHER); // a tab no watch named
+        // The Resume: the watch names the new tab, then the view closes.
+        hub.watch(&path, vec![lead(3)], &b).unwrap();
+        hub.unwatch(&path, &b);
+        assert!(hub.is_lead(2, Some(CONV)), "the ended lead, after the watch named another tab");
+        assert!(hub.is_lead(3, None), "the resumed tab the watch named");
+        assert!(hub.is_lead(4, Some(CONV)), "a tab resumed from the lead's conversation, never named");
+        assert!(!hub.is_lead(9, Some(OTHER)), "a tab never named");
+        assert!(!hub.is_lead(5, None));
+        hub.stop();
+    }
+
+    /// E2E run 4: goal B's lead works in a fresh worktree off the main checkout, which holds only
+    /// goal B's folder, and "Leeway: Ask (first run)" showed. Kaava's own record names goal A too.
+    #[test]
+    fn a_second_goals_worktree_still_knows_the_first_goal() {
+        use std::sync::Mutex as M;
+        let dir = tempfile::tempdir().unwrap();
+        let (project, state) = (dir.path().join("proj"), dir.path().join("state"));
+        let wt = |n: &str| project.join(".claude").join("worktrees").join(n);
+        std::fs::create_dir_all(wt("lead-a").join("docs").join("cos").join("goal-a")).unwrap();
+        std::fs::create_dir_all(wt("lead-b").join("docs").join("cos").join("goal-b")).unwrap();
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let hub = CosHub::new(Some(Arc::new(Store::open(&state).unwrap())), Arc::new(NoGit));
+        let to = Arc::new(M::new(wt("lead-a")));
+        let at = Arc::clone(&to);
+        hub.use_roots(Arc::new(move |_, leads: &[CosLeadTab]| (!leads.is_empty()).then(|| at.lock().unwrap().clone())));
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let path = project.to_string_lossy().into_owned();
+        hub.watch(&path, vec![CosLeadTab { lead: "kaava-lead".into(), session_id: 2 }], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!(v["cos"]["known_goals"], serde_json::json!(["goal-a"]));
+        *to.lock().unwrap() = wt("lead-b");
+        hub.watch(&path, vec![CosLeadTab { lead: "kaava-lead".into(), session_id: 3 }], &b).unwrap();
+        let v = next(&b, Duration::from_secs(5));
+        assert_eq!(v["cos"]["goals"].as_array().map(|g| g.len()), Some(1), "only goal B on this worktree's disk");
+        assert_eq!(v["cos"]["known_goals"], serde_json::json!(["goal-a", "goal-b"]));
         hub.unwatch(&path, &b);
         hub.stop();
     }

@@ -32,6 +32,16 @@ export function useCosWatch(store: Store, project: ProjectKey, folder: string | 
   useEffect(() => (on && folder ? store.cos.view(project, folder) : undefined), [project, folder, on]);
 }
 
+/**
+ * The team as last approved for `folder` (the agent files' Approve, kept by Team Builder's preview
+ * even with no Save: E2E run 4), else its newest saved team.
+ */
+export function approvedTeam(runs: RunsLink | undefined, folder: string | null): TeamSpec | undefined {
+  const a = runs?.approved?.value;
+  const saved = teamOf(runs, folder);
+  return a && a.folder === folder && (!saved || a.at >= saved.info.updated) ? a.spec : saved?.spec;
+}
+
 /** The project's newest saved team (a playbook with a tree, for this folder or every project). */
 export function teamOf(runs: RunsLink | undefined, folder: string | null): { id: string; spec: TeamSpec; info: PlaybookInfo } | null {
   // A folder compared as state/projects.ts `folderKey` does (its case and its slashes), without importing the main bundle.

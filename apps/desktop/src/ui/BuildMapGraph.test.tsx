@@ -306,6 +306,14 @@ describe('the leeway chip, the cards and the Effect line', () => {
     await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask (first run)', 'first run');
     s.w.store.cos.take(at({ heartbeat_min: 10 }, 2));
     await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask', 'a second goal');
+    // E2E run 4: the second goal's lead works in a fresh worktree holding only its own goal; Kaava's
+    // record (`known_goals`) still names the first.
+    s.w.store.cos.take(at({ heartbeat_min: 10 }, 1));
+    await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask (first run)', 'one goal again');
+    s.w.store.cos.take({ type: 'cos', cos: { ...at({ heartbeat_min: 10 }, 1).cos, known_goals: ['goal-a', 'g0'] } } as CosMsg);
+    await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask', 'another goal in Kaava\'s record');
+    s.w.store.cos.take({ type: 'cos', cos: { ...at({ heartbeat_min: 10 }, 1).cos, known_goals: ['g0'] } } as CosMsg);
+    await until(() => s.root.querySelector('[data-leeway]')?.textContent === 'Leeway: Ask (first run)', 'only this goal recorded');
   });
 
   it("a brief tweak, accepted, saves its note into the saved team's role (Team Builder's save) and previews the files", async () => {

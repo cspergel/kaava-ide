@@ -153,7 +153,8 @@ async fn run(state_dir: &Path) -> Result<()> {
         if !manager.wait_released(EXITS_WAIT) {
             eprintln!("state.db: some sessions had not exited after {EXITS_WAIT:?}; they will read as lost");
         }
-        if let Err(e) = store.close() {
+        // The usage service's last flush before the close (E2E run 4).
+        if let Err(e) = kaava_supervisor::usage::service::stop_then_close(manager.usage().map(|u| &**u), &store) {
             eprintln!("state.db did not close cleanly: {e:#}");
         }
     }

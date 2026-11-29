@@ -30,6 +30,8 @@ export interface PlanMsg {
   changed?: unknown[];
   /** The Chief of Staff's v2 frontier (unchecked here; state/frontier.ts reads it). */
   frontier?: unknown;
+  /** Client-only: the last plan kept while a resumed lead's folder is re-read (state/plans.ts `hold`). */
+  rereading?: boolean;
 }
 
 export interface PlanVersionMsg {

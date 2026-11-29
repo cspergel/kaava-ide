@@ -560,6 +560,12 @@ pub struct CosState {
     /// where that lead writes them. Absent: read in `project`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// (With [`FEATURE_COS`], additive) Every goal Kaava has read in this project, by its folder's
+    /// name, oldest first (Kaava's own record, `state.db`): whether a goal is the project's first
+    /// comes from here, never from what one worktree holds (E2E run 4). Absent: none recorded, or
+    /// an older supervisor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_goals: Vec<String>,
 }
 
 /// A lead's tab, as the client knows it (the Chief of Staff sheet's pick): its report state then

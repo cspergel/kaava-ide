@@ -206,15 +206,21 @@ describe('the Chief of Staff sheet', () => {
     w.store.plans.byProject.value = new Map([[w.key('App'), planOf([{ id: 'T01', area: 'ui' }, { id: 'T02', area: 'ui' }])]]);
     await vi.waitFor(() => expect(s.querySelector('[data-small]')).not.toBeNull());
     const before = sent.length;
+    w.store.plans.openMission();
     byRole(s, 'button', 'Fill a /goal prompt')[0].click();
+    // E2E run 4: the filled composer opened under Mission Control's sheet: both sheets close.
+    expect(w.store.plans.open.value, 'Mission Control closed').toBeNull();
+    expect(runsLink.cos.value, 'the Chief of Staff sheet closed').toBeNull();
     expect(w.store.composer.text.value).toBe('/goal the tests pass');
     expect(w.store.composer.caret.value, 'the finish condition selected, to edit').toEqual([6, 20]);
     expect(w.store.composer.awaitingTab.value, 'a plain Claude tab, on this click').toBe(true);
     expect(w.actions.spawn).toHaveBeenCalledWith('claude', false, 'C:\\Work\\App');
     expect(compose, 'nothing typed or sent').toEqual([]);
-    expect(sent.slice(before).filter((m) => m.type !== 'questions_reply')).toEqual([]);
-    byRole(s, 'button', 'Never for this project')[0].click();
-    await vi.waitFor(() => expect(s.querySelector('[data-small]')).toBeNull());
+    expect(sent.slice(before).filter((m) => m.type !== 'questions_reply' && m.type !== 'unwatch_cos' && m.type !== 'watch_cos')).toEqual([]);
+    runsLink.cos.value = { project: w.key('App'), folder: 'C:\\Work\\App' };
+    const again = await vi.waitFor(() => document.querySelector<HTMLElement>('section[aria-label^="Chief of Staff"] [data-small]')?.closest<HTMLElement>('section') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
+    byRole(again, 'button', 'Never for this project')[0].click();
+    await vi.waitFor(() => expect(again.querySelector('[data-small]')).toBeNull());
     expect(JSON.parse(localStorage.getItem('kaava.cos.smallNever')!)).toEqual([w.key('App')]);
     localStorage.removeItem('kaava.cos.smallNever');
   });

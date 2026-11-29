@@ -212,7 +212,13 @@ export function agentNames(spec: TeamSpec): AgentName[] {
 export function smartBrief(spec: TeamSpec): string | null {
   if (!smartAt(spec, spec.lead, 0)) return null;
   const tiers = agentNames(spec).filter((a) => a.tier && a.under === undefined).map((a) => `${a.name} (${a.tier})`);
-  return `Models are Smart: choose each implementer's model and effort per ticket, for the fewest tokens at the accuracy it needs, using only ${and(allowOf(spec.lead))}: reading and look-ups haiku, low; a well-specified ticket its tests pin sonnet, medium; an ambiguous, cross-module, concurrency, persistence, security or public-interface ticket opus, medium to high. Cheap first: on a failure, run the cheapest check that says why; retry one tier up only if the model was the problem, at most twice; fix a bad brief instead. To set both, start the tier agent by name: ${tiers.join(', ') || 'none'}. Report each spawn's model, effort, outcome, tries and tokens in your line's "spawned".`;
+  // Only allowed tiers are named (E2E run 4: the brief named opus when opus wasn't allowed): each
+  // kind of ticket on its tier, else the next allowed one up, else the highest allowed.
+  const ok = allowOf(spec.lead);
+  const order = ['haiku', 'sonnet', 'opus', 'fable'];
+  const at = (m: string): string => ok.find((a) => order.indexOf(a) >= order.indexOf(m)) ?? ok[ok.length - 1]!;
+  const uses = `reading and look-ups ${at('haiku')}, low; a well-specified ticket its tests pin ${at('sonnet')}, medium; an ambiguous, cross-module, concurrency, persistence, security or public-interface ticket ${at('opus')}, ${at('opus') === 'opus' || at('opus') === 'fable' ? 'medium to high' : 'high'}`;
+  return `Models are Smart: choose each implementer's model and effort per ticket, for the fewest tokens at the accuracy it needs, using only ${and(ok)}: ${uses}. Cheap first: on a failure, run the cheapest check that says why; retry one tier up only if the model was the problem, at most twice; fix a bad brief instead. To set both, start the tier agent by name: ${tiers.join(', ') || 'none'}. Report each spawn's model, effort, outcome, tries and tokens in your line's "spawned".`;
 }
 
 const and = (xs: readonly string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
@@ -255,7 +261,7 @@ export function buildPrompt(spec: TeamSpec, phase: string, loop?: GoalLoop, skil
     `Then loop${tdd}: compute the ready frontier (not_started tickets whose after are all done); start one per ready ticket: ${who}; within ${total} agents out and ${parallel} implementers at once (${OUT_RULE}); each works in its own worktree. When one reports done, ${merger ? `have ${merger} merge` : 'merge'} its branch into the integration branch, one merge at a time; set the ticket's state, merged and tries in the plan; recompute the frontier.${architect ? ` Use ${architect} only for cross-cutting design, ambiguity or a high blast radius.` : ''}`,
     `At the end, once every ticket is merged: ${reviewers.length > 0 ? `start ${and(reviewers)}, each on a fresh context, on` : 'review, on the standards and on the spec,'} the integration branch's diff from main. Each review is ${folder}/reviews/standards.md or spec.md, ending with one \`\`\`kaava-review block in this shape (its own "axis", standards or spec; severity high, medium or low): ${REVIEW_EXAMPLE}. Then report outcome first.`,
     ...(smart ? [smart] : []),
-    `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, and for a tool denied to you or a subagent (a "blocked" line naming the denied action), write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack".`,
+    `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, and for a tool denied to you or a subagent (a "blocked" line naming the denied action), write the report line with "ack": true and an "id", and stop that branch of work until I send "ack <id>", "<id>: …" or "no <id>: …". The line that answers it repeats the same "id", with no "ack". Never re-run a refused command, or a way round it, without my answer.`,
     `Report: append a line to ${folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${n} minutes while work runs (shape: ${REPORT_EXAMPLE}); your team leads do the same in their own files.`,
     `Keep ${root}/log/ (dated claims; superseded, never rewritten; query it before briefing). Run a short retro after about 1 in 5 subagent sessions, failures first, into ${root}/log/retros/.`,
     'Never merge into main, never push, and ask me before anything outside the spec.',

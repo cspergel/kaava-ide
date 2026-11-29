@@ -65,6 +65,11 @@ export interface Plans {
    * of Staff lead writes it in its own worktree (the E2E fixes, B2; state/cos.ts `onRoot`).
    */
   redirect(project: ProjectKey, folder: string | null): void;
+  /**
+   * A lead of `project` was resumed (E2E run 4): until where it reads is said again, a "no plan" keeps
+   * the last plan, marked `rereading`, rather than flash "No plan" while the lead's root is re-read.
+   */
+  hold(project: ProjectKey): void;
   take(m: PlanServerMsg): void;
   /** Asks for version `at` of a project's plan (once; `rev`: a git version). */
   askVersion(project: ProjectKey, at: number, rev?: string): void;
@@ -106,6 +111,8 @@ export function createPlans(src: Sources): Plans {
   const asked = new Set<string>();
   /** Projects whose plan is read elsewhere (a lead's worktree), by project. */
   const redirects = new Map<ProjectKey, string>();
+  /** Projects held by `hold`; true once where they read was said again (the next plan decides). */
+  const held = new Map<ProjectKey, boolean>();
   /** A board opened surveys its projects again (a planning file made since is named). */
   const resurvey = (): void => {
     for (const id of [...asked]) if (id.startsWith('survey:')) asked.delete(id);
@@ -186,7 +193,11 @@ export function createPlans(src: Sources): Plans {
       wider = folders;
       apply();
     },
+    hold(project) {
+      held.set(project, false);
+    },
     redirect(project, folder) {
+      if (held.has(project)) held.set(project, true);
       if ((redirects.get(project) ?? null) === folder) return;
       if (folder) redirects.set(project, folder);
       else redirects.delete(project);
@@ -224,6 +235,10 @@ export function createPlans(src: Sources): Plans {
       }
       if (!watched.has(key)) return; // a project let go meanwhile
       const b = new Map(byProject.peek());
+      const was = b.get(key);
+      const h = held.get(key);
+      if (m.plan || h) held.delete(key);
+      else if (h === false && !m.error && was?.plan) m = { ...was, rereading: true };
       b.set(key, m);
       // One event, one render.
       batch(() => {

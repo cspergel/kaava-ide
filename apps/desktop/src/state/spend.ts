@@ -156,9 +156,15 @@ export function spendLine(lead: string, spend: LeadSpend | null, node: LeadNode 
   return out;
 }
 
-/** The lead's saved node by its agent name (a team lead without a tab of its own). */
-export function nodeOf(teams: readonly LeadNode[] | undefined, lead: string): LeadNode | undefined {
-  return teams?.find((t) => agentName(t.label) === lead);
+/** The main lead's report name (state/cosPrompts.ts `LEAD_NAME`; the build prompt's). */
+const MAIN_LEAD = 'kaava-lead';
+
+/**
+ * The lead's node by its agent name: a team lead's, else the team's own lead for its report
+ * ("kaava-lead", E2E run 4: a Smart main lead had no budget chip, its node "Chief of Staff").
+ */
+export function nodeOf(team: { lead: LeadNode; teams: readonly LeadNode[] } | undefined, lead: string): LeadNode | undefined {
+  return team?.teams.find((t) => agentName(t.label) === lead) ?? (team && (lead === MAIN_LEAD || agentName(team.lead.label) === lead) ? team.lead : undefined);
 }
 
 /**
@@ -174,10 +180,23 @@ export function drift(reported: readonly ModelCount[], facts: readonly SpawnFact
   return out;
 }
 
-/** One Agent call, as the drill-down lists it. */
-export function factWords(f: SpawnFact): string {
+/** A lead's `spawned` entry, as much of it as the drill-down reads. */
+export interface SpawnedLine {
+  ticket?: string;
+  model?: string;
+  outcome?: string;
+}
+
+/**
+ * One Agent call, as the drill-down lists it. Its outcome (E2E run 4: "async_launched" showed): the
+ * lead's own `spawned` for its ticket and model where there is one, else "started (async)" for a
+ * background call, else its status.
+ */
+export function factWords(f: SpawnFact, spawned: readonly SpawnedLine[] = []): string {
   const model = f.model ?? (f.resolved ? aliasOf(f.resolved) ?? f.resolved : undefined);
-  return [f.agent_type ?? 'agent', f.description, model && `${model}${f.effort ? ` · ${f.effort}` : ''}`, f.tokens !== undefined ? `${tokens(f.tokens)} tokens` : f.status, f.depth > 1 ? 'a team lead\'s' : undefined].filter(Boolean).join(' · ');
+  const said = spawned.find((s) => s.outcome && s.ticket && f.description?.includes(s.ticket) && (!s.model || s.model === aliasOf(model)))?.outcome;
+  const status = said ?? (f.status === 'async_launched' ? 'started (async)' : f.status);
+  return [f.agent_type ?? 'agent', f.description, model && `${model}${f.effort ? ` · ${f.effort}` : ''}`, f.tokens !== undefined ? `${tokens(f.tokens)} tokens` : status, f.depth > 1 ? 'a team lead\'s' : undefined].filter(Boolean).join(' · ');
 }
 
 /** The composer's text for a lead at its budget (the user sends it). */

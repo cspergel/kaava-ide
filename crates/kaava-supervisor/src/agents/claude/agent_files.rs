@@ -266,14 +266,31 @@ fn models_text(a: &Agent, t: &mut String) {
         None => role_text("models: fixed").unwrap_or_default().to_owned(),
         Some((allowed, tiers)) => {
             let tiers: Vec<String> = tiers.iter().map(|(n, m, e)| format!("{n} ({m}, {})", effort_word(Some(*e)).unwrap_or_default())).collect();
-            fill(role_text("models: smart").unwrap_or_default(), |k| match k {
+            let filled = fill(role_text("models: smart").unwrap_or_default(), |k| match k {
                 "allowed" => Some(allowed.join(", ")),
                 "tiers" => Some(if tiers.is_empty() { "none (no model of the allowlist has one)".to_owned() } else { tiers.join(", ") }),
                 _ => None,
-            })
+            });
+            allowed_tiers(&filled, allowed)
         }
     };
     t.push_str(&format!("\n{text}\n"));
+}
+
+/// The routing brief's tiers as `allowed` has them (E2E run 4: the brief named opus when opus
+/// wasn't allowed): each kind of task on its tier, else the next allowed one up, else the highest
+/// allowed (then at high effort).
+fn allowed_tiers(brief: &str, allowed: &[&str]) -> String {
+    let rank = |x: &str| SMART_MODELS.iter().position(|s| *s == x).unwrap_or(usize::MAX);
+    let mut out = brief.to_owned();
+    for (from, was) in [("haiku", "low"), ("sonnet", "medium"), ("opus", "medium to high")] {
+        let to = allowed.iter().copied().find(|a| rank(a) >= rank(from)).or_else(|| allowed.last().copied()).unwrap_or(from);
+        if to != from {
+            let effort = if rank(to) < rank(from) { "high" } else { was };
+            out = out.replace(&format!(": {from}, {was}."), &format!(": {to}, {effort}."));
+        }
+    }
+    out
 }
 
 /// A Smart lead's allowlist: its own aliases of [`SMART_MODELS`] (cheapest first, once each), or
@@ -1276,6 +1293,11 @@ mod tests {
         let want = role_text("models: smart").unwrap().split("{allowed}").next().unwrap();
         assert!(lead.contains(want), "{lead}");
         assert!(lead.contains("Use only these models: haiku, sonnet."), "{lead}");
+        // E2E run 4: only allowed tiers are named; an ambiguous ticket goes to the highest allowed.
+        assert!(!lead.contains(": opus,") && lead.contains("a failing test you don't understand: sonnet, high."), "{lead}");
+        let up = render(&smart_team(&["sonnet", "opus"]), false);
+        let up = file_of(&up, "kaava-supervisor-lead");
+        assert!(up.contains("summarising: sonnet, low.") && up.contains("understand: opus, medium to high.") && !up.contains(": haiku,"), "{up}");
         assert!(lead.contains("kaava-supervisor-lead-haiku-low (haiku, low), kaava-supervisor-lead-sonnet-medium (sonnet, medium)."), "{lead}");
         assert!(!lead.contains(role_text("models: fixed").unwrap()), "Smart is not also Fixed");
         for name in ["kaava-supervisor-impl-1", "kaava-supervisor-impl-2"] {

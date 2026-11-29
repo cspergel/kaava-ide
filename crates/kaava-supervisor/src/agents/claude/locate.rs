@@ -64,9 +64,40 @@ pub fn relocated_cwd(path: &Path) -> Option<String> {
         .last()
 }
 
+/// The Claude worktree the transcript at `path` last named (a `worktree-state` record's
+/// `worktreeSession.worktreePath`), spelled as recorded: where a `--worktree` session worked
+/// before its `/exit` moved the transcript to the main checkout's folder (whose last record names
+/// none). One substring search over the file; only the matching records are parsed.
+pub fn worktree_path(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let needle = memchr::memmem::Finder::new(b"\"worktreePath\"");
+    let mut last = None;
+    for at in needle.find_iter(&bytes) {
+        let start = bytes[..at].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let end = bytes[at..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| at + i);
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes[start..end]) else { continue };
+        if let Some(p) = v.get("worktreeSession").and_then(|s| s.get("worktreePath")).and_then(serde_json::Value::as_str).filter(|p| !p.is_empty()) {
+            last = Some(p.to_owned());
+        }
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E2E run 4: a lead's `/exit` moved its transcript to the main checkout's folder and its last
+    /// `worktree-state` names none; the worktree it worked in is still the last one named.
+    #[test]
+    fn a_relocated_transcript_still_names_its_worktree() {
+        let c = claude(&[(r"C:\Users\USER\scratch\g", &format!("{G}.jsonl"), "worktree-subagent-compact-relocated.jsonl")]);
+        let p = c.path().join("projects").join(folder::encode(r"C:\Users\USER\scratch\g")).join(format!("{G}.jsonl"));
+        assert_eq!(worktree_path(&p).as_deref(), Some(r"C:\Users\USER\scratch\g\.claude\worktrees\wt1"));
+        let other = c.path().join("none.jsonl");
+        std::fs::write(&other, b"{\"type\":\"user\",\"cwd\":\"C:\\\\x\"}\n{\"type\":\"worktree-state\",\"worktreeSession\":null}\n").unwrap();
+        assert_eq!(worktree_path(&other), None);
+    }
 
     const A: &str = "475f712f-ca6b-429a-b5e9-acf779222fa9";
     const G: &str = "12defb8e-6b59-489a-a48b-d928938494d6";

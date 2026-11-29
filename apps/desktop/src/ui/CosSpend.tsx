@@ -18,7 +18,7 @@ import type { RunsLink } from '../runs';
 import type { LeadReport } from '../state/cosView';
 import type { Store } from '../state/store';
 import { checkFacts, checkSpend, drift, factWords, nodeOf, spendLine, wrapUp, type LeadNode, type ModelCount } from '../state/spend';
-import { fill, teamOf } from './cosFill';
+import { approvedTeam, fill } from './cosFill';
 
 export interface SpendProps {
   store: Store;
@@ -38,7 +38,8 @@ export function CosSpend(p: SpendProps): JSX.Element | null {
   spendCounters.renders++;
   const { store, runs, reports, tabs } = p;
   const [asked, setAsked] = useState<number | null>(null);
-  const team = teamOf(runs, p.folder)?.spec.teams as LeadNode[] | undefined;
+  // The approved team (an Approve or Load with no Save since still counts: E2E run 4).
+  const team = approvedTeam(runs, p.folder) as { lead: LeadNode; teams: LeadNode[] } | undefined;
   const sessions = store.usage.state.value?.sessions;
   const lines = reports.map((r) => {
     const spend = checkSpend((r as LeadReport & { spend?: unknown }).spend);
@@ -50,6 +51,7 @@ export function CosSpend(p: SpendProps): JSX.Element | null {
   const facts = asked !== null ? checkFacts(runs?.spawns.value) : null;
   const mine = facts && facts.session_id === asked ? facts : null;
   const reported: ModelCount[] = lines.flatMap((l) => l.spend?.models ?? []);
+  const said = reports.flatMap((r) => r.recent.flatMap((l) => l.spawned));
   const target = asked ?? p.lead;
   return (
     <section class="cg-leads" aria-label="Spend" data-spend>
@@ -91,7 +93,7 @@ export function CosSpend(p: SpendProps): JSX.Element | null {
         <ul class="bm-sub" aria-label="Spawns read">
           {!mine.found && <li>No transcript found for this tab.</li>}
           {mine.spawns.map((f) => (
-            <li key={f.id}>{factWords(f)}</li>
+            <li key={f.id}>{factWords(f, said)}</li>
           ))}
           {mine.more > 0 && <li>{`and ${mine.more} older`}</li>}
           {drift(reported, mine.spawns).map((d) => (

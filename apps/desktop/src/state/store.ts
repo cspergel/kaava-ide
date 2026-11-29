@@ -523,7 +523,7 @@ export function createStore(
     usage: createUsageSignals(signal),
     plans,
     // A lead link follows its session key (B6); a lead's worktree moves its plan's watch (B2).
-    cos: createCos(Date.now, { sessions, onRoot: (k, root) => plans.redirect(k, root) }),
+    cos: createCos(Date.now, { sessions, onRoot: (k, root) => plans.redirect(k, root), onResumed: (k) => plans.hold(k) }),
     repos,
     repoFolder: signal<string | null>(null),
     repoOf: (folder) => (folder === null ? undefined : repos.value.get(folder)),

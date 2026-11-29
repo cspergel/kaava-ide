@@ -235,6 +235,13 @@ describe('E2E run 2: the prompts', () => {
     expect(t).toContain('for a tool denied to you or a subagent (a "blocked" line naming the denied action), write the report line with "ack": true and an "id"');
     expect(t).toContain('"ack <id>", "<id>: …" or "no <id>: …"');
     expect(section('merger')).toContain('When a tool is denied');
+    // E2E run 4: auto mode refused merges and the worktree guard compound commands; the lead retried.
+    expect(t).toContain('Never re-run a refused command, or a way round it, without my answer.');
+    for (const r of ['merger', 'implementer']) {
+      expect(section(r)).toContain('no heredocs, no `&&` chains');
+      expect(section(r).toLowerCase()).toContain("never run a refused command again, or a way round it, without the user's answer.");
+    }
+    expect(section('team_lead')).toContain('never re-run a refused command without it');
     expect(t.length).toBeLessThanOrEqual(4000);
   });
 
@@ -248,6 +255,14 @@ describe('E2E run 2: the prompts', () => {
     expect(t).toContain('start the tier agent by name: kaava-chief-of-staff-haiku-low (haiku, low), kaava-chief-of-staff-sonnet-medium (sonnet, medium)');
     expect(t).not.toMatch(/CLAUDE_CODE_EFFORT_LEVEL|availableModels|deniedModels/);
     expect(t.length).toBeLessThanOrEqual(4000);
+    // E2E run 4: only the allowed tiers are named (an ambiguous ticket on the highest allowed).
+    expect(t).not.toContain('opus');
+    expect(t).toContain('public-interface ticket sonnet, high');
+    const withOpus = buildPrompt({ ...s, lead: { ...s.lead, models: 'smart' } }, 'S1');
+    expect(withOpus).toContain('public-interface ticket opus, medium to high');
+    const upOnly = buildPrompt({ ...s, lead: { ...s.lead, models: 'smart', allowed: ['sonnet', 'opus'] } }, 'S1');
+    expect(upOnly).toContain('reading and look-ups sonnet, low');
+    expect(upOnly).not.toContain('haiku');
     // The tiers are no implementer of a ticket in the prompt's list, and Fixed has no brief.
     expect(t).not.toMatch(/your implementers[^;]*haiku-low/);
     expect(buildPrompt(s, 'S1')).not.toContain('Models are Smart');

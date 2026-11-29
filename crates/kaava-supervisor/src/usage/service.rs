@@ -290,6 +290,18 @@ impl UsageHub {
     }
 }
 
+/// The shutdown's order (E2E run 4: "usage: the counts could not be saved (state thread stopped)"
+/// at every stop): the usage service's last flush, waited for (bounded), then the store's graceful
+/// close. The supervisor's `main` calls it once every session has exited.
+pub fn stop_then_close(usage: Option<&UsageHub>, store: &Store) -> anyhow::Result<()> {
+    if let Some(u) = usage
+        && !u.stop_within(Duration::from_secs(5))
+    {
+        eprintln!("usage: the service had not stopped after 5 s; its last counts may be lost");
+    }
+    store.close()
+}
+
 impl Drop for UsageHub {
     fn drop(&mut self) {
         self.inbox.lock().unwrap().stop = true;
@@ -805,7 +817,9 @@ impl Worker {
     fn flush(&mut self, wait: bool) {
         let pending = std::mem::take(&mut self.reader.pending);
         let Some(store) = &self.cfg.store else { return };
-        if pending.is_empty() {
+        // Nothing to save, or nowhere to save it any more (closed: the shutdown's order is
+        // [`stop_then_close`]'s; a late flush is skipped quietly, E2E run 4's log line).
+        if pending.is_empty() || store.is_closed() {
             return;
         }
         if wait {
@@ -1367,6 +1381,30 @@ mod tests {
         let u = until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
         assert_eq!(u.settings.ceiling_5h_usd, Some(18.5));
         assert_eq!(w.hub.counters.bytes.load(Ordering::SeqCst), 0, "the stored offsets: nothing read again");
+    }
+
+    /// E2E run 4: the supervisor closed the store before the usage service's last flush, which
+    /// failed ("state thread stopped") at every stop. Stopped first, its counts are saved; a flush
+    /// after the close is skipped quietly.
+    #[test]
+    fn the_last_flush_is_saved_before_the_store_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let store = Arc::new(Store::open_with(&state, crate::state::system_clock()).unwrap());
+        let mut w = world("2026-11-26T10:08:00.000Z", Some(Arc::clone(&store)), None);
+        w.hub.watch(&w.b, false);
+        until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
+        let rows = |s: &Store| s.exec(|db| Ok(db.conn().query_row("SELECT COUNT(*) FROM usage_buckets", [], |r| r.get::<_, i64>(0))?)).unwrap();
+        assert_eq!(rows(&store), 0, "nothing flushed yet (a flush is due a while after a read)");
+        let claude = w.dir.take();
+        stop_then_close(Some(&w.hub), &store).unwrap();
+        assert!(store.is_closed());
+        drop(w);
+        drop(store);
+        let again = Store::open_with(&state, crate::state::system_clock()).unwrap();
+        assert!(rows(&again) > 0, "the last flush was saved before the close");
+        drop(claude);
     }
 
     /// U5: Claude Code's numbers are passed through exactly as the sample has them.

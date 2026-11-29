@@ -111,6 +111,7 @@ export function PlanChip({ store }: Props): JSX.Element | null {
   return (
     <button type="button" class="btn btn-ghost" data-plan-chip="" title={`Build Map: phase ${facts.phase} of ${facts.phases}, ${facts.name}; ${facts.done} of ${facts.tasks} tasks done`} onClick={open}>
       {chipWords(facts)}
+      {msg.rereading && ' · re-reading…'}
     </button>
   );
 }

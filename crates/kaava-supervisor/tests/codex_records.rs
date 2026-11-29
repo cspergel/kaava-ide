@@ -62,7 +62,7 @@ fn a_legacy_rollout_gives_its_shell_calls_patches_prompt_and_results() {
             edit("call_patch_2", "old.css", r"C:\Work\Shop\web", "2026-11-27T09:31:02.000Z"),
         ]
     );
-    assert_eq!(b.prompts, [Prompt { hash: prompt_hash("Fix the lint in src/lib.rs"), at: at("2026-11-27T09:15:09.030Z"), queued: false }], "the event's, not the response item's copy");
+    assert_eq!(b.prompts, [Prompt { hash: prompt_hash("Fix the lint in src/lib.rs"), at: at("2026-11-27T09:15:09.030Z"), queued: false, alt: None }], "the event's, not the response item's copy");
     assert!(b.usage.is_empty() && b.checks.is_empty(), "usage is the forecaster's own read");
     // 21 lines; parsed: the meta, 2 contexts, the prompt, 10 response items, compacted (the
     // `task_*`, `token_count`, `agent_message`, `turn_aborted` events and `world_state` are not).
@@ -73,7 +73,7 @@ fn a_legacy_rollout_gives_its_shell_calls_patches_prompt_and_results() {
 fn a_paginated_rollouts_prompt_is_its_user_messages_text() {
     let mut t = tail("paginated.rollout");
     let b = t.read().unwrap();
-    assert_eq!(b.prompts, [Prompt { hash: prompt_hash("Run the tests\nand fix what fails"), at: at("2026-11-27T10:02:51.020Z"), queued: false }]);
+    assert_eq!(b.prompts, [Prompt { hash: prompt_hash("Run the tests\nand fix what fails"), at: at("2026-11-27T10:02:51.020Z"), queued: false, alt: None }]);
     assert_eq!(b.events, [tool("call_exec_a", "exec_command", Some("cargo test"), "2026-11-27T10:02:53.000Z"), result("call_exec_a", "2026-11-27T10:03:30.000Z")], "an output of content items is a result too");
     assert!(b.edits.is_empty());
 }

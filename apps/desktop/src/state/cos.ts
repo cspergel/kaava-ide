@@ -84,6 +84,8 @@ export interface CosSources {
   sessions?: ReadonlySignal<readonly { id: number; key?: string }[]>;
   /** A `cos` read in `root` (a lead's worktree; null: in the project itself). */
   onRoot?: (project: ProjectKey, root: string | null) => void;
+  /** A lead of `project` was resumed: where it reads is re-read (E2E run 4). */
+  onResumed?: (project: ProjectKey) => void;
 }
 
 export function createCos(clock: () => number = Date.now, src: CosSources = {}): Cos {
@@ -169,6 +171,7 @@ export function createCos(clock: () => number = Date.now, src: CosSources = {}):
     resumed(from, to, key) {
       for (const [k, ls] of leadTabs) {
         if (!ls.some((l) => l.session_id === from)) continue;
+        src.onResumed?.(k);
         leadTabs.set(k, ls.map((l) => (l.session_id === from ? { ...l, session_id: to, loaded: clock(), ...(key ? { key } : {}) } : l)));
         const v = views.get(k);
         if (v) watch(k, v.folder);

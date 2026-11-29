@@ -97,6 +97,33 @@ pub fn hidden(db: &mut Db, project: &str) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// How many goals [`goals`] gives at most (the newest).
+pub const GOALS_MAX: usize = 64;
+
+/// Notes that project `project`'s Chief of Staff folder holds goals `slugs` (each kept once, with
+/// when it was first read).
+pub fn note_goals(db: &mut Db, project: &str, slugs: &[String]) -> Result<()> {
+    let at = db.now_ms();
+    let tx = db.conn().unchecked_transaction()?;
+    for s in slugs.iter().filter(|s| !s.is_empty() && s.len() <= 128) {
+        tx.execute("INSERT OR IGNORE INTO cos_goals (project, slug, at) VALUES (?1, ?2, ?3)", params![project, s, at]).context("note a Chief of Staff goal")?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Every goal Kaava has read in project `project` (E2E run 4: "first run" comes from here, never
+/// from what one worktree holds): the ones [`note_goals`] kept and the goals of its recorded runs,
+/// oldest first, at most [`GOALS_MAX`] (the newest).
+pub fn goals(db: &mut Db, project: &str) -> Result<Vec<String>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT slug, MIN(at) AS first FROM (SELECT slug, at FROM cos_goals WHERE project = ?1          UNION ALL SELECT substr(run, 1, instr(run, '@') - 1), at FROM cos_runs WHERE project = ?1 AND instr(run, '@') > 1)          GROUP BY slug ORDER BY first DESC, slug LIMIT ?2",
+    )?;
+    let mut out = stmt.query_map(params![project, GOALS_MAX as i64], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    out.reverse();
+    Ok(out)
+}
+
 /// A finished run's numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
@@ -192,6 +219,24 @@ mod tests {
         db.conn().execute("UPDATE cos_offers SET at = at - ?1", [NOT_NOW_MS + 1]).unwrap();
         assert_eq!(hidden(&mut db, "p").unwrap(), ["tries:T04"], "Not now is over; Never stays");
         assert!(hidden(&mut db, "q").unwrap().is_empty());
+    }
+
+    /// E2E run 4: the goals read in a project, kept once each, with a recorded run's goal; another
+    /// project's are not its.
+    #[test]
+    fn the_goals_read_are_kept_per_project() {
+        let (_d, mut db) = db();
+        assert!(goals(&mut db, "p").unwrap().is_empty());
+        note_goals(&mut db, "p", &["goal-a".into()]).unwrap();
+        note_goals(&mut db, "p", &["goal-a".into(), String::new()]).unwrap();
+        note_goals(&mut db, "q", &["other".into()]).unwrap();
+        assert_eq!(goals(&mut db, "p").unwrap(), ["goal-a"]);
+        let run = Run { run: "goal-r@1795700000000".into(), level: Leeway::Ask, tickets: 1, median_merge_ms: None, tokens: None, est: true, reworked: 0, findings: 0 };
+        record_run(&mut db, "p", &run).unwrap();
+        let mut g = goals(&mut db, "p").unwrap();
+        g.sort();
+        assert_eq!(g, ["goal-a", "goal-r"], "a recorded run's goal counts");
+        assert_eq!(goals(&mut db, "q").unwrap(), ["other"]);
     }
 
     /// CS13: no figures from fewer than 2 runs; once counted, a run read again isn't counted twice.

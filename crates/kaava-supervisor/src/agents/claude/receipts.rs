@@ -139,7 +139,7 @@ impl Receipts {
         }
         let mut st = self.state.lock().unwrap();
         for pr in prompts {
-            let Some(p) = st.pending.iter_mut().find(|p| p.session == session && !p.delivered && p.hash == pr.hash && pr.at.is_none_or(|at| at + SLACK_MS >= p.sent_ms)) else { continue };
+            let Some(p) = st.pending.iter_mut().find(|p| p.session == session && !p.delivered && pr.matches(p.hash) && pr.at.is_none_or(|at| at + SLACK_MS >= p.sent_ms)) else { continue };
             p.delivered = true;
             tell(p, ReceiptState::Delivered);
         }
@@ -237,7 +237,7 @@ mod tests {
     }
 
     fn prompt(text: &str, at: u64) -> Prompt {
-        Prompt { hash: prompt_hash(text), at: Some(at), queued: false }
+        Prompt { hash: prompt_hash(text), at: Some(at), queued: false, alt: None }
     }
 
     fn user(text: &str, ts: &str) -> String {
@@ -270,6 +270,23 @@ mod tests {
         let hashes: Vec<(u64, bool)> = got.iter().map(|p| (p.hash, p.queued)).collect();
         assert_eq!(hashes, [(prompt_hash("hello"), false), (prompt_hash("queued one"), true), (prompt_hash(&long.replace('\n', "\r")), false)]);
         assert_eq!(got[0].at, clock::parse("2026-11-26T14:00:00.000Z"));
+    }
+
+    /// E2E run 4: Claude Code 2.1.330 records a composer paste wrapped in `<pasted_content>`; the
+    /// message Kaava filled (typed with CRs) is delivered by it, alone or after typed words.
+    #[test]
+    fn a_wrapped_paste_in_the_transcript_delivers_the_filled_message() {
+        let filled = "Build the spec.\nTests first.";
+        let mut s = user("\n\n<pasted_content id=\"46be\">\nBuild the spec.\nTests first.\n</pasted_content id=\"46be\">\n", "2026-11-26T14:00:00.000Z");
+        s += &user("ack B1 \n\n<pasted_content id=\"7f\">\nkeep going\n</pasted_content id=\"7f\">\n", "2026-11-26T14:00:01.000Z");
+        let got = tail::prompts(s.as_bytes(), G);
+        let r = Receipts::new();
+        let b = Arc::new(Backlog::new(1 << 20, 1));
+        let sent = clock::parse("2026-11-26T14:00:00.000Z").unwrap() - 100;
+        r.sent_at("m1", 1, prompt_hash(&filled.replace('\n', "\r")), true, &b, Instant::now(), sent);
+        r.sent_at("m2", 1, prompt_hash("keep going"), true, &b, Instant::now(), sent);
+        r.prompts(1, &got);
+        assert_eq!(states(&b), ["m1 delivered", "m2 delivered"]);
     }
 
     /// C4: Delivered only after the transcript shows the text; Started only after a spinner that
@@ -312,7 +329,7 @@ mod tests {
         let r = Receipts::new();
         let b = Arc::new(Backlog::new(1 << 20, 1));
         r.sent_at("m1", 1, prompt_hash("next"), true, &b, Instant::now(), 10_000);
-        r.prompts(1, &[Prompt { hash: prompt_hash("next"), at: Some(10_010), queued: true }]);
+        r.prompts(1, &[Prompt { hash: prompt_hash("next"), at: Some(10_010), queued: true, alt: None }]);
         r.phase(1, true);
         assert_eq!(states(&b), ["m1 delivered"], "started by the turn already under way");
         r.phase(1, false);

@@ -199,7 +199,8 @@ pub(crate) fn prompt(r: &Value) -> Option<String> {
     if WRAPPERS.iter().any(|w| t.starts_with(w)) || t.starts_with("[Request interrupted") {
         return None;
     }
-    Some(s)
+    // A composer paste reads as its text, never its `<pasted_content>` tag (E2E run 4).
+    Some(crate::agents::record::unpaste(&s).into_owned())
 }
 
 /// The agent ids a `<task-notification>` names.
@@ -245,6 +246,9 @@ mod tests {
             assert_eq!(prompt(&rec(w)), None, "{w}");
         }
         assert_eq!(prompt(&rec("hello")).as_deref(), Some("hello"));
+        // The review card's Asked: a paste is its text (E2E run 4's shape).
+        let pasted = "\n\n<pasted_content id=\"46be\">\nFix the lint\nand the tests\n</pasted_content id=\"46be\">\n";
+        assert_eq!(prompt(&rec(pasted)).as_deref(), Some("Fix the lint\nand the tests"));
     }
 
     /// A sidechain's tool calls and results are a subagent's: never the tab's call in flight.

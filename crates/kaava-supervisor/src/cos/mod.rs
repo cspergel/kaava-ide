@@ -245,6 +245,7 @@ pub fn build(i: &Inputs<'_>, cache: &mut Cache) -> (CosState, Vec<Run>) {
         merges: vec![],
         effect: i.effect.clone(),
         root: None,
+        known_goals: vec![],
     };
     if !state.found {
         return (state, Vec::new());

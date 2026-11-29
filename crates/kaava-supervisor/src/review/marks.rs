@@ -171,8 +171,8 @@ pub struct Hub {
     leads: std::sync::OnceLock<LeadsFn>,
 }
 
-/// Whether a session is a Chief of Staff lead now (see [`Hub::use_leads`]).
-pub type LeadsFn = Arc<dyn Fn(SessionId) -> bool + Send + Sync>;
+/// Whether a session (its conversation, if linked) is a Chief of Staff lead (see [`Hub::use_leads`]).
+pub type LeadsFn = Arc<dyn Fn(SessionId, Option<&str>) -> bool + Send + Sync>;
 
 /// What a review depends on: the transcript's length, `HEAD`, the index's write time, the stash,
 /// the touch index's latest edit, the mark and the checkpoint, and the worktree's checks (a run's
@@ -185,9 +185,9 @@ impl Hub {
         let _ = self.leads.set(leads);
     }
 
-    /// Whether session `id` leads a Chief of Staff goal now (none told: no).
-    pub fn is_lead(&self, id: SessionId) -> bool {
-        self.leads.get().is_some_and(|f| f(id))
+    /// Whether session `id` (in conversation `conv`) leads a Chief of Staff goal (none told: no).
+    pub fn is_lead(&self, id: SessionId, conv: Option<&str>) -> bool {
+        self.leads.get().is_some_and(|f| f(id, conv))
     }
 
     /// `backlog`'s card for session `id` is open.
