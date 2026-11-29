@@ -47,6 +47,23 @@ pub trait RecordParser: Send + std::fmt::Debug {
     fn restart(&mut self);
 }
 
+/// A file's size and write time.
+fn stamp_of(m: &std::fs::Metadata) -> (u64, SystemTime) {
+    (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+/// What [`Tail::look`] found.
+#[derive(Debug)]
+pub enum Look {
+    /// Not there (or not a file): [`Tail::stamp`]'s `None`.
+    Gone,
+    /// There, as at its last read.
+    Same,
+    /// There and changed since its last read: the file as opened to look, for the read (`None`:
+    /// it could not be opened, the read opens it again).
+    Changed(Option<(File, std::fs::Metadata)>),
+}
+
 /// One file, followed by offset (see the module docs).
 #[derive(Debug)]
 pub struct Tail {
@@ -59,8 +76,10 @@ pub struct Tail {
     identity: Option<(u32, u64)>,
     seen: Option<(u64, SystemTime)>,
     parser: Box<dyn RecordParser>,
-    /// Opens (each read is one), lines parsed as JSON, and bytes read: tests' counters.
+    /// Reads, lines parsed as JSON, and bytes read: tests' counters.
     pub reads: u64,
+    /// Files opened, a `stat` included (each one an open on Windows): a test's counter.
+    pub opens: u64,
     pub parsed: u64,
     pub bytes: u64,
     /// Lines given the usage-only parse (a test's counter).
@@ -70,7 +89,7 @@ pub struct Tail {
 impl Tail {
     /// The file at `path`, not read yet, its lines read by `parser`.
     pub fn with_parser(path: PathBuf, parser: Box<dyn RecordParser>) -> Self {
-        Self { path, offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, parser, reads: 0, parsed: 0, bytes: 0, usage_parsed: 0 }
+        Self { path, offset: 0, carry: Vec::new(), skipping: false, identity: None, seen: None, parser, reads: 0, opens: 0, parsed: 0, bytes: 0, usage_parsed: 0 }
     }
 
     pub fn path(&self) -> &Path {
@@ -91,7 +110,7 @@ impl Tail {
 
     /// The file's size and write time now (one `stat`), or `None` if it is not there (or not a file).
     pub fn stamp(&self) -> Option<(u64, SystemTime)> {
-        std::fs::metadata(&self.path).ok().filter(std::fs::Metadata::is_file).map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+        std::fs::metadata(&self.path).ok().filter(std::fs::Metadata::is_file).map(|m| stamp_of(&m))
     }
 
     /// Whether `stamp` ([`Self::stamp`]) differs from the last read's: [`Self::changed`] with the
@@ -110,11 +129,50 @@ impl Tail {
         self.path.is_file()
     }
 
+    /// [`Self::stamp`] and [`Self::differs`] in one open, kept for the read when the file changed
+    /// ([`Self::read_looked`]): a changed file costs one open, not a `stat` and an open (A1). A file
+    /// that can't be opened is told by a `stat`, as before.
+    pub fn look(&mut self) -> Look {
+        let opened = open_shared(&self.path).and_then(|f| f.metadata().map(|m| (f, m)));
+        self.opens += 1;
+        match opened {
+            Ok((f, m)) if m.is_file() => {
+                if self.differs(Some(stamp_of(&m))) {
+                    Look::Changed(Some((f, m)))
+                } else {
+                    Look::Same
+                }
+            }
+            _ => {
+                self.opens += 1;
+                match self.stamp() {
+                    None => Look::Gone,
+                    Some(s) if self.differs(Some(s)) => Look::Changed(None),
+                    Some(_) => Look::Same,
+                }
+            }
+        }
+    }
+
+    /// Reads what was added since the last read, through what [`Self::look`] opened (or a new
+    /// open, if it kept none).
+    pub fn read_looked(&mut self, opened: Option<(File, std::fs::Metadata)>) -> io::Result<Batch> {
+        match opened {
+            Some((f, meta)) => self.read_from(f, meta),
+            None => self.read(),
+        }
+    }
+
     /// Reads what was added since the last read (see the module docs).
     pub fn read(&mut self) -> io::Result<Batch> {
-        let mut f = open_shared(&self.path)?;
-        self.reads += 1;
+        let f = open_shared(&self.path)?;
+        self.opens += 1;
         let meta = f.metadata()?;
+        self.read_from(f, meta)
+    }
+
+    fn read_from(&mut self, mut f: File, meta: std::fs::Metadata) -> io::Result<Batch> {
+        self.reads += 1;
         let len = meta.len();
         let identity = file_identity(&f);
         let mut batch = Batch::default();
@@ -257,5 +315,31 @@ mod tests {
         std::fs::write(&p, b"r9\n").unwrap();
         assert!(t.read().unwrap().restarted, "a shrunk file is read from its start");
         assert_eq!(*said.lock().unwrap(), ["r1", "u2", "r3x", "<restart>", "r9"]);
+    }
+
+    /// A look says what `stamp` and `differs` said (gone, the same, changed), in one open, and a
+    /// changed file's read goes on through that open: the lines are the plain read's.
+    #[test]
+    fn a_look_is_a_stat_and_the_reads_open_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let mut t = Tail::with_parser(p.clone(), Box::new(Said(Arc::clone(&said))));
+        assert!(matches!(t.look(), Look::Gone));
+        std::fs::write(&p, b"r1\n").unwrap();
+        let Look::Changed(opened) = t.look() else { panic!("a new file is a change") };
+        assert!(opened.is_some());
+        let opens = t.opens;
+        t.read_looked(opened).unwrap();
+        assert_eq!(t.opens, opens, "the read opened the file again");
+        assert!(matches!(t.look(), Look::Same), "read to its end: the same");
+        assert!(!t.differs(t.stamp()));
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"r2\n").unwrap();
+        assert!(t.differs(t.stamp()));
+        let Look::Changed(opened) = t.look() else { panic!("an append is a change") };
+        t.read_looked(opened).unwrap();
+        assert_eq!(*said.lock().unwrap(), ["r1", "r2"]);
+        std::fs::remove_file(&p).unwrap();
+        assert!(matches!(t.look(), Look::Gone));
     }
 }

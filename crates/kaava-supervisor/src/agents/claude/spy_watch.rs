@@ -47,7 +47,7 @@ use kaava_ipc::{ServerMsg, SessionId, SpyState, ToolNow};
 use super::{
     clock, folder, locate,
     spy::{MetaRead, Spy, parse_meta},
-    tail::{Tail, open_shared},
+    tail::{Look, Tail, open_shared},
 };
 use crate::{
     backlog::Backlog,
@@ -267,12 +267,17 @@ impl Reader {
         out
     }
 
-    /// The lead's transcript's size and write time now, if it is there (one stat; none before it
-    /// is found).
-    fn stat_lead(&self) -> Option<(u64, SystemTime)> {
-        let t = self.lead.as_ref()?;
+    /// Whether the lead's transcript is there and changed since its last read (one open, kept for
+    /// the read; none before it is found).
+    fn look_lead(&mut self) -> Option<Look> {
+        let t = self.lead.as_mut()?;
         self.stats.set(self.stats.get() + 1);
-        t.stamp()
+        Some(t.look())
+    }
+
+    /// Files opened so far for the lead's transcript, its looks included (a test's counter).
+    pub fn lead_opens(&self) -> u64 {
+        self.lead.as_ref().map_or(0, |t| t.opens)
     }
 
     /// Stats of the lead's transcript and of its folder so far (see the field).
@@ -431,20 +436,21 @@ impl Reader {
 
     fn refresh_lead(&mut self) {
         self.follow_candidate();
-        // One stat says both whether it is there and whether it changed (A1: each a file open on
-        // Windows, per read of every working tab).
-        let mut stamp = self.stat_lead();
-        if stamp.is_none() {
+        // One open says both whether it is there and whether it changed, and is the read's when it
+        // did (A1: a stat is a file open on Windows too, per read of every working tab).
+        let there = |l: &Option<Look>| matches!(l, Some(Look::Same | Look::Changed(_)));
+        let mut look = self.look_lead();
+        if !there(&look) {
             if self.lead.is_some() {
                 self.searched = false; // moved: search by id
             }
             self.locate();
-            stamp = self.stat_lead();
+            look = self.look_lead();
         }
-        self.lead_seen = stamp.is_some();
-        if let Some(t) = self.lead.as_mut()
-            && t.differs(stamp)
-            && let Ok(mut batch) = t.read()
+        self.lead_seen = there(&look);
+        if let Some(Look::Changed(opened)) = look
+            && let Some(t) = self.lead.as_mut()
+            && let Ok(mut batch) = t.read_looked(opened)
         {
             Self::usage_of(&mut self.usage, t, &mut batch);
             if batch.restarted {
@@ -1420,13 +1426,20 @@ mod tests {
         r.refresh_parts(true, false);
         assert!(r.transcript().is_some(), "found");
         let _ = r.folders();
-        let (base, reads) = (r.stats(), r.reads());
+        let (base, reads, opens) = (r.stats(), r.reads(), r.lead_opens());
+        let calls = |r: &Reader| r.spy.state().lead.tools;
+        let before = calls(&r);
         for n in 0..3 {
             std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(format!("{line}\n").as_bytes()).unwrap();
             r.refresh_parts(true, false);
             assert_eq!(r.folders(), vec![(dir.clone(), Watch::Tree)]);
-            assert_eq!((r.stats() - base, r.reads() - reads), (n + 1, n + 1), "a read: one stat, one open");
+            assert_eq!((r.stats() - base, r.reads() - reads), (n + 1, n + 1), "a read: one look, one read");
+            assert_eq!(r.lead_opens() - opens, n + 1, "a changed transcript's look and read are one open (A1)");
         }
+        assert_eq!(calls(&r), before + 3, "each appended call read");
+        // Unchanged: one open, no read.
+        r.refresh_parts(true, false);
+        assert_eq!((r.reads() - reads, r.lead_opens() - opens), (3, 4), "an unchanged transcript read, or looked at more than once");
         // Gone (moved, deleted): looked for again, and the folder is looked at again.
         std::fs::remove_file(&path).unwrap();
         r.refresh_parts(true, false);

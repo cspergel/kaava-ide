@@ -12,7 +12,7 @@
 
 pub use crate::agents::{
     record::{AgentCall, Batch, Event, FileEdit, Prompt, TARGET_CAP, Todos, cap_line, prompt_hash},
-    tail::{FIRST_READ_MAX, LINE_MAX, Tail, open_shared},
+    tail::{FIRST_READ_MAX, LINE_MAX, Look, Tail, open_shared},
 };
 pub use super::records::{EDIT_TOOLS, NEEDLES, PROMPT_NEEDLES, events, file_edits, parse_record, prompts, runs, wanted};
 
