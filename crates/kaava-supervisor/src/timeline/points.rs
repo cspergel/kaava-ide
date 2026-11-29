@@ -166,6 +166,28 @@ impl Gate {
         self.fire(now)
     }
 
+    /// An offer that must not go at once (more is coming: the turn ends of a busy spell): it waits
+    /// for the gap's end, or a whole gap from `now` if the gap since the last go is already over;
+    /// [`Offer::Joined`] if one is waiting already. Never [`Offer::Now`].
+    pub fn hold(&mut self, now: u64, gap: u64) -> Offer {
+        if self.waiting {
+            return Offer::Joined;
+        }
+        self.waiting = true;
+        match self.last.map(|l| l.saturating_add(gap)) {
+            Some(end) if now < end => Offer::Later(end),
+            _ => Offer::Later(now.saturating_add(gap)),
+        }
+    }
+
+    /// Goes now whatever the gap (the spell is over: nothing more is coming); what was waiting is
+    /// carried by this go, and a wait still to end leaves the next to its own gap
+    /// ([`Gate::fire_due`]).
+    pub fn go(&mut self, now: u64) {
+        self.waiting = false;
+        self.last = Some(now);
+    }
+
     pub fn waiting(&self) -> bool {
         self.waiting
     }
@@ -308,5 +330,20 @@ mod tests {
         assert!(g.waiting());
         assert!(g.fire_due(65_000, 60_000));
         assert!(!g.fire_due(130_000, 60_000), "fired with nothing waiting");
+    }
+
+    /// A held offer never goes at once: to the gap's end while the gap runs, a whole gap from now
+    /// once it is over; a go carries what waited, and the wait's end then fires nothing.
+    #[test]
+    fn a_held_offer_waits_and_a_go_carries_it() {
+        let mut g = Gate::default();
+        assert_eq!(g.hold(1_000, 60_000), Offer::Later(61_000), "no go yet: a whole gap");
+        assert_eq!(g.hold(2_000, 60_000), Offer::Joined);
+        g.go(3_000);
+        assert!(!g.waiting());
+        assert!(!g.fire_due(61_000, 60_000), "the carried wait fired at its end");
+        assert_eq!(g.hold(4_000, 60_000), Offer::Later(63_000), "within the gap: its end");
+        g.go(5_000);
+        assert_eq!(g.hold(200_000, 60_000), Offer::Later(260_000), "the gap long over: a whole gap");
     }
 }

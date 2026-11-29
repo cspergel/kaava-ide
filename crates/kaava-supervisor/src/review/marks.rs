@@ -158,6 +158,9 @@ pub struct Hub {
     open: Mutex<HashMap<SessionId, Vec<Arc<Backlog>>>>,
     /// Each session's last review, by its cache key (RV11).
     cache: Mutex<HashMap<SessionId, (CacheKey, kaava_ipc::review::Review)>>,
+    /// How many times each session's cache was dropped by its card closing: a review whose build
+    /// began before a drop is not cached after it ([`Hub::cache`]).
+    drops: Mutex<HashMap<SessionId, u64>>,
     /// The shared stash's size at each session's window start, as first seen (memory only).
     stash_start: Mutex<HashMap<SessionId, u64>>,
     /// The reviews built for each session, by their `window.to_at`, with the transcript's length
@@ -206,6 +209,8 @@ impl Hub {
             l.retain(|b| !Arc::ptr_eq(b, backlog) && !b.is_finished());
             if l.is_empty() {
                 open.remove(&id);
+                let mut drops = self.drops.lock().unwrap();
+                *drops.entry(id).or_default() += 1;
                 self.cache.lock().unwrap().remove(&id);
             }
         }
@@ -228,7 +233,20 @@ impl Hub {
         self.cache.lock().unwrap().get(&id).map(|(_, r)| r.clone())
     }
 
-    pub fn cache(&self, id: SessionId, key: CacheKey, review: kaava_ipc::review::Review) {
+    /// Which of session `id`'s cache drops a build beginning now comes after (hand it to
+    /// [`Hub::cache`]).
+    pub fn epoch(&self, id: SessionId) -> u64 {
+        self.drops.lock().unwrap().get(&id).copied().unwrap_or(0)
+    }
+
+    /// Keeps `review`, built from what began at `epoch` ([`Hub::epoch`]), unless the card closed
+    /// since (RV11: a close drops the review; a build that outlived the close, as the V6 probes'
+    /// quick close does, must not put it back, or the next open finds a review read before it).
+    pub fn cache(&self, id: SessionId, epoch: u64, key: CacheKey, review: kaava_ipc::review::Review) {
+        let drops = self.drops.lock().unwrap();
+        if drops.get(&id).copied().unwrap_or(0) != epoch {
+            return;
+        }
         self.cache.lock().unwrap().insert(id, (key, review));
     }
 

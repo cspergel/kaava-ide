@@ -74,7 +74,7 @@ pub use messages::{
     ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement, Worktree,
 };
 // The Spy (its own block: the Spy plan, Task 4).
-pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, Folded, Lead, PlanCount, SpyState, ToolNow};
+pub use spy::{Child, ChildKind, ChildState, FEATURE_SPY, FEATURE_SPY_BATCH, Folded, Lead, PlanCount, SpyOf, SpyState, ToolNow};
 // The permission mode, shown (the controller plan, M2.9).
 pub use spy::{FEATURE_PERMISSION_MODE, PermissionMode};
 pub use repo::{Check, CheckState, Checks, Dirty, FEATURE_REPO, MAX_WATCHED_REPOS, RepoOp, RepoState};

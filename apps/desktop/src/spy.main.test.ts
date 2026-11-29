@@ -34,4 +34,14 @@ describe('the Spy in the app', () => {
     await vi.waitFor(() => expect(kids().every(([, state]) => state === 'done')).toBe(true), { timeout: 2000 });
   });
 
+  // SM1: with the supervisor's `spy_batch`, the page asks for `watch_spy_batched`, and one `spies`
+  // reaches every session's card in it.
+  it('asks for batched states where offered, and a `spies` reaches each of its sessions', async () => {
+    const ws = await startApp(['focus', 'pause', 'snapshot', 'spy', 'spy_batch']);
+    ws.receive({ type: 'sessions', sessions: [claude(4), claude(5)] });
+    expect(ws.sent.some((m) => m.type === 'watch_spy_batched')).toBe(true);
+    expect(ws.sent.some((m) => m.type === 'watch_spy')).toBe(false);
+    ws.receive({ type: 'spies', spies: [{ session_id: 4, spy: SPY.spy }, { session_id: 5, spy: { ...SPY.spy, children: [{ ...SPY.spy.children[0], id: 'z5' }] } }] });
+    await vi.waitFor(() => expect(kids().map(([id]) => id).sort()).toEqual([...SPY.spy.children.map((c) => c.id), 'z5'].sort()), { timeout: 2000 });
+  });
 });

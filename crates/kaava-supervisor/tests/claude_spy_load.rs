@@ -66,6 +66,8 @@ impl Load {
 }
 
 type Seen = Arc<Mutex<Vec<(u32, Instant, SpyState)>>>;
+/// Each pass that sent states: when, and whose.
+type Passes = Arc<Mutex<Vec<(Instant, Vec<u32>)>>>;
 
 fn watch(l: &Load) -> (Arc<SpyWatch>, Seen, mpsc::Receiver<()>) {
     let seen: Seen = Arc::default();
@@ -171,4 +173,67 @@ fn the_spys_cost_under_a_scripted_load() {
     eprintln!("load: a finish sent in {latency:?}");
     assert!(latency < Duration::from_millis(800), "a state change held back like a count: {latency:?}");
     w.stop();
+}
+
+/// SM1 (2026-11-29: 2.45-2.5 messages a second to the page, 1.5 of them the Spy's, 3 busy leads
+/// each paced to one every 2 s on a clock of its own): the paced counts and calls of several
+/// sessions go out in one pass on one clock, so a batched page gets one message every
+/// MINOR_EVERY for them all, whenever each session's calls began; each session still gets its own.
+#[test]
+fn the_paced_counts_of_several_sessions_go_out_in_one_pass() {
+    let l = Load::new();
+    let passes: Passes = Arc::default();
+    let p2 = Arc::clone(&passes);
+    let w = SpyWatch::new_many(Box::new(move |states| p2.lock().unwrap().push((Instant::now(), states.iter().map(|(id, _)| *id).collect()))));
+    for (i, conv) in CONVS.iter().enumerate() {
+        w.follow(i as u32 + 1, &l.claude, conv, Some(l.cwd.clone()), None);
+    }
+    let first = Instant::now() + Duration::from_secs(10);
+    while (1..=3).any(|id| !passes.lock().unwrap().iter().any(|(_, ids)| ids.contains(&id))) {
+        assert!(Instant::now() < first, "the first states");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    // A subagent's call every 100 ms in each session; and each session a new subagent (a state
+    // change, sent at once) a third of MINOR_EVERY after the one before: three leads out of step.
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = Instant::now();
+    let writer = {
+        let (stop, project) = (Arc::clone(&stop), l.project.clone());
+        std::thread::spawn(move || {
+            let mut n = 0u32;
+            let mut spawned = [false; 3];
+            while !stop.load(Ordering::SeqCst) {
+                n += 1;
+                for (k, conv) in CONVS.iter().enumerate() {
+                    let subs = project.join(conv).join("subagents");
+                    if !spawned[k] && start.elapsed() >= MINOR_EVERY * k as u32 / 3 {
+                        spawned[k] = true;
+                        let c = format!("c{}", &conv[..2]);
+                        std::fs::write(subs.join(format!("agent-{c}.meta.json")), meta(&c, false)).unwrap();
+                        append(&subs.join(format!("agent-{c}.jsonl")), &call(conv, &format!("{c}-0"), Some(&c)));
+                    }
+                    let agent = format!("a{}", &conv[..2]);
+                    append(&subs.join(format!("agent-{agent}.jsonl")), &call(conv, &format!("{agent}-{n}"), Some(&agent)));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+    // Counted once the three are out of step.
+    std::thread::sleep(MINOR_EVERY);
+    let (from, before) = (Instant::now(), passes.lock().unwrap().len());
+    std::thread::sleep(Duration::from_secs(6));
+    let took = from.elapsed();
+    let during: Vec<(Instant, Vec<u32>)> = passes.lock().unwrap()[before..].to_vec();
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    w.stop();
+    for id in 1..=3 {
+        let n = during.iter().filter(|(_, ids)| ids.contains(&id)).count();
+        assert!(n >= 2, "session {id}: {n} states in {took:?}: its calls were not sent");
+    }
+    let allowed = (took.as_secs_f64() / MINOR_EVERY.as_secs_f64()).ceil() as usize + 1;
+    eprintln!("passes: {:?}", during.iter().map(|(at, ids)| (at.duration_since(from).as_millis(), ids.clone())).collect::<Vec<_>>());
+    assert!(during.len() <= allowed, "{} passes sent states in {took:?} ({allowed} at most): each session paced on its own clock", during.len());
 }

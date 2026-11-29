@@ -195,6 +195,22 @@ pub fn refresh(manager: &Arc<SessionManager>, hub: &Arc<marks::Hub>, id: Session
     });
 }
 
+/// Runs `read` here and `git`, if any, on a thread of its own (below normal priority) at the same
+/// time: the review's transcript window and its git reads (V6 cold). `git`'s result is `None` if
+/// it was not given or its thread panicked.
+fn alongside<R, G: Send>(git: Option<impl FnOnce() -> G + Send>, read: impl FnOnce() -> R) -> (R, Option<G>) {
+    std::thread::scope(|s| {
+        let git = git.map(|g| {
+            s.spawn(move || {
+                let _low = crate::session::BelowNormal::enter();
+                g()
+            })
+        });
+        let read = read();
+        (read, git.and_then(|h| h.join().ok()))
+    })
+}
+
 /// Session `id`'s review (Task 3): its facts gathered ([`sources`]) and assembled
 /// ([`assemble::assemble`]); one at a time, below normal priority, cached by what it depends on
 /// ([`marks::CacheKey`]). Read-only: four git reads at most (`git.rs`), a fifth, `merge-base`, for
@@ -205,6 +221,8 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _low = crate::session::BelowNormal::enter();
     let facts = manager.review_facts(id).ok_or_else(|| anyhow!("no session {id}"))?;
+    // A card closed while this builds drops what it would cache (RV11).
+    let epoch = hub.epoch(id);
     let store = manager.store().cloned();
     let cp = hub.checkpoint(id).or_else(|| {
         let (s, k) = (store.as_ref()?, facts.key.clone()?);
@@ -253,23 +271,39 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
         return Ok(asked(r));
     }
     let since = cp.as_ref().map(|c| c.at);
-    let read = transcript.as_deref().map(|p| sources::read_window(p, marks::window_offset(cp.as_ref(), &tnow), facts.conversation_id.as_deref().unwrap_or_default(), since));
+    let spawn_head = match (&store, facts.key.clone()) {
+        (Some(s), Some(k)) => s.exec(move |db| crate::state::records::session_spawn_git_of(db, &k)).ok().and_then(|(h, _)| h),
+        _ => None,
+    };
+    let mb = lead.as_deref().and_then(lead_base);
+    let window_of = |first_at: Option<u64>, worktree_origin: Option<String>| {
+        let w = assemble::WindowIn { checkpoint: cp.as_ref().map(|c| (c.at, c.head.clone())), spawn_head: spawn_head.clone(), worktree_origin, first_at };
+        match &mb {
+            Some(mb) => lead_window(w, mb.clone()),
+            None => w,
+        }
+    };
+    let git_of = |base: Option<&str>| files.as_ref().map(|g| sources::git_facts(g, base, assemble::FILES_MAX));
+    // The base, when it is known before the transcript is read (a checkpoint's `HEAD`, the
+    // spawn's, a lead's merge base: all but a worktree's origin, which the transcript names): the
+    // four git reads run while the transcript's window is read, not after it (V6 cold: a 64 MiB
+    // window and a large repository's reads, each a good part of the wait).
+    let (early, _) = assemble::base(&window_of(None, None));
+    let (read, early_git) = alongside(early.as_deref().filter(|_| files.is_some()).map(|b| move || git_of(Some(b))), || {
+        transcript.as_deref().map(|p| sources::read_window(p, marks::window_offset(cp.as_ref(), &tnow), facts.conversation_id.as_deref().unwrap_or_default(), since))
+    });
     let window_read = read.as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
     let prompts = match (&facts.conversation_id, &read) {
         (None, _) => Err(Missing::NotLinked),
         (Some(_), None | Some(Err(_))) => Err(Missing::TranscriptRemoved),
         (Some(_), Some(Ok(w))) => Ok(w.prompts.clone()),
     };
-    let spawn_head = match (&store, facts.key.clone()) {
-        (Some(s), Some(k)) => s.exec(move |db| crate::state::records::session_spawn_git_of(db, &k)).ok().and_then(|(h, _)| h),
-        _ => None,
-    };
-    let mut window = assemble::WindowIn { checkpoint: cp.as_ref().map(|c| (c.at, c.head.clone())), spawn_head, worktree_origin: window_read.worktree_origin.clone(), first_at: window_read.first_at };
-    if let Some(mb) = lead.as_deref().and_then(lead_base) {
-        window = lead_window(window, mb);
-    }
+    let window = window_of(window_read.first_at, window_read.worktree_origin.clone());
     let (base, _) = assemble::base(&window);
-    let git = files.as_ref().map(|g| sources::git_facts(g, base.as_deref(), assemble::FILES_MAX));
+    let git = match early_git {
+        Some(g) if base == early => g,
+        _ => git_of(base.as_deref()),
+    };
     let state = match told {
         Some(m) if m.reviewed_at.is_some() && m.unreviewed_since.is_none() => ReviewState::Reviewed,
         _ if facts.alive => ReviewState::Done,
@@ -297,6 +331,36 @@ pub fn review(manager: &SessionManager, hub: &marks::Hub, touches: &dyn sources:
     let r = assemble::assemble(&inputs);
     // What an Approve's `seen_to` names: this review covered the transcript at this length.
     hub.note_seen(id, r.window.to_at, tnow.len);
-    hub.cache(id, key, r.clone());
+    hub.cache(id, epoch, key, r.clone());
     Ok(asked(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::alongside;
+
+    /// V6 cold: the transcript's window and the git reads run at the same time (each waits for
+    /// the other to have started: one after the other, the first would wait in vain), and a review
+    /// with no base known early runs no thread.
+    #[test]
+    fn the_transcript_and_the_git_reads_run_at_once() {
+        let (to_git, from_read) = mpsc::channel();
+        let (to_read, from_git) = mpsc::channel();
+        let (read, git) = alongside(
+            Some(move || {
+                to_read.send(()).unwrap();
+                from_read.recv_timeout(Duration::from_secs(5)).is_ok()
+            }),
+            move || {
+                to_git.send(()).unwrap();
+                from_git.recv_timeout(Duration::from_secs(5)).is_ok()
+            },
+        );
+        assert_eq!((read, git), (true, Some(true)), "the git reads waited for the transcript, or it for them");
+        let here = std::thread::current().id();
+        let (read, git) = alongside(None::<fn() -> u8>, || std::thread::current().id());
+        assert_eq!((read, git), (here, None), "the transcript read off this thread, or git run with no base");
+    }
 }

@@ -49,11 +49,21 @@ export interface SpyInfo {
   plan?: { done: number; total: number };
 }
 
-export type SpyServerMsg = { type: 'spy'; session_id: SessionId; spy: SpyInfo } | { type: 'spy_detail'; session_id: SessionId; child: string; tools: ToolNow[] };
-export type SpyClientMsg = { type: 'watch_spy' } | { type: 'spy_detail'; session_id: SessionId; child: string };
+/**
+ * In `welcome.features` (SM1): `watch_spy_batched` is understood (sent instead of `watch_spy`), and
+ * the states of one pass then come as one `spies` (several busy leads: one message every 2 s, not one each).
+ */
+export const FEATURE_SPY_BATCH = 'spy_batch';
+
+export type SpyServerMsg =
+  | { type: 'spy'; session_id: SessionId; spy: SpyInfo }
+  | { type: 'spies'; spies: Array<{ session_id: SessionId; spy: SpyInfo }> }
+  | { type: 'spy_detail'; session_id: SessionId; child: string; tools: ToolNow[] };
+export type SpyClientMsg = { type: 'watch_spy' } | { type: 'watch_spy_batched' } | { type: 'spy_detail'; session_id: SessionId; child: string };
 
 export const spyMsg = {
   watchSpy: (): SpyClientMsg => ({ type: 'watch_spy' }),
+  watchSpyBatched: (): SpyClientMsg => ({ type: 'watch_spy_batched' }),
   spyDetail: (session_id: SessionId, child: string): SpyClientMsg => ({ type: 'spy_detail', session_id, child }),
 };
 
@@ -71,8 +81,9 @@ const isChild = (v: unknown): v is SpyChild =>
   optText(v.parent) && optText(v.branch);
 const isCounts = (v: unknown, keys: string[]): boolean => isObj(v) && keys.every((k) => isU32(v[k]));
 
-/** A `spy` or `spy_detail` as the supervisor sends one, or null (never half-understood). */
+/** A `spy`, `spies` or `spy_detail` as the supervisor sends one, or null (never half-understood). */
 export function parseSpy(m: Obj): SpyServerMsg | null {
+  if (m.type === 'spies') return Array.isArray(m.spies) && m.spies.every((s) => isObj(s) && parseSpy({ ...s, type: 'spy' }) !== null) ? (m as SpyServerMsg) : null;
   if (!isU32(m.session_id)) return null;
   if (m.type === 'spy_detail') return typeof m.child === 'string' && Array.isArray(m.tools) && m.tools.every(isTool) ? (m as SpyServerMsg) : null;
   const s = m.spy;

@@ -10,7 +10,7 @@ import { spyPlace, type SpyChild, type SpyInfo } from '../spy';
 import { childrenOf, leadOf, sameLead } from '../spyFeed';
 import { mount } from '../testing/render';
 import { waiting, working, world, type World } from '../testing/status-world';
-import { Rail, railCounters } from './Rail';
+import { LISTED_MAX, Rail, railCounters } from './Rail';
 import { SpyDetail } from './SpyDetail';
 
 let unmount: (() => void) | null = null;
@@ -85,6 +85,36 @@ describe('the rail with the Spy', () => {
     expect(rows(root).map((x) => x.dataset.kid)).toEqual(['a', 'b', 'c', 'd', 'e', 'x']);
     root.querySelectorAll<HTMLButtonElement>('.kids .fold button')[1].click();
     expect(rows(root).map((x) => x.dataset.kid)).toContain('l2');
+  });
+
+  // SM1's K6 (2026-11-29): 3 Smart leads with 40 subagents each put 2 552 nodes in the chrome
+  // (826 with 4 each). Past LISTED_MAX rows a lead's children fold into "+ N more"; the card's
+  // line still counts them all.
+  it('lists at most LISTED_MAX children a lead, the rest in "+ N more": the DOM stays bounded at 40', () => {
+    const many = (n: number): SpyChild[] => Array.from({ length: n }, (_, k) => kid(`k${k}`, 'working', { last_tool: { name: 'Read', target: `src/f${k}.ts`, since: T0 } }));
+    const nodes = (n: number): number => {
+      const w = world({ Alpha: [1, 2, 3] });
+      const root = rail(w);
+      for (const id of [1, 2, 3]) spy(w, id, info(many(n)));
+      const count = root.querySelectorAll('*').length;
+      unmount?.();
+      unmount = null;
+      return count;
+    };
+    const four = nodes(4);
+    const forty = nodes(40);
+    expect(forty - four, `${four} nodes with 4 a lead, ${forty} with 40`).toBeLessThanOrEqual(3 * 20);
+    const w = world({ Alpha: [1] });
+    const root = rail(w);
+    spy(w, 1, info(many(40)));
+    expect(rows(root)).toHaveLength(LISTED_MAX);
+    const more = root.querySelector<HTMLButtonElement>('.kids .fold button')!;
+    expect(more.textContent).toBe(`+ ${40 - LISTED_MAX} more`);
+    expect(cardOf(root, 1).querySelector('.row3')!.textContent).toBe('Subagents 0 of 40 done');
+    more.click();
+    expect(rows(root)).toHaveLength(40);
+    root.querySelector<HTMLButtonElement>('.kids .fold button')!.click();
+    expect(rows(root)).toHaveLength(LISTED_MAX);
   });
 
   it('indents a nested child a step', () => {

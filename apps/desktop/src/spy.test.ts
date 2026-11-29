@@ -13,7 +13,7 @@ const fixture = (name: string) => serverFixtures.find((f) => f.name === name)!.j
 
 describe('spy messages', () => {
   it('parse as the supervisor sends them (shared fixture)', () => {
-    for (const name of ['spy', 'spy_empty', 'spy_detail']) expect(parseServerMsg(JSON.stringify(fixture(name))), name).toEqual(fixture(name));
+    for (const name of ['spy', 'spy_empty', 'spy_detail', 'spies']) expect(parseServerMsg(JSON.stringify(fixture(name))), name).toEqual(fixture(name));
   });
 
   it('are rejected when anything in them is not what the supervisor sends', () => {
@@ -34,6 +34,10 @@ describe('spy messages', () => {
     expect(bad((s) => ((s.lead.tool as unknown as Record<string, unknown>).since = 'now'))).toBeNull();
     expect(parseServerMsg(JSON.stringify({ ...fixture('spy_detail'), tools: [{ name: 'Read' }] }))).toBeNull();
     expect(parseSpy({ type: 'spy', session_id: -1, spy: good.spy })).toBeNull();
+    // `spies` (SM1): every state in it as a `spy` would be, or none of it.
+    expect(parseSpy({ type: 'spies', spies: [{ session_id: 4, spy: good.spy }, { session_id: -1, spy: good.spy }] })).toBeNull();
+    expect(parseSpy({ type: 'spies', spies: [{ session_id: 4, spy: { ...good.spy, folded: null } }] })).toBeNull();
+    expect(parseSpy({ type: 'spies', spies: {} })).toBeNull();
   });
 });
 

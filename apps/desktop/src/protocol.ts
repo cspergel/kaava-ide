@@ -596,6 +596,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
     }
     // The Spy (spy.ts).
     case 'spy':
+    case 'spies':
     case 'spy_detail':
       return parseSpy(m);
     case 'state':

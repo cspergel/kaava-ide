@@ -141,6 +141,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Brief { .. }
         | M::Resumed { .. }
         | M::WorktreeIgnore { .. }
+        // The Spy's batched states (SM1): the page's alone (the bridge watches as `watch_spy`).
+        | M::Spies { .. }
         | M::Repo { .. }
         | M::Timeline { .. }
         | M::TimelineEvent { .. }

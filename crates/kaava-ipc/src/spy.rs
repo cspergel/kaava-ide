@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 /// [`crate::ServerMsg::Spy`] and [`crate::ServerMsg::SpyDetail`].
 pub const FEATURE_SPY: &str = "spy";
 
+/// In [`crate::ServerMsg::Welcome`]'s `features` (SM1, 2026-11-29): the supervisor understands
+/// [`crate::ClientMsg::WatchSpyBatched`], and sends that connection the states its Spy publishes in
+/// one pass as one [`crate::ServerMsg::Spies`]. Its paced counts and calls go out in one pass for
+/// every session, so a page that follows several busy leads gets one message every 2 s, not one
+/// per lead.
+pub const FEATURE_SPY_BATCH: &str = "spy_batch";
+
+/// One session's state in a [`crate::ServerMsg::Spies`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpyOf {
+    pub session_id: crate::SessionId,
+    pub spy: SpyState,
+}
+
 /// A tool call: what it is and what it works on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolNow {
