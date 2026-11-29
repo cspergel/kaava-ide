@@ -50,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { COS_CASES, COS_GOAL, COS_LEADS, cosFolderFiles, cosGraphMeasures, cosPlanMd, cosReportLine, G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
+import { COS_CASES, COS_GOAL, COS_LEADS, cosFolderFiles, cosGraphMeasures, cosPlanMd, cosProbeLine, cosQuestionsText, cosReportLine, probeLead, G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -381,6 +381,49 @@ function peekFrames(page) {
     await page.call('Network.disable');
     return { total: Object.values(bySession).reduce((a, n) => a + n, 0), bySession };
   };
+}
+
+/**
+ * SM1's UI messages: the supervisor's text messages to the page over `seconds` (the Network domain
+ * on only then, never over a CPU sample), by type; terminal output (binary frames) counted apart.
+ * `{ perSecond, byType: { type: per second }, binaryPerSecond }`.
+ */
+async function pageMessages(page, seconds) {
+  let counts = null;
+  let binary = 0;
+  page.on('Network.webSocketFrameReceived', (p) => {
+    if (!counts) return;
+    if (p.response.opcode !== 1) return void binary++;
+    let type = 'text';
+    try {
+      type = JSON.parse(p.response.payloadData).type ?? 'text';
+    } catch {
+      /* not JSON: counted as text */
+    }
+    counts[type] = (counts[type] ?? 0) + 1;
+  });
+  await page.call('Network.enable');
+  counts = {};
+  await sleep(seconds * 1000);
+  const got = counts;
+  counts = null;
+  await page.call('Network.disable');
+  const per = (n) => +(n / seconds).toFixed(2);
+  return { perSecond: per(Object.values(got).reduce((a, n) => a + n, 0)), byType: Object.fromEntries(Object.entries(got).map(([k, n]) => [k, per(n)])), binaryPerSecond: per(binary) };
+}
+
+/** SM1: the subagents' transcripts the stand-ins wrote (`projects\<folder>\<id>\subagents\agent-*.jsonl`). */
+function countSubagents(projects) {
+  let n = 0;
+  for (const folder of existsSync(projects) ? readdirSync(projects) : []) {
+    const dir = path.join(projects, folder);
+    if (!statSync(dir).isDirectory()) continue;
+    for (const id of readdirSync(dir)) {
+      const subs = path.join(dir, id, 'subagents');
+      if (existsSync(subs) && statSync(subs).isDirectory()) n += readdirSync(subs).filter((x) => /^agent-.*\.jsonl$/.test(x)).length;
+    }
+  }
+  return n;
 }
 
 /** The scratch supervisor's stderr (its `git spawn` lines with KAAVA_GIT_STATS=1), or ''. */
@@ -802,7 +845,10 @@ async function drive(kase, out, f) {
     // ui-perf.mjs cosleads). The Build Map opened on the plan chip shows the Graph view; its
     // kaava:cosgraph measures are CS8's first render and re-renders. cosidle: the page left
     // unfocused 10 s (frames, recalcs, layouts; 0 wanted), then ui-perf.ps1 counts the supervisor's
-    // switches (Wake CS5). cosrun: the UI's and the supervisor's CPU with the board shown, then hidden.
+    // switches (Wake CS5). cosrun: the UI's and the supervisor's CPU with the board shown, then hidden;
+    // cosbase, its baseline: the same with no lead reporting. cos60: CS8 at its 60 tickets, the
+    // leads reporting every 10 s (each line a re-render). coslag: CS9's two probes (below). smart4,
+    // smart40: SM1 (below).
     const gate = COS_CASES[kase];
     const chip = await waitFor(page, `document.querySelector('[data-plan-chip=""]') !== null`, (v) => v, 30_000);
     if (!chip) throw new Error(`no plan chip: ${await page.evaluate(`document.querySelector('[data-plan-chip]')?.outerHTML ?? 'none'`)}`);
@@ -821,6 +867,117 @@ async function drive(kase, out, f) {
       for (const k of ['raf', 'RecalcStyleCount', 'LayoutCount', 'TaskDuration']) if (typeof w[k] === 'number') M[`${gate}.ui.${k}`] = w[k];
       M[`${gate}.ui.renders`] = w.marks['kaava:render'] ?? 0;
       M[`${gate}.ui.graphRenders`] = w.marks['kaava:cosgraph'] ?? 0;
+    } else if (kase === 'cos60') {
+      // CS8 at its own size: the first render (above) of 60 tickets, then over `seconds` the
+      // re-renders the leads' lines cause (one every 10 s each), every one's ms, and the graph's DOM.
+      if (cg?.tickets != null && cg.tickets < 60) throw new Error(`the Graph view drew ${cg.tickets} tickets, not 60: the plan was not the 60-ticket one`);
+      await sleep(seconds * 1000);
+      const all = await page.evaluate(GRAPH);
+      const again = cosGraphMeasures(all);
+      if (again) Object.assign(M, { 'CS8.rerenders': again.rerenders, 'CS8.rerenderMaxMs': again.rerenderMaxMs });
+      M['CS8.rerenderMs'] = all.slice(1).map((e) => +e.duration.toFixed(1));
+      M['CS8.graphDom'] = await page.evaluate(`document.querySelector('[data-graph]')?.querySelectorAll('*').length ?? null`);
+    } else if (kase === 'coslag') {
+      // CS9, its two halves. The board: the harness appends a report line (cosProbeLine) to a lead's
+      // report file, and the page notes, a frame after each change, the Graph view's text and its
+      // kaava:cosgraph count: from the write to the board changed (≤ 1 s p95). The questions panel:
+      // Mission Control's Chief of Staff… opens the sheet; the one stand-in (a turn ending every
+      // 12 s) is picked as the lead and Fill the composer clicked (it fills Kaava's composer only:
+      // nothing is sent or typed). Then, each probe, while the lead works, its transcript gets a reply
+      // with a kaava-questions block (cosQuestionsText); from its turn end (the tab no longer
+      // Working) to the panel showing that round (≤ 300 ms).
+      const project = f['cos-project'];
+      const claude = f['claude-dir'];
+      if (!project || !claude) throw new Error('coslag needs --cos-project and --claude-dir');
+      const probes = Number(f.probes ?? 5);
+      const reports = path.join(project, ...COS_GOAL.split('/'), 'reports');
+      const BOARD = `performance.getEntriesByName('kaava:cosgraph').length + '|' + (document.querySelector('[data-graph]')?.textContent ?? '')`;
+      const board = await watchPage(page, BOARD, '__uiPerfBoard');
+      await sleep(2000);
+      result.board = [];
+      for (let k = 0; k < probes; k++) {
+        const lead = COS_LEADS[k % COS_LEADS.length];
+        const before = await page.evaluate(BOARD);
+        const t0 = Date.now();
+        appendFileSync(path.join(reports, `${lead}.jsonl`), cosProbeLine(lead, k, t0));
+        const ms = await board.until(t0, (v) => v !== before, 10_000);
+        result.board.push({ lead, ms });
+        (M['CS9.boardMs'] ??= []).push(ms ?? Number.NaN);
+        await sleep(3000);
+      }
+      // The questions panel. The lead is the stand-in, never a new tab (that would start claude --worktree).
+      if (!(await page.evaluate(`(() => { const b = document.querySelector('[data-mission]'); if (!b) return false; b.click(); return true; })()`))) throw new Error('no Mission Control button');
+      const COS_BTN = `document.querySelector('button[title^="Chief of Staff:"]')`;
+      if (!(await waitFor(page, `${COS_BTN} !== null`, (v) => v, 15_000))) throw new Error("no Chief of Staff… in Mission Control: the supervisor lists no cos feature, or the project's row is missing");
+      await page.evaluate(`(() => { ${COS_BTN}.click(); return 1; })()`);
+      if (!(await waitFor(page, `document.querySelector('.cos-sheet') !== null`, (v) => v, 15_000))) throw new Error('the Chief of Staff sheet did not open');
+      const picked = await page.evaluate(`(() => {
+        const s = document.querySelector('.cos-sheet');
+        const goal = s.querySelector('input[aria-label="Goal"]');
+        const lead = s.querySelector('select[aria-label="Lead"]');
+        if (!goal || !lead) return { error: 'no Goal field or Lead picker' };
+        goal.value = 'harness questions probe';
+        goal.dispatchEvent(new Event('input', { bubbles: true }));
+        const opt = [...lead.options].find((o) => o.value !== '0');
+        if (!opt) return { error: 'no Claude tab offered as the lead' };
+        lead.value = opt.value;
+        lead.dispatchEvent(new Event('change', { bubbles: true }));
+        return { lead: opt.value, words: opt.textContent };
+      })()`);
+      if (picked.error) throw new Error(`the Chief of Staff sheet: ${picked.error}`);
+      result.lead = picked;
+      await sleep(500);
+      const filled = await page.evaluate(`(() => {
+        const s = document.querySelector('.cos-sheet');
+        if (s?.querySelector('select[aria-label="Lead"]')?.value !== ${JSON.stringify(picked.lead)}) return 'the lead pick did not hold';
+        const b = [...s.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Fill the composer');
+        if (!b || b.disabled) return 'no Fill the composer button enabled';
+        b.click();
+        return 'ok';
+      })()`);
+      if (filled !== 'ok') throw new Error(`the Chief of Staff sheet: ${filled}`);
+      const QUESTIONS = `document.querySelector('.cos-sheet section[aria-label="Questions"]')?.textContent ?? ''`;
+      if (!(await waitFor(page, `document.querySelector('.cos-sheet section[aria-label="Questions"]') !== null`, (v) => v, 15_000))) throw new Error('no questions panel after Fill the composer');
+      await sleep(1000);
+      const projects = path.join(claude, 'projects');
+      const listing = () => readdirSync(projects).map((name) => ({ name, files: readdirSync(path.join(projects, name)) }));
+      let one = null;
+      for (const end = Date.now() + 60_000; Date.now() < end && !(one = probeLead(listing())); ) await sleep(1000);
+      if (!one) throw new Error(`no stand-in's transcript in ${projects}`);
+      const file = path.join(projects, one.folder, one.a);
+      const head = JSON.parse(readFileSync(file, 'utf8').split('\n')[0]);
+      const who = { conv: head.sessionId, cwd: head.cwd };
+      const TAB = `document.querySelector('#tabs button.tab')?.dataset.state ?? ''`;
+      const tab = await watchPage(page, TAB, '__uiPerfLeadState');
+      const panel = await watchPage(page, QUESTIONS, '__uiPerfPanel');
+      result.panel = [];
+      for (let k = 1; k <= probes; k++) {
+        // While the lead works, so its next turn end comes after the block.
+        if ((await waitFor(page, TAB, (v) => v === 'working', 30_000)) !== 'working') throw new Error('the lead never worked: its stand-in has no --turn-every');
+        const t0 = Date.now();
+        appendFileSync(file, probeRecord('questions', { ...who, tag: Number(f.round ?? 1) * 1000 + k, text: cosQuestionsText(k) }) + '\n');
+        const endMs = await tab.until(t0, (v) => v !== 'working', 30_000);
+        const shownMs = await panel.until(t0, (v) => v.includes(`Probe question ${k} of the harness`), 30_000);
+        const ms = endMs !== null && shownMs !== null ? +(shownMs - endMs).toFixed(1) : null;
+        result.panel.push({ k, endMs, shownMs, ms });
+        (M['CS9.panelMs'] ??= []).push(ms ?? Number.NaN);
+      }
+    } else if (kase === 'smart4' || kase === 'smart40') {
+      // SM1: 3 stand-in leads, each with 4 or 40 background subagents (kaava-loadgen --subagents: one
+      // call a second among them, so only the count of spawns differs), each lead reporting a line a
+      // minute that names its spawns in turn (cosleads --spawns). The Graph view shown: the UI's and
+      // the supervisor's CPU over the sample (smart40 against smart4: the supervisor ≤ +0.05), then
+      // the supervisor's messages to the page over 20 s (≤ 2 a second, terminal output aside);
+      // ui-perf.ps1 then counts the supervisor's switches (Wake SM1).
+      const s = await sample(kase, seconds);
+      result.sample = s;
+      M[`${gate}.ui`] = group(s, 'UI')?.cpuPct;
+      M[`${gate}.supervisor`] = group(s, 'Supervisor')?.cpuPct;
+      const msgs = await pageMessages(page, 20);
+      result.messages = msgs;
+      M[`${gate}.uiMsgsPerSec`] = msgs.perSecond;
+      const claude = f['claude-dir'];
+      if (claude) M[`${gate}.subagents`] = countSubagents(path.join(claude, 'projects'));
     } else {
       const half = Math.max(10, Math.round(seconds / 2));
       const shown = await sample(`${kase}-shown`, half);
@@ -900,8 +1057,13 @@ async function drive(kase, out, f) {
       document.querySelector('.rail .card-open[aria-expanded="true"]')?.click();
       return { ms, shell, files };
     })()`;
+    // The load's tab 1 is a shell (its Spec 'idle,claude-session:1'), shown, so the stand-in's turn
+    // end lands in a tab not shown: Done, not Idle (a turn end seen in the shown tab is seen), and
+    // its card offers its review (ReviewSlot reviewable). Tab 1 clicked again, in case.
+    await page.evaluate(`document.querySelectorAll('#tabs button.tab')[0]?.click(); 1`);
     const ready = await waitFor(page, `[...document.querySelectorAll('.rail .card-open[aria-expanded="false"]')].some((x) => (x.getAttribute('aria-label') ?? '').startsWith('Review '))`, (v) => v, 180_000);
-    if (!ready) throw new Error("the stand-in's card never offered its review");
+    result.tabStates = await page.evaluate(`[...document.querySelectorAll('#tabs button.tab')].map((b) => b.dataset.state ?? '')`);
+    if (!ready) throw new Error(`the stand-in's card never offered its review (tab states ${JSON.stringify(result.tabStates)})`);
     await sleep(3000);
     result.probes = [];
     for (let k = 0; k < Number(f.probes ?? 5); k++) {
@@ -1360,20 +1522,25 @@ else if (cmd === 'cosfolder') {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, text);
   };
-  put('docs/BUILD-PLAN.md', cosPlanMd());
-  for (const [rel, text] of Object.entries(cosFolderFiles())) put(rel, text);
+  // --tickets N: the plan's tickets (cos60: CS8's 60; 12 by default).
+  const tickets = Number(f.tickets ?? 12);
+  put('docs/BUILD-PLAN.md', cosPlanMd({ tickets }));
+  for (const [rel, text] of Object.entries(cosFolderFiles({ tickets }))) put(rel, text);
   mkdirSync(path.join(project, ...COS_GOAL.split('/'), 'reports'), { recursive: true });
-  console.log(JSON.stringify({ plan: 'docs/BUILD-PLAN.md', goal: COS_GOAL, leads: COS_LEADS }));
+  console.log(JSON.stringify({ plan: 'docs/BUILD-PLAN.md', goal: COS_GOAL, leads: COS_LEADS, tickets }));
 }
 else if (cmd === 'cosleads') {
   // cosrun's stand-in leads (CS6): each appends one report line every --every s for --seconds s, to
   // its own reports\<lead>.jsonl, as a lead's brief says (§3.4). No Claude runs; nothing else is written.
   const dir = path.join(f._[0], ...COS_GOAL.split('/'), 'reports');
   mkdirSync(dir, { recursive: true });
+  // --tickets N: the plan's (cos60); --spawns N: each lead's subagents, named in its lines' `spawned`
+  // (smart4, smart40: SM1's Smart leads).
   const every = Number(f.every ?? 60) * 1000;
   const end = Date.now() + Number(f.seconds ?? 120) * 1000;
+  const opts = { tickets: Number(f.tickets ?? 12), spawns: Number(f.spawns ?? 0) };
   for (let n = 0; Date.now() < end; n++) {
-    for (const lead of COS_LEADS) appendFileSync(path.join(dir, `${lead}.jsonl`), cosReportLine(lead, n, Date.now()));
+    for (const lead of COS_LEADS) appendFileSync(path.join(dir, `${lead}.jsonl`), cosReportLine(lead, n, Date.now(), opts));
     await sleep(Math.min(every, Math.max(0, end - Date.now())));
   }
 }

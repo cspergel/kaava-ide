@@ -252,13 +252,15 @@ export function latencyFrom(events, t0, ok) {
  * output tokens). `conv` and `cwd` are the transcript's own (its first line's `sessionId` and
  * `cwd`); `tag` makes the ids unique.
  */
-export function probeRecord(kind, { conv, cwd, file = '', tag, tokens = 0, at = new Date().toISOString() }) {
+export function probeRecord(kind, { conv, cwd, file = '', tag, tokens = 0, text = '', at = new Date().toISOString() }) {
   const base = { parentUuid: null, isSidechain: false, userType: 'external', entrypoint: 'cli', cwd, sessionId: conv, version: 'probe', timestamp: at, uuid: `00000000-0000-4000-8000-${String(tag).padStart(12, '0').slice(-12)}` };
   const tid = `toolu_probe_${tag}`;
   if (kind === 'edit') return JSON.stringify({ ...base, type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'Edit', input: { file_path: file, old_string: 'a', new_string: 'b' } }], stop_reason: 'tool_use' } });
   if (kind === 'result') return JSON.stringify({ ...base, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tid, is_error: false, content: 'probe' }] } });
   if (kind === 'usage')
     return JSON.stringify({ ...base, type: 'assistant', requestId: `req_probe_${tag}`, message: { id: `msg_probe_${tag}`, model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'text', text: 'probe' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } });
+  // CS9: the lead's reply, a `kaava-questions` block (cosQuestionsText) in its text.
+  if (kind === 'questions') return JSON.stringify({ ...base, type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
   throw new Error(`no probe record ${kind}`);
 }
 
@@ -272,6 +274,19 @@ export function probePair(folders) {
   for (const f of [...folders].sort((a, b) => a.name.localeCompare(b.name))) {
     const leads = f.files.filter((n) => lead.test(n)).sort();
     if (leads.length >= 2) return { folder: f.name, a: leads[0], b: leads[1] };
+  }
+  return null;
+}
+
+/**
+ * CS9's lead: the one stand-in's lead transcript (`<uuid>.jsonl`, as probePair) in the projects
+ * folders listed (`[{ name, files }]`): the first folder with one, its first in name order; or null.
+ */
+export function probeLead(folders) {
+  const lead = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/;
+  for (const f of [...folders].sort((a, b) => a.name.localeCompare(b.name))) {
+    const leads = f.files.filter((n) => lead.test(n)).sort();
+    if (leads.length >= 1) return { folder: f.name, a: leads[0] };
   }
   return null;
 }
@@ -711,8 +726,13 @@ export function webviewKind(commandLine) {
 
 // ---- The Chief of Staff's cases (docs/plans/2026-11-28-chief-of-staff-teams.md, §6: CS5, CS6, CS8) ----
 
-/** The Chief of Staff cases and their gates: cosidle (CS5: 3 leads, none reporting) and cosrun (CS6). */
-export const COS_CASES = { cosidle: 'CS5', cosrun: 'CS6' };
+/**
+ * The Chief of Staff cases and their gates: cosidle (CS5: 3 leads, none reporting), cosrun (CS6) and
+ * its baseline cosbase (CS6: the same load, the leads off), cos60 (CS8 at its 60 tickets), coslag
+ * (CS9: a report line to the board, a questions block to the panel) and Smart mode's smart4 and
+ * smart40 (SM1: 3 leads with 4 and 40 stand-in subagents each, every lead reporting its spawns).
+ */
+export const COS_CASES = { cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1' };
 
 /** The stand-in leads (the plan's 3 leads), each owning a third of the tickets. */
 export const COS_LEADS = ['kaava-supervisor-lead', 'kaava-desktop-lead', 'kaava-docs-lead'];
@@ -752,11 +772,49 @@ export function cosFolderFiles({ tickets = 12 } = {}) {
 /**
  * Stand-in lead `lead`'s report line number `n` (§3.4) at `at` (Unix ms): its first `started`, then
  * a `done` every third line, else a heartbeat, each with its running count. One line, newline ended.
+ * `tickets`: the plan's (cos60: 60). `spawns` (SM1's Smart leads): the lead's subagents, named in
+ * turn in each line's `spawned` (cosSpawned), with its `spend`, so every spawn is reported.
  */
-export function cosReportLine(lead, n, at) {
+export function cosReportLine(lead, n, at, { tickets = 12, spawns = 0 } = {}) {
   const kind = n === 0 ? 'started' : n % 3 === 0 ? 'done' : 'heartbeat';
-  const ticket = `T${String((n % 12) + 1).padStart(2, '0')}`;
-  return `${JSON.stringify({ v: 1, at: new Date(at).toISOString(), lead, kind, ...(kind === 'heartbeat' ? {} : { ticket }), outcome: 'made up', running: 1 + (n % 2), out: 3 })}\n`;
+  const ticket = `T${String((n % tickets) + 1).padStart(2, '0')}`;
+  const smart = spawns > 0 ? { spawned: cosSpawned(n, spawns, tickets), spend: { tokens: null, est: true } } : {};
+  return `${JSON.stringify({ v: 1, at: new Date(at).toISOString(), lead, kind, ...(kind === 'heartbeat' ? {} : { ticket }), outcome: 'made up', running: 1 + (n % 2), out: 3, ...smart })}\n`;
+}
+
+/** The most `spawned` entries one report line carries (the supervisor keeps 16: reports.rs SPAWNED_MAX). */
+export const COS_SPAWNED_PER_LINE = 16;
+
+/**
+ * Line `n`'s `spawned` (SM1): the next up to 16 of the lead's `spawns` subagents in turn (spawn k:
+ * ticket T<k % tickets + 1>, a model of the ladder by k, its outcome and tokens made up), so every
+ * spawn is named within ceil(spawns / 16) lines.
+ */
+export function cosSpawned(n, spawns, tickets = 12) {
+  const per = Math.min(COS_SPAWNED_PER_LINE, spawns);
+  const models = ['haiku', 'sonnet', 'opus'];
+  return Array.from({ length: per }, (_, i) => {
+    const k = (n * per + i) % spawns;
+    const retried = k % 5 === 4;
+    return { role: 'implementer', ticket: `T${String((k % tickets) + 1).padStart(2, '0')}`, model: models[k % 3], effort: 'medium', outcome: retried ? 'retried' : 'pass', tries: retried ? 2 : 1, tokens: 1000 + k };
+  });
+}
+
+/**
+ * CS9's board probe line number `k` for lead `lead` at `at`: a `started` of ticket T<k % 12 + 1>
+ * whose outcome names the probe, so the board's lead line changes with it.
+ */
+export function cosProbeLine(lead, k, at) {
+  return `${JSON.stringify({ v: 1, at: new Date(at).toISOString(), lead, kind: 'started', ticket: `T${String((k % 12) + 1).padStart(2, '0')}`, outcome: `probe ${k}`, running: 1, out: 3 })}\n`;
+}
+
+/**
+ * CS9's questions probe `k`: a reply's text with one `kaava-questions` block (§3.3), round `k`, one
+ * question whose words name the probe (`Probe question <k> of the harness`), so the panel showing it is that probe's.
+ */
+export function cosQuestionsText(k) {
+  const block = { round: k, questions: [{ n: 1, q: `Probe question ${k} of the harness`, recommended: 'Yes', why: 'made up' }], done: false, summary: null };
+  return `Round ${k}.\n\n\`\`\`kaava-questions\n${JSON.stringify(block)}\n\`\`\`\n`;
 }
 
 /** The `kaava:cosgraph` measures (CS8) as the page lists them: the first render's ms, then the re-renders'. */
