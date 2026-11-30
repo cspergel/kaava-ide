@@ -11,6 +11,8 @@
 //! The persistence research (docs/research/2026-11-25-persistence-privacy.md) has the measurements
 //! behind every setting.
 
+// ACP sessions' rows (the ACP plan, §2.6).
+pub mod acp;
 pub mod agent_files;
 pub mod cos;
 pub mod db;

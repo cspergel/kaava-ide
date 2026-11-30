@@ -200,6 +200,8 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // Shell profiles' command in a shell `spawn`, and their suggestions (kaava_ipc::shell):
         // with or without `state.db` (a profile kept there is its own feature's).
         .chain([kaava_ipc::FEATURE_SHELL_COMMAND])
+        // ACP agents (the ACP plan, §4): with or without `state.db` (Resume needs it; a session doesn't).
+        .chain([kaava_ipc::FEATURE_ACP])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -330,6 +332,8 @@ struct Shared {
     /// The Windows notification (notify/toast.rs; the review cards plan, Task 9): on Windows with
     /// `state.db`. Off (no sink, no notifier) unless the `os_notify` setting is on.
     toasts: Option<Arc<crate::notify::toast::Toasts>>,
+    /// ACP agents' sessions (the ACP plan, §4): made at the first ACP message (AX12).
+    acp: std::sync::OnceLock<Arc<crate::agents::acp::hub::Hub>>,
 }
 
 /// The Windows notification's toasts, with their switch and the desktop's identifier as kept.
@@ -647,7 +651,7 @@ pub async fn serve_with(
         cos.use_mockups(Arc::clone(m));
         features.push(kaava_ipc::FEATURE_MOCKUPS.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -684,6 +688,11 @@ pub async fn serve_with(
     shared.bridge.set_on(false);
     shared.cos.stop();
     let _ = tokio::time::timeout(SPAWN_DRAIN, shared.spawns.close_and_wait()).await;
+    // ACP agents: every open permission request answered `cancelled` (the spec's internal
+    // cancellation), and each agent stopped.
+    if let Some(acp) = shared.acp.get().cloned() {
+        let _ = tokio::task::spawn_blocking(move || acp.shutdown()).await;
+    }
     // Blocks for up to the close grace period: not on a runtime worker.
     let m = Arc::clone(&shared.manager);
     tokio::task::spawn_blocking(move || m.kill_all()).await?;
@@ -734,7 +743,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -787,6 +796,9 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         crate::notify::Host::unwatch_triggers(&*conn.shared.manager, t);
     }
     conn.shared.starts.forget(&conn.backlog);
+    if let Some(acp) = conn.shared.acp.get() {
+        acp.forget(&conn.backlog);
+    }
     // Agent teams: the last watcher gone, its watches stop.
     conn.shared.teams.unwatch(&conn.backlog);
     if let Some(t) = &conn.shared.toasts {
@@ -845,6 +857,8 @@ struct Conn {
     role: Option<kaava_ipc::Role>,
     /// Its peer's address and ours (the Windows notification's foreground check).
     ends: Option<(SocketAddr, SocketAddr)>,
+    /// It said it reads ACP agents (`client_features` with `acp`): `agents` lists them to it.
+    reads_acp: bool,
 }
 
 /// A session waiting to be resynced.
@@ -991,7 +1005,16 @@ impl Conn {
                 let backlog = Arc::clone(&self.backlog);
                 // `installed`: whether each resolves for a new tab now (file checks in the user's
                 // fresh environment; no process is started).
-                tokio::task::spawn_blocking(move || backlog.send(ServerMsg::Agents { list: crate::agents::wire_list() }));
+                // ACP agents only to a client that said it reads them (AA11: an old desktop sees
+                // nothing new).
+                let acp = self.reads_acp;
+                tokio::task::spawn_blocking(move || {
+                    let mut list = crate::agents::wire_list();
+                    if acp {
+                        list.extend(crate::agents::acp::wire_rows(crate::environment::user_environment().ok().as_ref()));
+                    }
+                    backlog.send(ServerMsg::Agents { list })
+                });
             }
             ClientMsg::SpawnIsolated { cwd, name, cols, rows, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
@@ -1316,20 +1339,114 @@ impl Conn {
             ClientMsg::WatchSpy | ClientMsg::WatchSpyBatched => {}
             // What this client reads (the change-request plan, CM-A1): the plans it watches are
             // sent again as it reads them.
-            // ACP agents (the ACP plan, §4): not served until `acp` is in `welcome`'s features.
-            ClientMsg::AcpSessions
-            | ClientMsg::AcpStart { .. }
-            | ClientMsg::AcpWatch { .. }
-            | ClientMsg::AcpUnwatch { .. }
-            | ClientMsg::AcpPrompt { .. }
-            | ClientMsg::AcpCancel { .. }
-            | ClientMsg::AcpClose { .. }
-            | ClientMsg::AcpSetMode { .. }
-            | ClientMsg::AcpAuthenticate { .. }
-            | ClientMsg::AcpAnswer { .. }
-            | ClientMsg::AcpResume { .. }
-            | ClientMsg::AcpList { .. } => bail!("this supervisor does not serve ACP agents yet"),
+            // ---- ACP agents (the ACP plan, §4; FEATURE_ACP) ----
+            ClientMsg::AcpSessions => {
+                let hub = self.acp();
+                hub.listen(&self.backlog);
+                let backlog = Arc::clone(&self.backlog);
+                tokio::task::spawn_blocking(move || backlog.send(ServerMsg::AcpSessions { list: hub.list(), ended: hub.ended() }));
+            }
+            ClientMsg::AcpStart { agent, cwd, profile, command, label } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), self.acp());
+                tokio::task::spawn_blocking(move || {
+                    let reply = match acp_launch(&manager, &agent, &cwd, profile.as_deref(), command.as_deref(), label) {
+                        Ok(start) => match hub.start(start) {
+                            Ok(info) => ServerMsg::AcpSession { info },
+                            Err((reason, detail)) => ServerMsg::AcpRefused { agent, reason, detail: Some(detail) },
+                        },
+                        Err((reason, detail)) => ServerMsg::AcpRefused { agent, reason, detail },
+                    };
+                    drop(guard);
+                    backlog.send(reply);
+                });
+            }
+            ClientMsg::AcpResume { row } => {
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog, hub) = (Arc::clone(manager), Arc::clone(&self.backlog), self.acp());
+                tokio::task::spawn_blocking(move || {
+                    let reply = match acp_resume(&manager, &hub, row) {
+                        Ok(info) => ServerMsg::AcpSession { info },
+                        Err((agent, reason, detail)) => ServerMsg::AcpRefused { agent, reason, detail },
+                    };
+                    drop(guard);
+                    backlog.send(reply);
+                });
+            }
+            ClientMsg::AcpWatch { id, from_seq } => {
+                if !self.acp().watch(&self.backlog, id, from_seq) {
+                    self.backlog.send(ServerMsg::AcpActRefused { id, op: "acp_watch".into(), reason: kaava_ipc::acp::AcpActRefusal::UnknownSession });
+                }
+            }
+            ClientMsg::AcpUnwatch { id } => self.acp().unwatch(&self.backlog, id),
+            ClientMsg::AcpPrompt { id, prompt_id, text } => {
+                let reply = self.acp_reply();
+                self.acp().prompt(id, prompt_id, text, reply);
+            }
+            ClientMsg::AcpCancel { id } => match self.acp().session(id) {
+                Some(s) => s.cancel(),
+                None => self.acp_refused(id, "acp_cancel", kaava_ipc::acp::AcpActRefusal::UnknownSession),
+            },
+            ClientMsg::AcpClose { id } => {
+                if !self.acp().close(id) {
+                    self.acp_refused(id, "acp_close", kaava_ipc::acp::AcpActRefusal::UnknownSession);
+                }
+            }
+            ClientMsg::AcpSetMode { id, mode_id, confirmed } => {
+                let r = match self.acp().session(id) {
+                    Some(s) => s.set_mode(mode_id, confirmed, self.acp_reply()),
+                    None => Err(kaava_ipc::acp::AcpActRefusal::UnknownSession),
+                };
+                if let Err(reason) = r {
+                    self.acp_refused(id, "acp_set_mode", reason);
+                }
+            }
+            ClientMsg::AcpAuthenticate { id, method_id } => {
+                let r = match self.acp().session(id) {
+                    Some(s) => s.authenticate(method_id, self.acp_reply()),
+                    None => Err(kaava_ipc::acp::AcpActRefusal::UnknownSession),
+                };
+                if let Err(reason) = r {
+                    self.acp_refused(id, "acp_authenticate", reason);
+                }
+            }
+            // The user's click: the only `selected` answer (answer.rs). The bridge's role never gets
+            // here (its rule refuses every ACP message until Task X8), and is refused if it did.
+            ClientMsg::AcpAnswer { id, request_id, option_id } => {
+                let who = if self.role == Some(kaava_ipc::Role::Bridge) { crate::agents::acp::answer::Who::Phone } else { crate::agents::acp::answer::Who::Desktop };
+                let reply = match self.acp().answer(id, &request_id, &option_id, who) {
+                    Ok(()) => ServerMsg::AcpAnswered { id, request_id },
+                    Err(reason) => ServerMsg::AcpAnswerRefused { id, request_id, reason },
+                };
+                self.backlog.send(reply);
+            }
+            ClientMsg::AcpList { agent, cwd } => {
+                let (hub, backlog) = (self.acp(), Arc::clone(&self.backlog));
+                let to = Arc::downgrade(&self.backlog);
+                let (a, c) = (agent.clone(), cwd.clone());
+                let reply: crate::agents::acp::session::ListReply = Box::new(move |r| {
+                    if let Some(b) = to.upgrade() {
+                        crate::agents::acp::hub::Hub::conversations(&b, a, c, r);
+                    }
+                });
+                match hub.live_of(&agent, &cwd) {
+                    Some(s) => s.list(reply),
+                    None => {
+                        let manager = Arc::clone(manager);
+                        tokio::task::spawn_blocking(move || {
+                            let refused = match acp_launch(&manager, &agent, &cwd, None, None, None) {
+                                Ok(start) if agent != kaava_ipc::acp::ACP_CUSTOM => (!hub.probe_list(start.label, cwd.clone(), &start.spec, reply)).then_some(kaava_ipc::acp::AcpActRefusal::Failed),
+                                _ => Some(kaava_ipc::acp::AcpActRefusal::NotOffered),
+                            };
+                            if let Some(e) = refused {
+                                crate::agents::acp::hub::Hub::conversations(&backlog, agent, cwd, Err(e));
+                            }
+                        });
+                    }
+                }
+            }
             ClientMsg::ClientFeatures { features } => {
+                self.reads_acp = features.iter().any(|f| f == kaava_ipc::FEATURE_ACP);
                 let on = features.iter().any(|f| f == kaava_ipc::FEATURE_COS_CHANGES);
                 if on != self.backlog.reads_plan_changes() {
                     self.backlog.set_plan_changes(on);
@@ -1815,6 +1932,35 @@ impl Conn {
         Ok(())
     }
 
+    /// The ACP hub, made at the first ACP message (AX12).
+    fn acp(&self) -> Arc<crate::agents::acp::hub::Hub> {
+        let manager = &self.shared.manager;
+        Arc::clone(self.shared.acp.get_or_init(|| {
+            let m = Arc::downgrade(manager);
+            crate::agents::acp::hub::Hub::new(crate::agents::acp::hub::Ports {
+                store: manager.store().cloned(),
+                radar: Arc::downgrade(manager.radar()),
+                checks: Arc::downgrade(manager.checks()),
+                runtime: tokio::runtime::Handle::current(),
+                next_id: Arc::new(move || m.upgrade().map_or(0, |m| m.next_session_id())),
+            })
+        }))
+    }
+
+    /// Where an ACP act's later replies go: this connection, while it lasts.
+    fn acp_reply(&self) -> crate::agents::acp::session::Reply {
+        let b = Arc::downgrade(&self.backlog);
+        Arc::new(move |m| {
+            if let Some(b) = b.upgrade() {
+                b.send(m);
+            }
+        })
+    }
+
+    fn acp_refused(&self, id: SessionId, op: &str, reason: kaava_ipc::acp::AcpActRefusal) {
+        self.backlog.send(ServerMsg::AcpActRefused { id, op: op.into(), reason });
+    }
+
     fn store(&self) -> Result<&Arc<crate::state::Store>> {
         self.shared.manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))
     }
@@ -2125,6 +2271,80 @@ impl Conn {
 }
 
 /// Logs a state write that failed on the state thread: what it was, and the error.
+/// What an ACP start (or a list's probe) starts: the agent of `agent` (Kaava's table, or the custom
+/// command `command`) in folder `cwd`, with launch profile `profile`: its environment the tab's, its
+/// program found there, its arguments built by `agents::acp::launch` alone.
+fn acp_launch(
+    manager: &SessionManager,
+    agent: &str,
+    cwd: &str,
+    profile: Option<&str>,
+    command: Option<&kaava_ipc::ShellCommand>,
+    label: Option<String>,
+) -> std::result::Result<crate::agents::acp::hub::Start, (kaava_ipc::acp::AcpStartRefusal, Option<String>)> {
+    use crate::agents::acp::{known, launch};
+    use kaava_ipc::acp::{ACP_CUSTOM, AcpStartRefusal as R};
+    let known = match (agent, command) {
+        (ACP_CUSTOM, Some(c)) => {
+            kaava_ipc::shell::check(c).map_err(|e| (R::BadCommand, Some(e.to_string())))?;
+            None
+        }
+        (ACP_CUSTOM, None) => return Err((R::UnknownAgent, Some("a custom ACP command needs its program".into()))),
+        (_, Some(_)) => return Err((R::BadCommand, Some("a known agent starts as Kaava's table says: no command".into()))),
+        (id, None) => Some(known::find(id).ok_or((R::UnknownAgent, None))?),
+    };
+    let folder = std::path::Path::new(cwd.trim());
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err((R::BadFolder, Some(format!("not a folder: {cwd}"))));
+    }
+    let chosen = manager.choose_profile(profile, Some(cwd)).map_err(|e| (R::Failed, Some(format!("{e:#}"))))?;
+    let (dir, env, secrets) = programs::acp_environment(cwd, chosen.as_ref(), &manager.secrets()).map_err(|e| (R::BadFolder, Some(e)))?;
+    let (exe, args, label) = match (known, command) {
+        (Some(k), _) => {
+            let r = known::resolve(k, &env).map_err(|e| (R::NotInstalled, Some(e)))?;
+            (r.exe, launch::argv(r.lead, launch::acp_args(k.key).unwrap_or_default()), k.label.to_owned())
+        }
+        (None, Some(c)) => {
+            let exe = known::resolve_custom(c, &env).map_err(|e| (R::BadCommand, Some(e)))?;
+            let name = label.map(|l| l.trim().chars().filter(|c| !c.is_control()).take(64).collect::<String>()).filter(|l| !l.is_empty()).unwrap_or_else(|| programs::command_label(&exe));
+            (exe, launch::custom_args(c), name)
+        }
+        (None, None) => return Err((R::UnknownAgent, None)),
+    };
+    Ok(crate::agents::acp::hub::Start {
+        agent: agent.to_owned(),
+        label,
+        cwd: cwd.trim().to_owned(),
+        profile: chosen.map(|p| p.id),
+        row: None,
+        open: crate::agents::acp::session::Open::New,
+        spec: crate::agents::acp::process::Spec { exe, args, cwd: dir, env },
+        secrets,
+    })
+}
+
+/// Resumes the ACP session of `state.db`'s row `row`, by its conversation's id (never "the latest
+/// one"): `session/load` if its agent advertises it, else `session/resume`, else refused.
+fn acp_resume(manager: &SessionManager, hub: &Arc<crate::agents::acp::hub::Hub>, row: i64) -> std::result::Result<kaava_ipc::acp::AcpInfo, (String, kaava_ipc::acp::AcpStartRefusal, Option<String>)> {
+    use kaava_ipc::acp::AcpStartRefusal as R;
+    let Some(r) = hub.row(row) else { return Err((String::new(), R::NotResumable, Some("no such ACP session".into()))) };
+    let refuse = |why: &str| (r.agent.clone(), R::NotResumable, Some(why.to_owned()));
+    if hub.row_live(row) {
+        return Err(refuse("it is open already"));
+    }
+    let Some(conv) = r.conv_id.clone() else { return Err(refuse("its conversation never opened")) };
+    if r.resume.is_none() {
+        return Err(refuse("its agent offers neither session/load nor session/resume"));
+    }
+    if r.agent == kaava_ipc::acp::ACP_CUSTOM {
+        return Err(refuse("a custom command's conversation is resumed from its own tab"));
+    }
+    let mut start = acp_launch(manager, &r.agent, &r.cwd, r.profile.as_deref(), None, None).map_err(|(reason, detail)| (r.agent.clone(), reason, detail))?;
+    start.row = Some(row);
+    start.open = crate::agents::acp::session::Open::Continue(conv);
+    hub.start(start).map_err(|(reason, detail)| (r.agent.clone(), reason, Some(detail)))
+}
+
 fn log_failure(what: &str, r: Result<()>) {
     if let Err(e) = r {
         eprintln!("state.db: could not save {what}: {e:#}");
@@ -2235,9 +2455,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command", "acp"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command", "acp"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "agent_teams", "shell_command", "acp"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2247,8 +2467,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp"]);
     }
 
     #[test]

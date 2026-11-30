@@ -261,6 +261,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM runs", [])?;
         // Smart mode's routing ledger (Part S, §S.5: Clear all deletes it).
         crate::cos::ledger::clear(c)?;
+        // ACP sessions' ids and folders (the ACP plan, §2.6: Clear all deletes them).
+        c.execute("DELETE FROM acp_sessions", [])?;
         // The inbox's staged files and the captures (the change-request plan, §3.6, §3.7): their
         // rows here, their files once this commits.
         c.execute("DELETE FROM inbox", [])?;

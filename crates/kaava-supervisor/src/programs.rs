@@ -178,6 +178,23 @@ pub fn command_spec_profiled(
     Ok((spec, keys))
 }
 
+/// An ACP agent's environment and folder (the ACP plan, AX6: its pipes spawn, beside ConPTY's): the
+/// user's fresh environment with the tab's launch profile applied, exactly as a tab's, and the
+/// folder checked (absolute, a folder that exists). The agent's program is then found in this
+/// environment (`agents::acp::known`), and its arguments built only by `agents::acp::launch`.
+pub fn acp_environment(cwd: &str, profile: Option<&kaava_ipc::Profile>, secrets: &dyn environment::Unseal) -> Result<(PathBuf, EnvVars, Vec<environment::SecretValue>), String> {
+    let p = PathBuf::from(cwd.trim());
+    if cwd.trim().is_empty() || !p.is_absolute() {
+        return Err(format!("the folder must be an absolute path: {cwd}"));
+    }
+    if !p.is_dir() {
+        return Err(format!("the folder does not exist: {cwd}"));
+    }
+    let user = environment::user_environment().map_err(|e| format!("cannot build the agent's environment: {e}"))?;
+    let applied = environment::apply(user, profile, secrets).map_err(|e| e.to_string())?;
+    Ok((p, applied.env, applied.secrets))
+}
+
 /// What a shell tab that runs `exe` is called: its file name without the extension (`cmd`, `wsl`).
 pub fn command_label(exe: &Path) -> String {
     exe.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Shell".into())

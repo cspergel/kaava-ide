@@ -15,6 +15,8 @@
 pub mod claude;
 // OpenAI's Codex CLI, the second adapter (the adapters plan, Part C).
 pub mod codex;
+// Any Agent Client Protocol agent, as a Kaava-drawn conversation (docs/plans/2026-11-29-acp-adapter.md).
+pub mod acp;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
 pub mod clock;
 // A tab's link to its conversation: the neutral linker (the adapters plan, Task A3).
