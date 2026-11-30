@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The Chief of Staff sheet and its questions panel (docs/plans/2026-11-28-chief-of-staff-teams.md,
 // §2.1, §2.2, §2.3b; CS-B1, CS-B4, CS-B5, CS1): every prompt only fills the composer and nothing is
-// sent until the user's Enter; the folder is a setting; a new lead is exactly
+// sent until the user's Enter, except a round's Answer and Confirm, which send on the click (the
+// user's decision, 2026-11-30: "Approve/Answer sends"); the folder is a setting; a new lead is exactly
 // `claude --worktree kaava-s<NN>-cos-<slug>` on the click; each round is read when the lead's turn ends;
 // Shape the team opens Team Builder with the team shaped from the plan. The supervisor's messages
 // are the contract's fixture.
@@ -118,10 +119,14 @@ describe('the Chief of Staff sheet', () => {
     w.store.cos.connect(null, []);
   });
 
-  it("reads each round when the lead's turn ends; Answer and Confirm only fill the composer", async () => {
+  // Answer and Confirm send (the user's decision, 2026-11-30: "Approve/Answer sends"). They were
+  // fill-only (CS1), and in the first greenfield run the answer sat in a composer that was not shown,
+  // so nothing reached the lead. Every other prompt here still only fills (the tests above).
+  it("reads each round when the lead's turn ends; Answer and Confirm send it to the lead, once, held while it works", async () => {
     const { w, s, compose } = await open();
     input(q(s, 'input[aria-label="Goal"]'), GOAL);
     byRole(s, 'button', 'Fill the composer')[0].click();
+    expect(compose, 'the interview prompt is only filled').toEqual([]);
     expect(s.textContent).toContain("Waiting for S01's first round");
     w.feed(working(1));
     expect(sent).toEqual([]);
@@ -137,17 +142,48 @@ describe('the Chief of Staff sheet', () => {
     expect([...yes].map((b) => b.checked), 'Yes is on by default').toEqual([true, true]);
     yes[1].click();
     input(q(s, 'input[aria-label="Answer 2"]'), 'start from the top');
-    byRole(s, 'button', 'Answer')[0].click();
-    expect([w.store.composer.text.value, w.store.composer.to.value]).toEqual(['1. yes\n2. no: start from the top', [1]]);
+    const composerBefore = w.store.composer.text.value;
+    const answer = byRole(s, 'button', 'Answer')[0] as HTMLButtonElement;
+    answer.click();
+    // Exactly the card's answer, to the lead's one tab, through Send's own `compose` with `hold`.
+    expect(compose).toEqual([{ type: 'compose', id: expect.stringMatching(/^cos-/), to: [1], text: '1. yes\n2. no: start from the top', hold: true }]);
+    expect(w.store.composer.text.value, 'the composer is not touched').toBe(composerBefore);
+    await vi.waitFor(() => expect(answer.disabled, 'sending: a second click is refused').toBe(true));
+    answer.click();
+    expect(compose).toHaveLength(1);
+    const id = compose[0].id as string;
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'held', reason: 'working' });
+    await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe('Round 2: waiting: the lead is working · sends when it can'));
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'delivered' });
+    await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe('Round 2: sent to S01'));
+    expect(answer.disabled).toBe(true);
     // A broken block: the panel says so; the tab works as usual.
     take(JSON.stringify(server('questions_reply_error')));
     expect(s.textContent).toContain("No questions block in S01's last reply (line 1: EOF while parsing an object at line 1 column 13); answer in the tab.");
     take(JSON.stringify(server('questions_reply_done')));
     expect(s.textContent).toContain('Disk cache, keyed by URL; resume by offset.');
-    byRole(s, 'button', 'Confirm')[0].click();
-    expect(w.store.composer.text.value).toBe(confirmText('docs/cos/add-offline-reading-with-resume'));
-    expect(compose, 'nothing typed, ever').toEqual([]);
+    const confirm = byRole(s, 'button', 'Confirm')[0] as HTMLButtonElement;
+    confirm.click();
+    expect(compose.slice(1)).toEqual([{ type: 'compose', id: expect.stringMatching(/^cos-/), to: [1], text: confirmText('docs/cos/add-offline-reading-with-resume'), hold: true }]);
+    await vi.waitFor(() => expect(confirm.disabled).toBe(true));
+    confirm.click();
+    expect(compose).toHaveLength(2);
     expect(sent.map((m) => m.type)).toEqual(['questions_reply']);
+  });
+
+  it("a round's Answer that can't go fails, says why, and may go again", async () => {
+    const { w, s, compose } = await open();
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    take(JSON.stringify(server('questions_reply')));
+    w.store.composer.connect(null, []);
+    const answer = byRole(s, 'button', 'Answer')[0] as HTMLButtonElement;
+    answer.click();
+    await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe("Round 2: failed: the supervisor can't take messages"));
+    expect(answer.disabled, 'a failed answer may go again').toBe(false);
+    w.store.composer.connect((m) => compose.push(m as never), ['compose']);
+    answer.click();
+    expect(compose).toEqual([{ type: 'compose', id: expect.stringMatching(/^cos-/), to: [1], text: '1. yes\n2. yes', hold: true }]);
   });
 
   it('shapes the team from the plan into Team Builder, once the tickets are there', async () => {

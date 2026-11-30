@@ -12,6 +12,10 @@
 //   tabs?") and the second sends; a group picked as such sends at once. A recipient in a Watch-only
 //   pane is skipped here, never sent to the supervisor. Nothing is ever sent but by the user's
 //   Enter or click (the plan's hard rule).
+// - **A Chief of Staff answer** (`deliver`; the user's decision, 2026-11-30: "Approve/Answer
+//   sends"): a question's or offer's Approve or Answer click is the user's send. Its text goes whole
+//   to the lead's one tab through the same `compose` (with `hold`), once per card; skipped at a
+//   dialog, a draft or a key, it goes again at that tab's next state change (an event, no timer).
 import { computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import { composeMsg, FEATURE_COMPOSE, MAX_RECIPIENTS, type ComposeClientMsg, type ReceiptMsg, type ReceiptReason, type ReceiptState } from '../compose';
 import type { SessionFacts } from './store';
@@ -32,6 +36,20 @@ export interface Receipt {
 
 /** A receipt that will not change again. */
 export const isFinal = (r: Receipt): boolean => r.state === 'skipped' || r.state === 'cancelled' || r.state === 'started' || r.state === 'not_seen';
+
+/** A Chief of Staff answer sent by its card's click (`deliver`): its message, and its newest receipt (none yet: sending). */
+export interface Delivery {
+  /** Its `compose` id ('' when it could not go: its receipt says why). */
+  id: string;
+  to: number;
+  text: string;
+  receipt?: Receipt;
+  /** Skipped for what passes (a dialog, a draft, a key): goes again once the tab's state is no longer this one. */
+  again?: string;
+}
+
+/** The reasons a held answer may still go (`deliver`): a dialog, a draft or a key, each passes. */
+const PASSES: readonly (ReceiptReason | undefined)[] = ['needs_you', 'draft', 'typing'];
 
 export interface Composer {
   open: Signal<boolean>;
@@ -62,6 +80,15 @@ export interface Composer {
   sendNow(session: number): void;
   /** A receipt from the supervisor. */
   receipt(m: ReceiptMsg): void;
+  /** The Chief of Staff answers sent by their card's click (`deliver`), by the card's key. */
+  delivered: Signal<ReadonlyMap<string, Delivery>>;
+  /**
+   * A Chief of Staff question's or offer's Approve or Answer (the user's decision, 2026-11-30: the
+   * click is the user's send): `text`, exactly, to the one tab `to`, as Send does (`compose`, `hold`:
+   * it waits while the tab works). Once per `key`: false if that key's answer is sent or waiting
+   * (one that failed may go again). A tab that is gone, or no supervisor, fails it at once.
+   */
+  deliver(key: string, to: number, text: string): boolean;
   /** Start (M1.4) is open over the field. */
   startOpen: Signal<boolean>;
   /** What the field selects after a Start chip filled it: its placeholder (null: as it is). */
@@ -151,6 +178,24 @@ export function createComposer(src: Sources): Composer {
     const logic = composeLogic.value;
     return logic ? logic.blocked(core) : 'The composer is loading';
   });
+  const delivered = signal<ReadonlyMap<string, Delivery>>(new Map());
+  const put = (key: string, d: Delivery): void => {
+    delivered.value = new Map(delivered.peek()).set(key, d);
+  };
+  // One answer's `compose`, or why it can't go (its receipt, with no id).
+  const post = (key: string, d: Delivery): void => {
+    const tab = src.sessions.peek().find((f) => f.id === d.to);
+    const why = !tab ? 'no_session' : !tab.alive ? 'ended' : src.watchOnly(d.to) ? 'watch_only' : !send || !ready.peek() ? null : '';
+    if (why !== '') return put(key, { id: '', to: d.to, text: d.text, receipt: why ? { state: 'skipped', reason: why } : { state: 'skipped' } });
+    const id = `cos-${newId()}`;
+    put(key, { id, to: d.to, text: d.text });
+    send!(composeMsg.compose(id, [d.to], d.text, true));
+  };
+  // A skipped answer that may pass goes again at its tab's next state change (never on a timer).
+  effect(() => {
+    const states = src.states.value;
+    for (const [k, d] of delivered.peek()) if (d.again !== undefined && (states.get(d.to)?.state ?? '') !== d.again) post(k, d);
+  });
   const setReceipt = (session: number, r: Receipt): void => {
     const s = sent.peek();
     if (!s) return;
@@ -159,8 +204,14 @@ export function createComposer(src: Sources): Composer {
     sent.value = { ...s, receipts };
   };
   const c: Composer = {
-    open, to, group, mode, text, confirming, sent, ready, blocked, startOpen, caret, awaitingTab,
+    open, to, group, mode, text, confirming, sent, ready, blocked, startOpen, caret, awaitingTab, delivered,
     next: null,
+    deliver(key, session, words) {
+      const d = delivered.peek().get(key);
+      if (d && !(d.receipt?.state === 'cancelled' || (d.receipt?.state === 'skipped' && d.again === undefined))) return false;
+      post(key, { id: '', to: session, text: words });
+      return true;
+    },
     play(p) {
       const lead = claudeTabs(src)[0];
       to.value = p.to ? [...p.to] : lead ? [lead.id] : [];
@@ -233,6 +284,11 @@ export function createComposer(src: Sources): Composer {
       if (s && send) send(composeMsg.sendHeld(s.id, session));
     },
     receipt(m) {
+      for (const [k, d] of delivered.peek()) {
+        if (d.id !== m.id || d.to !== m.session_id) continue;
+        const again = m.state === 'skipped' && PASSES.includes(m.reason) ? (src.states.peek().get(d.to)?.state ?? '') : undefined;
+        put(k, { id: d.id, to: d.to, text: d.text, receipt: m.reason ? { state: m.state, reason: m.reason } : { state: m.state }, ...(again !== undefined ? { again } : {}) });
+      }
       if (sent.peek()?.id !== m.id) return; // an older message's: its row is gone
       setReceipt(m.session_id, m.reason ? { state: m.state, reason: m.reason } : { state: m.state });
     },

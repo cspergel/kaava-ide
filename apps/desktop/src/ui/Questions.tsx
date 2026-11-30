@@ -1,19 +1,28 @@
 // The Chief of Staff's questions panel (docs/plans/2026-11-28-chief-of-staff-teams.md, §2.2), in the
 // `Cos` chunk: the lead's newest `kaava-questions` round, read-only from its transcript after its
 // turn ends (an event, never a timer). Each question shows its recommendation, a Yes (on by
-// default) and the user's own words. **Answer and Confirm only fill the composer**: the user's
-// Enter sends them (R2, CS1). A missing or broken block says so, and the tab works as usual.
+// default) and the user's own words. **Answer and Confirm send** (the user's decision, 2026-11-30:
+// "Approve/Answer sends"; it was fill-only, R2, CS1, and in the first greenfield run the answer sat
+// in a hidden composer): the click is the user's send, to the lead's tab, held while it works
+// (ui/cosAnswer.ts). Once per round: the button then says sending, waiting or sent. A missing or
+// broken block says so, and the tab works as usual.
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { QuestionsReply } from '../runs';
 import { answerText, type Answer } from '../state/cosPrompts';
+import type { AnswerView } from './cosAnswer';
 
 export interface QuestionsProps {
   /** The lead's chip (`S01`). */
   who: string;
   reply: QuestionsReply | null;
-  /** Fills the composer for the lead with `text` (never sends). */
-  fill: (text: string) => void;
+  /**
+   * Sends `text` to the lead as this round's Answer (or its Confirm: `done`), the click being the
+   * user's send (ui/cosAnswer.ts `answerLead`). Returns why it was refused, else null.
+   */
+  answer: (text: string, round: number, done: boolean) => string | null;
+  /** This round's answer, once sent (null: none, it can be answered). */
+  sent: (round: number, done: boolean) => AnswerView | null;
   /** The Confirm text (the spec and the tickets as agreed). */
   confirm: string;
   /** Reads the newest block again (the user's click). */
@@ -24,6 +33,7 @@ export function Questions(p: QuestionsProps): JSX.Element {
   const b = p.reply?.block;
   const [answers, setAnswers] = useState<Answer[]>([]);
   const at = (i: number): Answer => answers[i] ?? { yes: true, text: '' };
+  const [refused, setRefused] = useState<string | null>(null);
   const set = (i: number, a: Partial<Answer>): void => setAnswers(Array.from({ length: Math.max(answers.length, i + 1) }, (_, k) => (k === i ? { ...at(k), ...a } : at(k))));
   if (!b) {
     const why = p.reply?.text && p.reply.message ? ` (${p.reply.line ? `line ${p.reply.line}: ` : ''}${p.reply.message})` : '';
@@ -36,15 +46,24 @@ export function Questions(p: QuestionsProps): JSX.Element {
       </section>
     );
   }
+  const out = p.sent(b.round, !!b.done);
+  // A failed send may go again; one sent or waiting may not (a second click is refused).
+  const busy = out !== null && out.at !== 'failed';
+  const send = (text: string): boolean => {
+    const why = p.answer(text, b.round, !!b.done);
+    setRefused(why);
+    return why === null;
+  };
+  const status = (idle: string): string => (out ? `Round ${b.round}: ${out.words}${out.at === 'sent' ? ` to ${p.who}` : ''}` : (refused ?? idle));
   if (b.done) {
     return (
       <section class="st-step" aria-label="Questions">
         <p class="st-text">{b.summary ?? ''}</p>
         <p class="st-row">
-          <button type="button" class="btn btn-quiet" onClick={() => p.fill(p.confirm)}>
+          <button type="button" class="btn btn-quiet" disabled={busy} onClick={() => send(p.confirm)}>
             Confirm
           </button>
-          <span class="st-note">Fills the composer; your Enter sends it.</span>
+          <span class="st-note" data-answer={out?.at}>{status(`Sends your confirmation to ${p.who} (held while it works).`)}</span>
         </p>
       </section>
     );
@@ -66,10 +85,10 @@ export function Questions(p: QuestionsProps): JSX.Element {
         ))}
       </ol>
       <p class="st-row">
-        <button type="button" class="btn btn-quiet" onClick={() => (p.fill(answerText(b, answers)), setAnswers([]))}>
+        <button type="button" class="btn btn-quiet" disabled={busy} onClick={() => send(answerText(b, answers)) && setAnswers([])}>
           Answer
         </button>
-        <span class="st-note">{`Round ${b.round}: fills the composer; your Enter sends it.`}</span>
+        <span class="st-note" data-answer={out?.at}>{status(`Round ${b.round}: sends your answers to ${p.who} (held while it works).`)}</span>
       </p>
     </section>
   );

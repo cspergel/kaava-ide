@@ -106,6 +106,8 @@ The interview runs like this:
 4. **Answer** writes "1. yes / 2. no: keep the cache in memory / 3. yes" into the composer. The user presses Enter to send it.
 5. When the lead's block says `"done": true` with a summary, the panel shows the summary and **Confirm**. Confirm fills the composer with "Confirmed. Write the spec and the tickets as agreed." The user sends it.
 
+**Changed 2026-11-30 (the user's decision: "Approve/Answer sends").** In the first greenfield run the user clicked Approve on the lead's question and nothing happened in the terminal: the answer only filled the composer, which was not shown, so nothing reached the lead. Now **Answer and Confirm** (and on the Build Map, an Ack card's **Acknowledge** and an offer's **Accept**) send on the click: the click is the user's send. The text is exactly what steps 4 and 5 (and `ack <id>`, "Offer accepted: …") say, to the lead's one tab, through the composer's own `compose` with `hold` (held while the lead works; skipped at a dialog or a draft, it goes again at the tab's next state change). Once per card: the card says sending, waiting, sent or failed (and why), and a second click or a stale card is refused. Everything else (goals, briefs, the build prompt, Decline…, Let it run…, "Tell the CoS…") still only fills, and Kaava never answers Claude's own permission or trust dialogs. Code: `ui/cosAnswer.ts` (`answerLead`), `state/compose.ts` (`deliver`); tests: `ui/cosAnswer.test.tsx`, `ui/CosStart.test.tsx`, `cos.source.test.ts`.
+
 If the block is missing or malformed, the panel says "No questions block in S01's last reply; answer in the tab", and the tab works as usual. The interview never depends on the panel.
 
 ### 2.3 Spec → tickets as a task graph
