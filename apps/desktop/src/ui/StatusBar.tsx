@@ -7,6 +7,7 @@ import type { Actions, Layout, Store } from '../state/store';
 import { Icon } from './icons';
 import { clockTime } from './names';
 import { rectOf } from './Popover';
+import { AcpPart } from './acp/lazy';
 
 interface Props {
   store: Store;
@@ -199,6 +200,7 @@ export function StatusBar(props: Props): JSX.Element {
         {all.length === 1 ? '1 session' : `${all.length} sessions`}
         {ended > 0 && ` · ${ended} ended`}
         {working > 0 && ` · ${working} working`}
+        <AcpPart n="Count" />
       </span>
       <RepoFacts {...props} />
       <span class="sb-right">

@@ -82,6 +82,8 @@ import { connectTeams, teamsLink } from './agentTeams';
 import { pushLink } from './push';
 import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 import { FEATURE_PROJECT_CREATE, newProjectLink } from './newProject';
+// ACP tabs (the ACP plan, Task X6): the `AcpUi` chunk's link.
+import { acpLink, acpWelcome, takeAcp } from './ui/acp/lazy';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -1185,6 +1187,7 @@ const current = (tab: Tab | null): tab is Tab => tab !== null && !tab.orphan && 
  */
 function activate(tab: Tab, measure = 'kaava:switch'): void {
   const clicked = performance.now();
+  acpLink.shown.value = null; // a terminal on screen: no ACP tab over it
   const before = shownTabs();
   if (split) {
     const pane = paneOf(split, tab);
@@ -2046,6 +2049,7 @@ function onServer(m: ServerMsg): void {
       if (modelLink.on) send({ type: 'project_models' } as unknown as ClientMsg);
       offered.value = [];
       if (features.includes('agents')) send({ type: 'agents' });
+      acpWelcome(features);
       pushLink.on = features.includes('push');
       // The Windows notification: the supervisor is told this build's identifier, and answers the
       // switch and the shortcut (`os_notify`).
@@ -2098,7 +2102,8 @@ function onServer(m: ServerMsg): void {
       actions.activate(m.session_id);
       break;
     case 'agents':
-      offered.value = m.list.filter((a) => a.installed && a.id !== 'claude').map((a) => a.id);
+      offered.value = m.list.filter((a) => a.installed && a.id !== 'claude' && a.kind !== 'acp').map((a) => a.id);
+      acpLink.agents.value = m.list.filter((a) => a.kind === 'acp');
       break;
     case 'spawned': {
       // A restored shell continued (`reopen`): its own tab, alive again.
@@ -2376,7 +2381,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data) && !newProjectLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data) && !newProjectLink.take?.(ev.data) && !takeAcp(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with
@@ -2719,6 +2724,7 @@ actions.peek = peekUi;
   pushLink.send = profilesLink.send;
   phoneStartLink.send = (key, value) => send(msg.setSetting(key, value));
   phoneStartLink.raw = profilesLink.send;
+  acpLink.send = (m) => send(m as unknown as ClientMsg);
   timelineLink.theme = props.theme;
   timelineLink.avoid = avoid;
   const layer = document.createElement('div');

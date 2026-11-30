@@ -359,6 +359,34 @@ As the adapters plan (§5): scratch state (`KAAVA_TEST=1`), `$env:CARGO_TARGET_D
 
 **Tests:** AA10, AA8's UI half, AA1's chunk and main-bundle budgets; keyboard: Enter sends; in the dialog, each option is a button with no default. **3 h.**
 
+*As built (lane ACP-D, 2026-11-29):*
+- **Where:** `apps/desktop/src/ui/acp/`. `lazy.ts` is all the main bundle holds: `FEATURE_ACP`, the link main.ts fills, `takeAcp` (every `acp_*` message), and `AcpPart`. The `AcpUi` chunk (`AcpUi.tsx`, `model.ts`, `text.tsx`, `acp.css`) imports neither the signals nor `protocol.ts`; k7.test.ts holds that.
+- **When it loads:** the first time the supervisor tells of an ACP session (live, or ended and kept), or when the user opens **New ACP session…**. An empty `acp_sessions` loads nothing, so a Claude-only user never loads it.
+- **`client_features`:** one message naming every word the desktop reads, now `["cos_changes", "acp"]` (`protocol.ts` `CLIENT_READS`). It is still sent once per welcome, before the watches. `acp_sessions` is asked at each welcome with `acp`.
+- **The tab:** ACP tabs sit in the tab row after the terminals' (`#acp-tabs`). The conversation is drawn over the stage (`#acp`). A terminal coming on screen (`activate`) hides it. The rail lists the project's ACP sessions and the ended rows kept, with **Resume** by row. The status bar adds " · N ACP (n needs you)".
+- **The conversation:**
+  - Messages append by role and `message_id`. A `tool` replaces its card by `tool_call_id`.
+  - The plan is a checklist. Usage is labelled "from <agent>".
+  - Notes cover Stopped, a failed turn, stderr and the end.
+- **The permission card:**
+  - The card is pinned above the composer while the request is open.
+  - It shows the full command or input, the paths with "outside this project", the diffs, and the agent's title marked as its words.
+  - Its buttons are the request's options, in kind order, labelled with their names. No button is the default: the card takes focus (unless the user is typing), never a button.
+  - Only a click answers, once (`model.ts` `answer`). A stale refusal removes the buttons.
+  - An answer the supervisor hadn't acknowledged when the connection dropped can be clicked again after the reconnect. The supervisor still sends at most one.
+- **Stop, Close, modes, sign-in:**
+  - **Stop** (and Esc in the tab while a turn runs) sends `acp_cancel`.
+  - **Close** (the tab's × or the header's) asks in the page while a request is open.
+  - **A mode** with `asks_less` gets the sheet first, then `confirmed: true`. A `confirm` refusal also opens the sheet. Its words say "will run tools without asking you" only when the mode's own words say it asks less.
+  - **Sign-in** shows the agent's methods as buttons, plus **Open a terminal here** (a shell tab; Kaava types nothing).
+- **Prompts:** the composer's Enter sends (Shift+Enter is a new line). The receipts show sending, held and refused (with its reason).
+- **Choose conversation…:** shown when `info.list` is set. It lists `acp_conversations`, and offers **Resume** only for a conversation whose row Kaava kept. The wire has no resume by `conv_id`, so another conversation is named as "not one Kaava kept".
+- **The custom command:** the shell profiles' rules: the program trimmed, one argument a row, empty rows dropped, control characters refused. The supervisor checks the rest.
+- **AA10:** `text.tsx` makes text nodes only. Hidden characters show as `\u{…}` marks (the phone's X9 form). A link shows its full target, and only an http(s) target without hidden characters opens, on a click. An image is named, never loaded. A source test bans the HTML setters in `ui/acp`.
+- **AA8 (the UI half, in jsdom):** a permission's card is drawn within the test's 250 ms bound, the tab's click and watch included. A click sends the answer in under 50 ms. The real p95s wait for X10 with the fake agent and the app.
+- **Budgets:** main JS 187.17 → 187.63 KB (+0.46; AA1 allows +0.6). Main CSS +0.05 KB. The `AcpUi` chunk is 11.35 KB of its 14 KB.
+- **Not in this task:** ACP sessions aren't in the status model's attention queue, toasts or Spy (as ACP-S left the trigger feed for X10). A launch profile isn't picked at start (`profile` is left out).
+
 #### Task X7: The recording (H-A1, needs the user's OK)
 **What:** the user's own installs of the first agents (question 5), signed in by the user, in scratch folders, through Kaava's spawn path with a raw JSON-RPC log kept in the scratchpad only.
 **Prompts:** about **8 per agent**: start; a short turn; a command that needs permission (allow once); an edit (reject); cancel during a permission; a second prompt during a turn; exit and `session/load`; `session/list`.

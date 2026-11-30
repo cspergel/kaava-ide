@@ -68,7 +68,7 @@ describe('client messages', () => {
 
 describe('clientFeaturesMsg', () => {
   it("names what this desktop reads of what the welcome offers, the contract's word", () => {
-    expect(CLIENT_READS).toEqual([FEATURE_COS_CHANGES]);
+    expect(CLIENT_READS).toEqual([FEATURE_COS_CHANGES, 'acp']); // acp: ui/acp/lazy.ts FEATURE_ACP
     expect(clientFeaturesMsg(['plan', 'cos', 'cos_changes', 'mockups'])).toEqual(clientFixtures.find((f) => f.name === 'client_features')!.json);
   });
   it('is null when the welcome does not list `cos_changes`, or has no features at all', () => {

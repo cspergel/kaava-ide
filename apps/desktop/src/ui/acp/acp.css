@@ -1,0 +1,54 @@
+/* The ACP tab (Task X6): a Kaava-drawn conversation over the terminal's place in the stage. */
+.acp-host { position: absolute; inset: 2px; z-index: 6; display: flex; }
+.acp { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; position: relative; border-radius: var(--k-radius-xl); background: var(--k-surface-1); color: var(--k-text-primary); font: var(--k-fs-md) / var(--k-lh-ui) var(--k-font-ui); }
+.acp-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--k-space-3); padding: var(--k-space-3) var(--k-space-4); border-bottom: 1px solid var(--k-border-subtle); }
+.acp-head .acp-name { font-weight: var(--k-fw-semibold); }
+.acp-head .grow { flex: 1; }
+.acp-tag { font-size: var(--k-fs-xs); color: var(--k-text-muted); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-pill); padding: 0 var(--k-space-2); }
+.acp-usage { font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.acp-stream { flex: 1; min-height: 0; overflow: auto; padding: var(--k-space-4); display: flex; flex-direction: column; gap: var(--k-space-3); }
+.acp-msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.acp-msg p { margin: 0 0 var(--k-space-2); }
+.acp-msg[data-role="user"] { align-self: flex-end; max-width: 80%; padding: var(--k-space-2) var(--k-space-3); border-radius: var(--k-radius-lg); background: var(--k-surface-3); }
+.acp-msg[data-role="thought"] { color: var(--k-text-muted); font-style: italic; }
+.acp-h { font-weight: var(--k-fw-semibold); }
+.acp-code, .acp-cmd, .acp-diff { margin: 0; padding: var(--k-space-2) var(--k-space-3); border-radius: var(--k-radius-md); background: var(--k-surface-terminal); font: var(--k-fs-sm) / 1.45 var(--k-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+.acp-hid { display: inline-block; padding: 0 2px; margin: 0 1px; border-radius: var(--k-radius-sm); background: var(--k-status-attention-tint); color: var(--k-status-attention); font: var(--k-fs-xs) var(--k-font-mono); }
+.acp-link .acp-target { font: inherit; font-size: var(--k-fs-xs); color: var(--k-text-secondary); background: none; border: 0; padding: 0; overflow-wrap: anywhere; }
+.acp-link button.acp-target { color: var(--k-text-accent); text-decoration: underline; cursor: pointer; }
+.acp-tool, .acp-perm, .acp-panel { border: 1px solid var(--k-border-default); border-radius: var(--k-radius-lg); background: var(--k-surface-2); padding: var(--k-space-3); display: flex; flex-direction: column; gap: var(--k-space-2); }
+.acp-tool-head { display: flex; gap: var(--k-space-3); align-items: baseline; flex-wrap: wrap; }
+.acp-kind, .acp-status { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.acp-tool[data-status="failed"] .acp-status { color: var(--k-status-error); }
+.acp-words::before { content: "The agent's words: "; color: var(--k-text-muted); font-size: var(--k-fs-xs); }
+.acp-paths { margin: 0; padding-left: var(--k-space-5); font: var(--k-fs-sm) var(--k-font-mono); overflow-wrap: anywhere; }
+.acp-outside { align-self: flex-start; font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-status-attention); }
+.acp-diff .del { color: var(--k-status-error); }
+.acp-diff .add { color: var(--k-status-done); }
+.acp-note { font-size: var(--k-fs-sm); color: var(--k-text-muted); white-space: pre-wrap; }
+.acp-note[data-tone="error"] { color: var(--k-status-error); }
+.acp-plan { margin: 0; padding: var(--k-space-2) var(--k-space-4) var(--k-space-2) var(--k-space-7); border-top: 1px solid var(--k-border-subtle); font-size: var(--k-fs-sm); }
+.acp-plan [data-status="completed"] { color: var(--k-text-muted); text-decoration: line-through; }
+.acp-pinned { display: flex; flex-direction: column; gap: var(--k-space-3); padding: 0 var(--k-space-4) var(--k-space-3); }
+.acp-perm { border-color: var(--k-status-attention); background: linear-gradient(var(--k-status-attention-tint), var(--k-status-attention-tint)), var(--k-surface-2); }
+.acp-perm h3 { margin: 0; font-size: var(--k-fs-md); }
+.acp-perm:focus { outline: 2px solid var(--k-focus); outline-offset: 2px; }
+.acp-opts { display: flex; flex-wrap: wrap; gap: var(--k-space-3); }
+.acp-receipts { margin: 0; padding: 0 var(--k-space-4); list-style: none; font-size: var(--k-fs-sm); color: var(--k-text-secondary); }
+.acp-receipts [data-state="refused"] { color: var(--k-status-error); }
+.acp-compose { display: flex; gap: var(--k-space-3); padding: var(--k-space-3) var(--k-space-4); border-top: 1px solid var(--k-border-subtle); }
+.acp-compose textarea { flex: 1; min-height: 44px; max-height: 30vh; resize: vertical; font: inherit; color: inherit; background: var(--k-surface-2); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); padding: var(--k-space-2) var(--k-space-3); }
+.acp-menu { position: absolute; z-index: 3; top: 44px; display: flex; flex-direction: column; min-width: 200px; padding: var(--k-space-2); border: 1px solid var(--k-border-strong); border-radius: var(--k-radius-lg); background: var(--k-surface-2); box-shadow: var(--k-shadow-2); }
+.acp-sheet-back { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; border-radius: inherit; }
+.acp-sheet { width: min(480px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; display: flex; flex-direction: column; gap: var(--k-space-3); padding: var(--k-space-5); border: 1px solid var(--k-border-strong); border-radius: var(--k-radius-lg); background: var(--k-surface-2); box-shadow: var(--k-shadow-3); }
+.acp-sheet h3 { margin: 0; }
+.acp-sheet .row, .acp-panel .row { display: flex; flex-wrap: wrap; gap: var(--k-space-3); }
+.acp-sheet ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--k-space-2); }
+.acp-start { min-width: 300px; }
+.acp-start form { display: flex; flex-direction: column; gap: var(--k-space-2); padding: var(--k-space-2); }
+.acp-start input, .acp-start textarea { font: inherit; color: inherit; background: var(--k-surface-1); border: 1px solid var(--k-border-default); border-radius: var(--k-radius-md); padding: var(--k-space-1) var(--k-space-2); }
+.acp-err { color: var(--k-status-error); font-size: var(--k-fs-sm); margin: 0; padding: var(--k-space-2); }
+.acp-tab .acp-badge { font-size: var(--k-fs-xs); color: var(--k-text-muted); }
+.acp-tabs { display: flex; gap: var(--k-space-2); min-width: 0; overflow: hidden; }
+#tabs:has(~ .acp-tabs .tab.active) .tab.active { background: transparent; border-color: transparent; box-shadow: none; }
+.rail .acp-ended { list-style: none; margin: var(--k-space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--k-space-2); font-size: var(--k-fs-sm); color: var(--k-text-secondary); }

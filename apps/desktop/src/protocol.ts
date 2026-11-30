@@ -267,7 +267,7 @@ export type ClientMsg =
 export type ServerMsg =
   | { type: 'welcome'; supervisor_version: string; features?: string[] }
   | { type: 'spawned'; session: SessionInfo }
-  | { type: 'agents'; list: Array<{ id: string; installed: boolean }> }
+  | { type: 'agents'; list: Array<{ id: string; installed: boolean; label?: string; kind?: string; found?: string }> }
   | { type: 'sessions'; sessions: SessionInfo[] }
   | { type: 'attached'; session: SessionInfo; kitty_flags?: number; catch_up?: boolean; cols?: number; rows?: number }
   | { type: 'kitty'; session_id: SessionId; flags: number }
@@ -497,9 +497,10 @@ export function focusMsg(features: readonly string[] | undefined, shown: Session
  * The welcome features this desktop reads as well as is offered (CM-A1, `client_features`): with
  * `cos_changes`, the supervisor sends `plan` with the `reopened` and `cancelled` states and the
  * change-request fields (state/cosChangeTypes.ts `FEATURE_COS_CHANGES`); without this message, the
- * older shape, and the Build Map's change marks never show.
+ * older shape, and the Build Map's change marks never show. With `acp` (ui/acp/lazy.ts), `agents`
+ * lists the ACP agents too. One message names every word: each replaces the one before.
  */
-export const CLIENT_READS = ['cos_changes'] as const;
+export const CLIENT_READS = ['cos_changes', 'acp'] as const;
 
 /**
  * The `client_features` to send once after a `welcome` (before the watches it sets up), or null
