@@ -5,6 +5,7 @@ import { render, type ComponentType, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { signal, useComputed } from '@preact/signals';
 import { runsLink } from '../runs';
+import { newProjectLink } from '../newProject';
 import { folderKey } from '../state/projects';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
@@ -47,7 +48,7 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
   useEffect(() => {
     if (folder && ok) actions.listConversations(folder);
   }, [folder, ok]);
-  if (!empty) return null;
+  if (!empty) return store.current.value === null && store.projects.value.length === 0 ? <NoProjects store={store} /> : null;
   const key = store.current.value!;
   const project = store.projects.value.find((p) => p.key === key);
   const read = store.plans.byProject.value.get(key);
@@ -71,6 +72,29 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
         )}
       </span>
       {P && <P store={store} actions={actions} project={key} spawn />}
+    </div>
+  );
+}
+
+/**
+ * No project at all yet (a first run): the two ways in, as the Workspaces + offers them. Add a
+ * folder… opens the path box under the button; New project… (when the supervisor lists
+ * `project_create`) opens its sheet.
+ */
+function NoProjects({ store }: { store: Store }): JSX.Element {
+  return (
+    <div class="empty">
+      <span>No projects yet.</span>
+      <span class="row">
+        <button type="button" class="btn btn-quiet" data-opens="pathbox" onClick={(e) => (store.overlay.value = { kind: 'pathbox', anchor: rectOf(e.currentTarget) })}>
+          Add a folder…
+        </button>
+        {newProjectLink.on && (
+          <button type="button" class="btn" onClick={() => (store.overlay.value = { kind: 'newProject', anchor: null })}>
+            New project…
+          </button>
+        )}
+      </span>
     </div>
   );
 }
@@ -399,10 +423,11 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'usage' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet={false} onClose={close} key="usage" />}
       {o?.kind === 'usageSheet' && <LazyUsage store={store} actions={actions} anchor={o.anchor} sheet onClose={close} key="usage-sheet" />}
       {o?.kind === 'pathbox' && (
-        <Popover anchor={o.anchor} role="dialog" label="Open a folder" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
+        <Popover anchor={o.anchor} role="dialog" label="Add a project" class="pathpop" trigger="pathbox" onClose={close} key="pathbox">
           <PathBox
             recent={store.recent.value}
             browse={actions.pickFolder}
+            onNew={newProjectLink.on ? () => (close('done'), (store.overlay.value = { kind: 'newProject', anchor: null })) : undefined}
             onOpen={(folder) => {
               close('done');
               actions.openFolder(folder);

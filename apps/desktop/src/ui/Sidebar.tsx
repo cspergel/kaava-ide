@@ -1,7 +1,9 @@
 // The Workspaces sidebar: one row per project (the folders sessions run in, ProjectRow), keyed by
 // project so a row keeps its element (and a running arrival animation) whatever changes around
 // it, and the + that opens the path box (in the overlay layer): a folder to open as a project,
-// typed or picked with Browse… (Windows' folder picker), with the recent folders.
+// typed or picked with Browse… (Windows' folder picker), with the recent folders; and, when the
+// supervisor lists `project_create`, New project… at its top (a new folder, its git repository
+// and your plans, then the Chief of Staff), where a user looks to add a workspace.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { Actions, Store } from '../state/store';
@@ -10,6 +12,7 @@ import { rectOf } from './Popover';
 import { ProjectRow } from './ProjectRow';
 import { ModelChip } from './ModelChip';
 import { Part, bindersChunk } from '../binders/lazy';
+import { newProjectLink } from '../newProject';
 
 
 export function Sidebar({ store, actions }: { store: Store; actions: Actions }): JSX.Element {
@@ -28,7 +31,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
           data-opens="pathbox"
           data-tour="add"
           aria-label="Open a folder as a project"
-          title="Open a folder as a project"
+          title={newProjectLink.on ? 'Add a folder as a project, or start a new project' : 'Open a folder as a project'}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={(e) => (store.overlay.value = open ? null : { kind: 'pathbox', anchor: rectOf(e.currentTarget) })}
@@ -75,8 +78,9 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
 /**
  * A folder path box with Browse… (Windows' own folder picker, `browse`: lib.rs `pick_folder`, modal
  * to the window), and the recent folders. A folder picked opens as Enter does; a cancel does nothing.
+ * With `onNew`, a New project… row first (a folder that does not exist yet: Kaava makes it).
  */
-export function PathBox({ recent, onOpen, browse }: { recent: readonly string[]; onOpen: (folder: string) => void; browse: () => Promise<string | null> }): JSX.Element {
+export function PathBox({ recent, onOpen, browse, onNew }: { recent: readonly string[]; onOpen: (folder: string) => void; browse: () => Promise<string | null>; onNew?: () => void }): JSX.Element {
   const [value, setValue] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => input.current?.focus(), []);
@@ -88,11 +92,21 @@ export function PathBox({ recent, onOpen, browse }: { recent: readonly string[];
         if (value.trim()) onOpen(value.trim());
       }}
     >
+      {onNew && (
+        <>
+          <button type="button" class="menu-row" data-new-project="" title="New project…: a new folder, its git repository and your plans, then the Chief of Staff" onClick={onNew}>
+            <span class="lbl">New project…</span>
+            <span class="hint">folder, plans, Chief of Staff</span>
+          </button>
+          <span class="hint">Or add a folder that exists:</span>
+        </>
+      )}
       <div class="pathrow">
         <input
           aria-label="Folder to open as a project"
           placeholder="C:\path\to\project"
           spellcheck={false}
+          data-autofocus=""
           ref={input}
           value={value}
           onInput={(e) => setValue((e.currentTarget as HTMLInputElement).value)}

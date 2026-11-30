@@ -24,7 +24,7 @@ import { shownTheme, storedAmbient, storedTheme, type Theme } from './design/the
 import { FEATURE_AGENT_LINK, FEATURE_CONVERSATIONS, FEATURE_SHELL_COMMAND, FEATURE_OS_NOTIFY, type BriefInfo, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, clientFeaturesMsg, decodeOutput, focusMsg, msg, parseServerMsg, type ClientMsg, type Program, type ServerMsg, type SessionId, type SessionInfo, type StateMsg, type TabRecord, type WindowPlacement, type ShellCommand } from './protocol';
 import { PlacementSaver, Placer } from './placement';
 import { pasteText, rightClickAction } from './clipboard';
-import { chromeKey, stepTab, type AppAction } from './appkeys';
+import { appKey, chromeKey, stepTab, type AppAction } from './appkeys';
 import { decideKey } from './keyhandler';
 import { linkToOpen } from './links';
 import { ConnectionPolicy, type Step, type Via } from './reconnect';
@@ -278,6 +278,16 @@ document.addEventListener('keydown', (ev) => {
   ev.preventDefault();
   const at = document.querySelector('[data-opens="customize"]');
   store.overlay.value = { kind: 'quit', anchor: at ? rectOf(at) : null };
+});
+// Ctrl+Shift+S (Start) and Ctrl+Shift+Enter (Message team) outside a terminal too: in one, its key
+// handler takes them (keyhandler.ts `appKey`); with no tab open, or the keyboard in the sidebar or a
+// menu, nothing else did, and Start never opened. (Ctrl+Shift+J stays the queue's own inside it.)
+document.addEventListener('keydown', (ev) => {
+  if ((ev.target as Element | null)?.closest?.('.xterm')) return;
+  const action = appKey(ev, { split: false });
+  if (action !== 'start' && action !== 'compose') return;
+  ev.preventDefault();
+  appAction(action);
 });
 /**
  * The Windows notification (the review cards plan, Task 9, "Decided 2026-11-28"): the supervisor
