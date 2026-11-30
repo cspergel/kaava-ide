@@ -1,6 +1,6 @@
 // The picture of a screen (the Spy plan, Task 6; D5): a PeekScreen (peek.ts: rows of style runs,
 // the supervisor's engine's visible screen) drawn as DOM, in the terminal palette's colours. No
-// xterm.js, no canvas, no WebGL context: a row is a div, a run a span placed at its column. Used by
+// xterm.js, no canvas, no WebGL context: a row is a div, a run a span its cells wide. Used by
 // Peek, the preview grid's tiles, and the timeline's stored frames (the same shape on the wire).
 //
 // - `drawScreen(host, screen, palette)` draws into `host`, again on each frame: only the rows that
@@ -70,8 +70,17 @@ export function screenRows(s: PeekScreen): string[] {
 }
 
 interface Drawn {
-  keys: string[];
   palette: ScreenPalette;
+  /** The rows, in screen order (top first). Never moved in the DOM: a row scrolled off the top is
+   *  placed again at the bottom (`top`), so no row is added or taken away while the size holds. */
+  rows: HTMLElement[];
+  /** Each row's key as drawn (`undefined`: to build). */
+  keys: (string | undefined)[];
+  /** One for the screen, over the rows, placed as it moves (hidden while the screen has none). */
+  cursor: HTMLElement;
+  /** The cursor as placed: `col,row` (row counted from `base`), or '' while hidden. */
+  at: string;
+  cols: number;
   /** How many rows the screen scrolled since its rows were last placed (each row's `top` counts from there). */
   base: number;
 }
@@ -86,92 +95,123 @@ const REBASE = 10_000;
 /** Counters (tests): rows built since the start. */
 export const screenCounters = { rows: 0 };
 
-/** Puts `row` at its place: `base + y` rows down, the host moved up by `base` rows. */
-function place(row: HTMLElement, at: number): void {
-  row.style.top = `calc(${at} * 1.2em)`;
+/** Puts `el` at row `at` (from the top of the host: `base + y` rows down, the host moved up by `base` rows). */
+function place(el: HTMLElement, at: number): void {
+  el.style.top = `calc(${at} * 1.2em)`;
+}
+
+/** A row's runs, in order: each a span its cells wide after the blank cells before it. */
+function buildRow(row: HTMLElement, line: PeekScreen['lines'][number], s: PeekScreen, p: ScreenPalette): void {
+  const doc = row.ownerDocument;
+  const spans: HTMLElement[] = [];
+  let at = 0;
+  for (const [col, cells, st, text] of line) {
+    const span = doc.createElement('span');
+    span.textContent = text;
+    // In the row's flow, not placed (an absolute span is a paint layer of its own: ~100 a tile).
+    if (col > at) span.style.marginLeft = `${col - at}ch`;
+    span.style.width = `${cells}ch`;
+    at = col + cells;
+    const style = s.styles[st];
+    const { fg, bg } = runColours(style, p);
+    const attrs = style[2];
+    if (fg !== p.fg) span.style.color = fg;
+    if (bg !== null) span.style.background = bg;
+    if (attrs & BOLD) span.style.fontWeight = '700';
+    if (attrs & ITALIC) span.style.fontStyle = 'italic';
+    if (attrs & DIM) span.style.opacity = '0.6';
+    const lines = [attrs & UNDERLINE ? 'underline' : '', attrs & STRIKE ? 'line-through' : ''].filter(Boolean).join(' ');
+    if (lines) span.style.textDecoration = lines;
+    if (attrs & HIDDEN) span.style.visibility = 'hidden';
+    // Cut to its cells only a run that can draw past them (a glyph not in the mono font's ASCII,
+    // italic's overhang): a clip each is a paint chunk of its own on every frame (A8).
+    if (attrs & ITALIC || OVERFLOWS.test(text)) span.className = 'pk-clip';
+    spans.push(span);
+  }
+  row.replaceChildren(...spans);
 }
 
 /**
- * Draws `s` into `host` (a `.pk-screen`): one `.pk-row` per row, one span per run at its column
- * (`left` in `ch`), the cursor as a `.pk-cursor`. Rows that did not change since the last draw
- * into this host, in the same palette, are left as they are. A screen that scrolled keeps its
- * rows still on screen where they are and moves the host up instead (`transform`; its scale is the
- * caller's, `style.scale`): its frame records and lays out only its new rows, not every row (A8).
+ * Draws `s` into `host` (a `.pk-screen`): one `.pk-row` per row, one span per run in the row's
+ * flow, and one `.pk-cursor` over them. Rows that did not change since the last draw into this
+ * host, in the same palette, are left as they are, and a frame with nothing new writes nothing. A
+ * screen that scrolled keeps its rows still on screen where they are and moves the host up
+ * (`transform`; its scale is the caller's, `style.scale`); the rows that scrolled off are placed
+ * again at the bottom for the new lines. No element is added, taken away or moved in the DOM
+ * while the size holds, so a working session's frame lays out and paints its new lines, its
+ * status line and the cursor, and makes no paint layer (A8).
  */
 export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): void {
   const doc = host.ownerDocument;
-  const had = drawn.get(host);
-  const fresh = !had || had.palette !== p;
-  const d: Drawn = fresh ? { keys: [], palette: p, base: 0 } : had;
-  if (fresh) drawn.set(host, d);
-  host.classList.add('pk-screen');
-  host.style.setProperty('--pk-cols', String(s.cols));
-  host.style.setProperty('--pk-rows', String(s.rows));
-  host.style.color = p.fg;
-  host.style.background = p.bg;
-  const newRow = (y: number): void => {
-    const row = doc.createElement('div');
-    row.className = 'pk-row';
-    place(row, d.base + y);
-    host.append(row);
-  };
-  while (host.children.length > s.rows) host.lastElementChild!.remove();
-  while (host.children.length < s.rows) newRow(host.children.length);
-  d.keys.length = Math.min(d.keys.length, s.rows);
-  const keys = s.lines.map((line, y) => JSON.stringify([s.cursor && s.cursor[1] === y ? s.cursor[0] : -1, line.map(([c, n, st, t]) => [c, n, s.styles[st], t])]));
-  // Scrolled (a working session's output): the rows still on screen stay as they are and the host
-  // moves up, so a tile's frame builds only its new lines and its status line, not every row.
-  const k = scrolledBy(d.keys, keys);
+  let d = drawn.get(host);
+  if (!d || d.palette !== p || d.cursor.parentElement !== host) {
+    const cursor = doc.createElement('span');
+    cursor.className = 'pk-cursor';
+    cursor.style.background = p.cursor;
+    cursor.style.visibility = 'hidden';
+    host.replaceChildren(cursor);
+    host.style.transform = '';
+    host.classList.add('pk-screen');
+    host.style.color = p.fg;
+    host.style.background = p.bg;
+    d = { palette: p, rows: [], keys: [], cursor, at: '', cols: -1, base: 0 };
+    drawn.set(host, d);
+  }
+  if (d.cols !== s.cols) {
+    d.cols = s.cols;
+    host.style.setProperty('--pk-cols', String(s.cols));
+  }
+  const { rows, keys } = d;
+  if (rows.length !== s.rows) {
+    host.style.setProperty('--pk-rows', String(s.rows));
+    for (const row of rows.splice(s.rows)) row.remove();
+    keys.length = Math.min(keys.length, s.rows);
+    while (rows.length < s.rows) {
+      const row = doc.createElement('div');
+      row.className = 'pk-row';
+      place(row, d.base + rows.length);
+      host.insertBefore(row, d.cursor);
+      rows.push(row);
+    }
+  }
+  const next = s.lines.map((line) => JSON.stringify(line.map(([c, n, st, t]) => [c, n, s.styles[st], t])));
+  // Scrolled (a working session's output): the rows still on screen stay as they are and the
+  // host moves up; the rows gone off the top are placed again at the bottom, for the new lines.
+  const k = scrolledBy(keys, next);
+  const base = d.base;
   if (k > 0) {
-    for (let i = 0; i < k; i++) host.firstElementChild!.remove();
+    const off = rows.splice(0, k);
+    rows.push(...off);
+    keys.splice(0, k);
     d.base += k;
-    for (let y = s.rows - k; y < s.rows; y++) newRow(y);
-    d.keys.splice(0, k);
+    off.forEach((row, i) => place(row, d!.base + s.rows - k + i));
   }
-  if (fresh || d.base > REBASE) {
+  if (d.base > REBASE) {
     d.base = 0;
-    for (let y = 0; y < s.rows; y++) place(host.children[y] as HTMLElement, y);
+    rows.forEach((row, y) => place(row, y));
   }
-  host.style.transform = d.base === 0 ? '' : `translateY(calc(${-d.base} * 1.2em))`;
+  if (d.base !== base) host.style.transform = d.base === 0 ? '' : `translateY(calc(${-d.base} * 1.2em))`;
   for (let y = 0; y < s.rows; y++) {
-    const line = s.lines[y];
-    const cursor = s.cursor && s.cursor[1] === y ? s.cursor[0] : -1;
-    const key = keys[y];
-    if (d.keys[y] === key) continue;
-    d.keys[y] = key;
+    if (keys[y] === next[y]) continue;
+    keys[y] = next[y];
     screenCounters.rows++;
-    const row = host.children[y] as HTMLElement;
-    const spans: HTMLElement[] = [];
-    for (const [col, cells, st, text] of line) {
-      const span = doc.createElement('span');
-      span.textContent = text;
-      span.style.left = `${col}ch`;
-      span.style.width = `${cells}ch`;
-      const style = s.styles[st];
-      const { fg, bg } = runColours(style, p);
-      const attrs = style[2];
-      if (fg !== p.fg) span.style.color = fg;
-      if (bg !== null) span.style.background = bg;
-      if (attrs & BOLD) span.style.fontWeight = '700';
-      if (attrs & ITALIC) span.style.fontStyle = 'italic';
-      if (attrs & DIM) span.style.opacity = '0.6';
-      const lines = [attrs & UNDERLINE ? 'underline' : '', attrs & STRIKE ? 'line-through' : ''].filter(Boolean).join(' ');
-      if (lines) span.style.textDecoration = lines;
-      if (attrs & HIDDEN) span.style.visibility = 'hidden';
-      // Cut to its cells only a run that can draw past them (a glyph not in the mono font's ASCII,
-      // italic's overhang): a clip each is a paint chunk of its own on every frame (A8).
-      if (attrs & ITALIC || OVERFLOWS.test(text)) span.className = 'pk-clip';
-      spans.push(span);
-    }
-    if (cursor >= 0) {
-      const c = doc.createElement('span');
-      c.className = 'pk-cursor';
-      c.style.left = `${cursor}ch`;
-      c.style.background = p.cursor;
-      spans.push(c);
-    }
-    row.replaceChildren(...spans);
+    buildRow(rows[y], s.lines[y], s, p);
   }
+  keys.length = s.rows;
+  const at = s.cursor ? `${s.cursor[0]},${d.base + s.cursor[1]}` : '';
+  if (at !== d.at) {
+    if (s.cursor) {
+      d.cursor.style.left = `${s.cursor[0]}ch`;
+      place(d.cursor, d.base + s.cursor[1]);
+    }
+    if ((at === '') !== (d.at === '')) d.cursor.style.visibility = at === '' ? 'hidden' : '';
+    d.at = at;
+  }
+}
+
+/** The rows of a drawn host, top first (tests): in the order they are placed, not the DOM's. */
+export function drawnRowsOf(host: HTMLElement): HTMLElement[] {
+  return drawn.get(host)?.rows.slice() ?? [];
 }
 
 /**
@@ -179,7 +219,7 @@ export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): 
  * `k` that lines up the most rows (`next[y]` drawn at `y + k`), if it lines up more than staying put
  * does; else 0. Only a choice of what to build: the rows that still differ are built either way.
  */
-export function scrolledBy(drawn: readonly string[], next: readonly string[]): number {
+export function scrolledBy(drawn: readonly (string | undefined)[], next: readonly string[]): number {
   if (drawn.length < 2) return 0;
   const at = new Map<string, number[]>();
   drawn.forEach((key, i) => {

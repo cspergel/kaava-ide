@@ -8,7 +8,7 @@ import { TERMINAL_THEME } from '../design/tokens';
 import { PeekHub, PeekUi, peekMsg, type PeekClientMsg, type PeekScreen } from '../peek';
 import { byRole, mount } from '../testing/render';
 import { waiting, world, type World } from '../testing/status-world';
-import { PeekPopover, PreviewGrid, gridSessions } from './Peek';
+import { BEAT_MS, beatArmed, PeekPopover, PreviewGrid, gridSessions } from './Peek';
 import { GridLayer, PeekLayer } from './PeekLayer';
 import { Rail } from './Rail';
 
@@ -140,6 +140,60 @@ describe('the preview grid', () => {
     expect(root.querySelector('.pk-screen')?.textContent).not.toContain('while minimized');
     hub.setHidden(false);
     expect(sent.at(-1)).toEqual(peekMsg.start(2, 2));
+  });
+
+  it('a tile’s frame with nothing new writes nothing to its screen; a new line, only its row (A8)', () => {
+    vi.useFakeTimers();
+    const { w, hub, ui, props } = setup({ App: [1, 2] });
+    const root = show(<PreviewGrid {...props} />);
+    ui.toggleGrid(w.key('App'));
+    hub.take({ type: 'peek', session_id: 2, screen: screen('npm test') });
+    const el = root.querySelector<HTMLElement>('.pk-screen')!;
+    const mo = new MutationObserver(() => undefined);
+    mo.observe(el, { subtree: true, childList: true, attributes: true, characterData: true });
+    hub.take({ type: 'peek', session_id: 2, screen: screen('npm test') });
+    vi.advanceTimersByTime(BEAT_MS);
+    expect(mo.takeRecords()).toEqual([]);
+    hub.take({ type: 'peek', session_id: 2, screen: { ...screen('npm test'), lines: [[[0, 8, 0, 'npm test']], [[0, 2, 0, 'ok']]] } });
+    vi.advanceTimersByTime(BEAT_MS);
+    const touched = mo.takeRecords();
+    mo.disconnect();
+    expect(touched.length).toBeGreaterThan(0);
+    expect(touched.every((m) => m.target !== el && (m.target as Element).closest('.pk-row') !== null)).toBe(true);
+    expect(el.textContent).toBe('npm testok');
+  });
+
+  it('draws its tiles’ frames together on one beat, the first at once; no timer while none waits, or once closed (A8)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10 * BEAT_MS); // on a beat
+    const { w, hub, ui, props } = setup({ App: [1, 2, 3, 4] });
+    const root = show(<PreviewGrid {...props} />);
+    ui.toggleGrid(w.key('App'));
+    const text = (id: number): string | null | undefined => root.querySelector(`[data-tile="${id}"] .pk-screen`)?.textContent;
+    // The first frame of each, at once.
+    for (const id of [2, 3, 4]) hub.take({ type: 'peek', session_id: id, screen: screen(`first ${id}`) });
+    expect([2, 3, 4].map(text)).toEqual(['first 2', 'first 3', 'first 4']);
+    expect(beatArmed()).toBe(false);
+    // Then each at its own phase: none drawn until the beat, then all three in the same task.
+    for (const [i, id] of [2, 3, 4].entries()) {
+      vi.advanceTimersByTime(BEAT_MS / 4);
+      hub.take({ type: 'peek', session_id: id, screen: screen(`next ${id}`) });
+      expect(text(id), `${id} at ${i}`).toBe(`first ${id}`);
+    }
+    // Two in one beat: the latest is drawn.
+    hub.take({ type: 'peek', session_id: 2, screen: screen('last 2') });
+    expect(beatArmed()).toBe(true);
+    vi.advanceTimersByTime(BEAT_MS / 4 - 1);
+    expect([2, 3, 4].map(text)).toEqual(['first 2', 'first 3', 'first 4']);
+    vi.advanceTimersByTime(1);
+    expect([2, 3, 4].map(text)).toEqual(['last 2', 'next 3', 'next 4']);
+    expect(beatArmed()).toBe(false);
+    // A frame waiting when the grid closes: its timer goes with it.
+    hub.take({ type: 'peek', session_id: 3, screen: screen('late 3') });
+    expect(beatArmed()).toBe(true);
+    ui.toggleGrid(w.key('App'));
+    expect(root.textContent).toBe('');
+    expect(beatArmed()).toBe(false);
   });
 
   it('a tile’s click opens its Peek above it', () => {
