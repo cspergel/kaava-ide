@@ -51,6 +51,8 @@ pub mod spy_watch;
 pub mod tail;
 // Agent teams, when the user runs them: read-only (the controller plan, M3.1).
 pub mod teams;
+// Its folder trust dialog on a tab's screen: the composer never types while it shows.
+pub mod trust;
 pub mod watch;
 pub mod worktree;
 

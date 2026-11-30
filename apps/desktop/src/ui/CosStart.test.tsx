@@ -370,6 +370,34 @@ describe('the Chief of Staff sheet, after the E2E run', () => {
     expect(compose, 'nothing typed').toEqual([]);
   });
 
+  // The user's report (2026-11-30): New project's first prompt went nowhere while the new folder's
+  // tab showed Claude Code's trust question.
+  it('says the sent interview prompt waits on the trust question, with Show that tab, until it is sent; cancelled if Claude exits there', async () => {
+    const { w, s, compose } = await open();
+    input(q(s, 'input[aria-label="Goal"]'), GOAL);
+    byRole(s, 'button', 'Fill the composer')[0].click();
+    expect(w.store.composer.submit(), "the user's Enter").toBe(true);
+    expect(compose).toHaveLength(1);
+    const id = compose[0].id as string;
+    expect(s.querySelector('[data-trust]'), 'no note before the supervisor says it waits').toBeNull();
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'held', reason: 'trust_folder' });
+    const note = await vi.waitFor(() => s.querySelector<HTMLElement>('[data-trust]') ?? Promise.reject(new Error('no note yet')));
+    expect(note.textContent).toContain('Waiting: trust this folder in the Claude tab first');
+    expect(note.textContent).toContain('Kaava never answers it for you');
+    byRole(note, 'button', 'Show that tab')[0].click();
+    expect(w.actions.activate).toHaveBeenCalledWith(1);
+    // Answered: the supervisor typed it at the prompt. The note goes; nothing more was sent.
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'sent' });
+    await vi.waitFor(() => expect(s.querySelector('[data-trust]')).toBeNull());
+    expect(compose).toHaveLength(1);
+    // Another run: Claude exits at the question; the sheet says the prompt was cancelled.
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'cancelled', reason: 'trust_folder' });
+    w.store.sessions.value = w.store.sessions.value.map((f) => (f.id === 1 ? { ...f, alive: false, exitCode: 1 } : f));
+    const alert = await vi.waitFor(() => s.querySelector<HTMLElement>('section[aria-label="The lead ended"]') ?? Promise.reject(new Error('no message yet')));
+    expect(alert.textContent).toContain('The interview prompt was cancelled: nothing was sent.');
+    expect(compose).toHaveLength(1);
+  });
+
   // E2E run 2 (2026-11-28): after Resume the lead link was lost, the sheet said the trust error,
   // and the picker offered only "New Claude tab".
   it("offers every Claude tab of the project and its worktrees: a resumed one, a claude typed in a shell, a working one", async () => {

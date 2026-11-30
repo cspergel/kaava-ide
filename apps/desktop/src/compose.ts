@@ -19,13 +19,16 @@ export type ReceiptReason =
   | 'not_claude' | 'ended' | 'no_session' | 'not_linked' | 'starting' | 'no_bracketed_paste' | 'needs_you'
   | 'working' | 'settling' | 'draft' | 'typing' | 'command_to_many' | 'already_holding' | 'watch_only' | 'client_gone'
   // The radar's Hold and Interrupt (FEATURE_INTERRUPT; state/radarActions.ts).
-  | 'on_hold' | 'not_working';
+  | 'on_hold' | 'not_working'
+  // A new folder's tab at Claude Code's trust dialog: held until the user answers it in the tab
+  // (Kaava never does); `cancelled` with it if Claude exits there.
+  | 'trust_folder';
 
 const STATES: readonly string[] = ['sent', 'held', 'skipped', 'delivered', 'started', 'not_seen', 'cancelled'];
 const REASONS: readonly string[] = [
   'not_claude', 'ended', 'no_session', 'not_linked', 'starting', 'no_bracketed_paste', 'needs_you',
   'working', 'settling', 'draft', 'typing', 'command_to_many', 'already_holding', 'watch_only', 'client_gone',
-  'on_hold', 'not_working',
+  'on_hold', 'not_working', 'trust_folder',
 ];
 /** One of the reasons the supervisor gives (a receipt's, an `interrupt_refused`'s). */
 export const isReceiptReason = (r: unknown): r is ReceiptReason => typeof r === 'string' && REASONS.includes(r);

@@ -28,6 +28,12 @@
 //!   <name>`, it makes `.claude/worktrees/<name>` at the repository's root and works there, as
 //!   Claude Code does; the radar plan, Task 7), and `<exe>.transcript-prompts` (each prompt line a
 //!   `user` record in the lead's transcript, so receipts reach Delivered: the controller plan, M2.0).
+//! - **Sidecar `<exe>.trust-first`:** a folder Claude Code hasn't trusted. Before anything else it
+//!   draws the trust dialog as Claude Code 2.1.330 does (on the normal screen, the cursor hidden,
+//!   bracketed paste on, no pid file, words spaced by cursor moves) and reads keys, each read
+//!   printed in hex as always: Enter ("Yes, I trust this folder") clears it and starts as usual
+//!   (the pid file, the title, `fake-claude trusted`); Esc ("No, exit") exits 1 with no pid file,
+//!   as Claude Code does. A line typed there (a paste) is only seen: `fake-claude dialog <text>`.
 //!
 //! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
@@ -86,6 +92,22 @@ fn main() {
     std::fs::create_dir_all(&sessions).unwrap();
     let file = sessions.join(format!("{pid}.json"));
     let write = |id: &str, status: &str| write_atomic(&file, &body(pid, proc_start, id, &cwd, status));
+    let mut lines = input_lines();
+    if Path::new(&format!("{}.trust-first", exe.display())).exists() {
+        raw_console_input();
+        print!("{TRUST_DIALOG}");
+        std::io::stdout().flush().unwrap();
+        loop {
+            match lines.next().as_deref() {
+                Some("") => break,
+                Some(ESC_KEY) | None => std::process::exit(1),
+                Some(text) => println!("fake-claude dialog {text}"),
+            }
+            std::io::stdout().flush().unwrap();
+        }
+        print!("\x1b[H\x1b[J");
+        println!("fake-claude trusted");
+    }
     // L14: a stale file of a dead process that had this PID (another creation time, another id)
     // first; L15: half a file first. Each asked for by a sidecar beside the exe.
     if Path::new(&format!("{}.stale-first", exe.display())).exists() {
@@ -124,7 +146,7 @@ fn main() {
     let mut open_tools: Vec<String> = Vec::new();
     let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut seq = 0u64;
-    for line in input_lines() {
+    for line in lines {
         let words: Vec<&str> = line.split_whitespace().collect();
         let t = Transcript { claude: &claude, cwd: &cwd, id: &id };
         match words.as_slice() {
@@ -453,6 +475,10 @@ fn raw_console_input() {
         }
     }
 }
+
+/// Claude Code 2.1.330's trust dialog (tests/fixtures/claude-signals, `kaava-env-turns`), cut down:
+/// its title, the cursor hidden, bracketed paste on, the words spaced by cursor moves.
+const TRUST_DIALOG: &str = "\x1b]0;claude\x07\x1b[?25l\x1b[?2004h\x1b[2J\x1b[H Accessing workspace:\r\n\r\n Quick\x1b[1Csafety\x1b[1Ccheck:\x1b[1CIs\x1b[1Cthis\x1b[1Ca\x1b[1Cproject\x1b[1Cyou\x1b[1Ctrust?\r\n\r\n \x1b[38;2;177;185;249m>\x1b[4GNo,\x1b[8Gexit\x1b[39m\r\n\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\n\r\n\x1b[2GEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G\u{b7}\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\r\n";
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
