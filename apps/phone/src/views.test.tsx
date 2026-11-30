@@ -9,18 +9,22 @@ import { createPhone } from './phone';
 import { loadSummary, SUMMARY_KEY } from './summary';
 import { MemoryStorage, rig, T0, utc } from './testing';
 import { App } from './ui/App';
+import { drawnTextOf } from '../../desktop/src/ui/PeekScreen';
 
 options.debounceRendering = (cb) => cb();
 const WAIT = { timeout: 5000, interval: 5 };
 
 let root: HTMLElement;
 beforeEach(() => {
+  // jsdom draws no canvas (Peek's frame): no context, so the renderer keeps the frame and draws nothing.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   root = document.createElement('div');
   document.body.append(root);
 });
 afterEach(() => {
   render(null, root);
   root.remove();
+  vi.restoreAllMocks();
 });
 
 const $ = (sel: string): HTMLElement | null => root.querySelector<HTMLElement>(sel);
@@ -132,8 +136,9 @@ describe("a session's screen", () => {
     button('Peek at its screen').click();
     expect(r.t.sent.slice(before)).toEqual([{ type: 'peek_start', session_id: 2, fps: 2 }]);
     r.pump();
-    await vi.waitFor(() => ($('.pk-row') ? true : Promise.reject(new Error('no frame yet'))), WAIT);
-    expect($('.pk-row')!.textContent).toContain('ab');
+    await vi.waitFor(() => ($('canvas.pk-screen') && drawnTextOf($('canvas.pk-screen') as HTMLCanvasElement) ? true : Promise.reject(new Error('no frame yet'))), WAIT);
+    expect(drawnTextOf($('canvas.pk-screen') as HTMLCanvasElement)).toContain('ab');
+    expect($('figcaption')!.textContent).toContain('ab');
     expect($('.pk-box')!.getAttribute('aria-label')).toBe("App · S02's screen, read-only");
     // Another session's Peek stops this one first.
     const n = r.t.sent.length;

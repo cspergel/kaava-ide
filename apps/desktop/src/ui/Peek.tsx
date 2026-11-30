@@ -19,16 +19,13 @@ import { PEEK_FPS, PEEK_H, PEEK_W, TILE_FPS, peekPlace, type PeekScreen, type Pe
 import { leadLine } from '../spy';
 import type { Actions, Rect, SessionFacts, Store } from '../state/store';
 import { Chip } from './Chip';
-import { drawScreen, fitScale, paletteOf, screenRows, type ScreenPalette } from './PeekScreen';
+import { drawScreen, fitScale, paletteOf, SCREEN_PX, screenRows, type ScreenPalette } from './PeekScreen';
 import { rectOf } from './Popover';
 import { adoptCss } from './adopt-css';
 import css from './peek.css?inline';
 
 // A lazy chunk: its CSS as text, added once (./adopt-css.ts; a plain CSS import is dropped from the build).
 adoptCss('peek', css);
-
-/** The mini screen's font size (DESIGN §12a: a picture, not UI text). */
-export const SCREEN_PX = 11.5;
 
 export interface PeekProps {
   store: Store;
@@ -49,19 +46,16 @@ function paletteFor(theme: ITheme): ScreenPalette {
 
 /** A screen drawn into a box of `box`: scaled to fit (never up), its bottom rows kept. */
 export function ScreenView({ screen, palette, box, label }: { screen: PeekScreen | undefined; palette: ScreenPalette; box: { width: number; height: number }; label: string }): JSX.Element {
-  const ref = useRef<HTMLDivElement>(null);
-  const fit = useRef('');
+  const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !screen) return;
-    drawScreen(el, screen, palette);
-    // Its fit, written only when it changes: a frame with nothing new writes nothing (A8).
-    const scale = String(fitScale(screen.cols, screen.rows, box, SCREEN_PX));
-    if (fit.current !== scale) el.style.scale = fit.current = scale;
+    // The box's size is the caller's, never read from the page (A8: no layout read on a frame).
+    drawScreen(el, screen, palette, { ...box, scale: fitScale(screen.cols, screen.rows, box, SCREEN_PX) });
   }, [screen, palette, box.width, box.height]);
   return (
     <div class="pk-box" style={{ width: `${box.width}px`, height: `${box.height}px` }} role="img" aria-label={screen ? `${label}: ${screenRows(screen).map((r) => r.trimEnd()).filter(Boolean).slice(-3).join(' / ')}` : `${label}: waiting for its screen`}>
-      <div ref={ref} class="pk-screen" />
+      <canvas ref={ref} class="pk-screen" />
     </div>
   );
 }

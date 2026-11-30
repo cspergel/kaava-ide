@@ -83,13 +83,10 @@ button:focus-visible { outline: 2px solid var(--k-focus); outline-offset: 2px; }
 .files .path { font-family: var(--k-font-mono); font-size: var(--k-fs-sm); }
 .files .counts { color: var(--k-text-secondary); font-size: var(--k-fs-sm); }
 
-/* Peek: the desktop's renderer draws rows of spans at their columns (ui/PeekScreen.ts). */
+/* Peek: the desktop's renderer draws the screen on a canvas the box's size (ui/PeekScreen.ts). */
 .pk { margin: 0; }
 .pk-box { position: relative; overflow: hidden; border-radius: var(--k-radius-md); background: var(--k-surface-terminal); }
-.pk-screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: calc(var(--pk-cols) * 1ch); font: 11.5px/1.2 var(--k-font-mono); white-space: pre; }
-.pk-row { position: relative; height: 1.2em; }
-.pk-row > span { position: absolute; top: 0; height: 1.2em; overflow: hidden; }
-.pk-row > .pk-cursor { width: 1ch; opacity: 0.7; }
+.pk-screen { display: block; width: 100%; height: 100%; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Start from phone: New session on a project row, Resume on an ended session, and the confirm

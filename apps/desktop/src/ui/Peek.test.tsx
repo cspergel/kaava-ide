@@ -3,16 +3,21 @@
 // model: the popover's contents and what it asks the supervisor for; never over a terminal that
 // needs you; the grid's tiles, their order and their stop while the window is minimized; the rail
 // card's Peek button and Space; and nothing at all while no preview is open.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TERMINAL_THEME } from '../design/tokens';
 import { PeekHub, PeekUi, peekMsg, type PeekClientMsg, type PeekScreen } from '../peek';
+import { fakeCanvas, layoutReads } from '../testing/canvas2d';
 import { byRole, mount } from '../testing/render';
 import { waiting, world, type World } from '../testing/status-world';
 import { BEAT_MS, beatArmed, PeekPopover, PreviewGrid, gridSessions } from './Peek';
 import { GridLayer, PeekLayer } from './PeekLayer';
+import { drawnTextOf } from './PeekScreen';
 import { Rail } from './Rail';
 
 let unmounts: Array<() => void> = [];
+beforeEach(() => {
+  fakeCanvas();
+});
 afterEach(() => {
   for (const u of unmounts) u();
   unmounts = [];
@@ -54,7 +59,7 @@ describe('Peek', () => {
     expect(pop.textContent).toContain('Live, 4 fps max');
     expect(sent).toEqual([peekMsg.start(2, 4)]);
     hub.take({ type: 'peek', session_id: 2, screen: screen('npm run build') });
-    expect(pop.querySelector('.pk-screen')?.textContent).toBe('npm run build');
+    expect(drawnTextOf(pop.querySelector<HTMLCanvasElement>('canvas.pk-screen')!)).toBe('npm run build');
     byRole(pop, 'button', /^Open/)[0].click();
     expect(w.actions.activate).toHaveBeenCalledWith(2);
     expect(ui.open.value).toBeNull();
@@ -132,35 +137,44 @@ describe('the preview grid', () => {
     const root = show(<PreviewGrid {...props} />);
     ui.toggleGrid(w.key('App'));
     hub.take({ type: 'peek', session_id: 2, screen: screen('before') });
-    expect(root.querySelector('.pk-screen')?.textContent).toBe('before');
+    expect(drawnTextOf(root.querySelector<HTMLCanvasElement>('canvas.pk-screen')!)).toBe('before');
     hub.setHidden(true);
     expect(sent.at(-1)).toEqual(peekMsg.stop(2));
     expect(hub.active().size).toBe(0);
     hub.take({ type: 'peek', session_id: 2, screen: screen('while minimized') });
-    expect(root.querySelector('.pk-screen')?.textContent).not.toContain('while minimized');
+    expect(drawnTextOf(root.querySelector<HTMLCanvasElement>('canvas.pk-screen')!)).not.toContain('while minimized');
     hub.setHidden(false);
     expect(sent.at(-1)).toEqual(peekMsg.start(2, 2));
   });
 
-  it('a tile’s frame with nothing new writes nothing to its screen; a new line, only its row (A8)', () => {
+  it('a tile’s frame with nothing new draws nothing and changes no element; a new line, only its row; no layout read (A8)', () => {
     vi.useFakeTimers();
+    const ctxOf = fakeCanvas();
     const { w, hub, ui, props } = setup({ App: [1, 2] });
     const root = show(<PreviewGrid {...props} />);
     ui.toggleGrid(w.key('App'));
     hub.take({ type: 'peek', session_id: 2, screen: screen('npm test') });
-    const el = root.querySelector<HTMLElement>('.pk-screen')!;
+    const el = root.querySelector<HTMLCanvasElement>('canvas.pk-screen')!;
+    const ctx = ctxOf(el);
+    expect(ctx.take().filter((c) => c.op === 'fillText').map((c) => c.args[0])).toEqual(['npm test']);
+    const tile = root.querySelector<HTMLElement>('.pk-tile')!;
     const mo = new MutationObserver(() => undefined);
-    mo.observe(el, { subtree: true, childList: true, attributes: true, characterData: true });
+    mo.observe(tile, { subtree: true, childList: true, attributes: true, characterData: true });
+    const reads = layoutReads();
     hub.take({ type: 'peek', session_id: 2, screen: screen('npm test') });
     vi.advanceTimersByTime(BEAT_MS);
     expect(mo.takeRecords()).toEqual([]);
+    expect(ctx.take()).toEqual([]);
     hub.take({ type: 'peek', session_id: 2, screen: { ...screen('npm test'), lines: [[[0, 8, 0, 'npm test']], [[0, 2, 0, 'ok']]] } });
     vi.advanceTimersByTime(BEAT_MS);
+    // The canvas draws the new row only; the one element changed is the box's accessible name.
+    expect(ctx.take().filter((c) => c.op === 'fillText').map((c) => c.args[0])).toEqual(['ok']);
     const touched = mo.takeRecords();
     mo.disconnect();
-    expect(touched.length).toBeGreaterThan(0);
-    expect(touched.every((m) => m.target !== el && (m.target as Element).closest('.pk-row') !== null)).toBe(true);
-    expect(el.textContent).toBe('npm testok');
+    expect(touched.map((m) => [m.type, m.attributeName, (m.target as Element).className])).toEqual([['attributes', 'aria-label', 'pk-box']]);
+    expect(tile.querySelector('.pk-box')!.getAttribute('aria-label')).toBe('S02 · Claude: npm test / ok');
+    expect(reads()).toBe(0);
+    expect(drawnTextOf(el)).toBe('npm testok');
   });
 
   it('draws its tiles’ frames together on one beat, the first at once; no timer while none waits, or once closed (A8)', () => {
@@ -169,7 +183,7 @@ describe('the preview grid', () => {
     const { w, hub, ui, props } = setup({ App: [1, 2, 3, 4] });
     const root = show(<PreviewGrid {...props} />);
     ui.toggleGrid(w.key('App'));
-    const text = (id: number): string | null | undefined => root.querySelector(`[data-tile="${id}"] .pk-screen`)?.textContent;
+    const text = (id: number): string => drawnTextOf(root.querySelector<HTMLCanvasElement>(`[data-tile="${id}"] canvas.pk-screen`)!);
     // The first frame of each, at once.
     for (const id of [2, 3, 4]) hub.take({ type: 'peek', session_id: id, screen: screen(`first ${id}`) });
     expect([2, 3, 4].map(text)).toEqual(['first 2', 'first 3', 'first 4']);

@@ -20,11 +20,13 @@ const recorder = (name: string) =>
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   calls.length = 0;
 });
 
 describe('the network', () => {
   it('is never touched by the app: no fetch, XHR, WebSocket, EventSource, beacon, image or script load', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null); // jsdom draws no canvas
     vi.stubGlobal('fetch', recorder('fetch'));
     vi.stubGlobal('XMLHttpRequest', recorder('XMLHttpRequest'));
     vi.stubGlobal('WebSocket', recorder('WebSocket'));
@@ -45,7 +47,7 @@ describe('the network', () => {
     [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Show the review')!.click();
     [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Peek at its screen')!.click();
     r.pump();
-    await vi.waitFor(() => (root.querySelector('.rv') && root.querySelector('.pk-row') ? true : Promise.reject(new Error('not yet'))), { timeout: 5000, interval: 5 });
+    await vi.waitFor(() => (root.querySelector('.rv') && root.querySelector('canvas.pk-screen') ? true : Promise.reject(new Error('not yet'))), { timeout: 5000, interval: 5 });
     r.vis.set(true);
     r.vis.set(false);
     r.t.drop();
