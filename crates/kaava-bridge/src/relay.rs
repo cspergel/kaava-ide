@@ -164,6 +164,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::InboxState { .. }
         | M::Image { .. }
         | M::Captured { .. }
+        // New project's replies (FEATURE_PROJECT_CREATE): the PC's alone, as the request is.
+        | M::ProjectCreated { .. }
+        | M::ProjectCreateRefused { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -572,6 +575,16 @@ mod tests {
         assert_eq!(r.from_phone(&json(&spawn), true), not_allowed());
         assert_eq!(r.from_phone(&act("a9", BasedKind::State, 0, spawn), true), act_refused("a9", ActRefusal::NotAllowed));
         assert_eq!(r.from_phone(r#"{"type":"shell_suggestions"}"#, true), not_allowed());
+    }
+
+    /// New project (docs/plans/2026-11-29-new-project.md): a folder and `git init` on the PC are
+    /// never asked for from the phone, and neither reply goes on to it.
+    #[test]
+    fn project_create_never_goes_on_from_the_phone() {
+        let mut r = relay();
+        assert_eq!(r.from_phone(r#"{"type":"project_create","parent":"C:\\Work","name":"x","init_git":true}"#, true), not_allowed());
+        assert!(!forwarded(&ServerMsg::ProjectCreated { path: r"C:\Work\x".into(), git: true, binder_id: None, files: vec![] }));
+        assert!(!forwarded(&ServerMsg::ProjectCreateRefused { reason: kaava_ipc::new_project::CreateRefusal::Exists, path: None, detail: None }));
     }
 
     #[test]

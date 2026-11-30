@@ -151,6 +151,7 @@
     { "rule": "refused",  "json": {"type": "acp_authenticate", "id": 7, "method_id": "opencode-login"} },
     { "rule": "refused",  "json": {"type": "acp_answer", "id": 7, "request_id": "0", "option_id": "allow-once"} },
     { "rule": "refused",  "json": {"type": "acp_resume", "row": 3} },
-    { "rule": "refused",  "json": {"type": "acp_list", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop"} }
+    { "rule": "refused",  "json": {"type": "acp_list", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop"} },
+    { "rule": "refused",  "json": {"type": "project_create", "parent": "C:\\Work", "name": "new-app", "init_git": true, "files": [{"name": "plan.md", "from": {"path": "C:\\Drop\\plan.md"}, "kind": "plan"}]} }
   ]
 }

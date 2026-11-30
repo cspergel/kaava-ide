@@ -38,7 +38,7 @@ pub fn stamp(unix_ms: i64) -> String {
 }
 
 /// Whether `b` is what its `kind` says: an image's signature; SVG and HTML are text.
-fn bytes_are(kind: MockupFileKind, b: &[u8]) -> bool {
+pub(crate) fn bytes_are(kind: MockupFileKind, b: &[u8]) -> bool {
     match kind {
         MockupFileKind::Png | MockupFileKind::Gif | MockupFileKind::Webp => image::size(kind, &b[..b.len().min(kaava_ipc::mockups::HEADER_BYTES)]).is_some(),
         MockupFileKind::Jpeg => b.starts_with(&[0xff, 0xd8, 0xff]),

@@ -38,7 +38,7 @@ The documents this builds on:
 
 **The hard rules** (the user's, and the plans above):
 - **Never through the user's subscriptions.** The companion carries Kaava's own messages only. It never carries, proxies or resells model access: no Claude API traffic, no Remote Control traffic. "Open in Claude" opens claude.ai's own link in the phone's own browser or app.
-- **Kaava never runs a mutating git command** (RS N16, S1). The phone has no git actions at all.
+- **Kaava never runs a mutating git command** (RS N16, S1), with one exception the user decided on 2026-11-29: `git init`, on the user's click at the PC, only in the new, empty folder New project just made (docs/plans/2026-11-29-new-project.md). The phone has no git actions at all: the bridge refuses `project_create`.
 - **Kaava types into a terminal only under MC2,** only text the user saw. From the phone, that means only Compose (the composer's checks) and Interrupt (Esc, the radar's Working-only check).
 - **Kaava never turns Remote Control on** (the review plan's question 12): no `--remote-control`, no `/remote-control` typed.
 - **Off means off:** no process, no listener, no thread, no timer, no outside connection (gate PH1, which extends N1 and N5).

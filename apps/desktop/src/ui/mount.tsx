@@ -292,6 +292,13 @@ function LazyProfiles(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+/** New project… (docs/plans/2026-11-29-new-project.md), from its chunk the first time it opens. */
+function LazyNewProject(props: Props & { onClose: (r: CloseReason) => void }): JSX.Element | null {
+  const [C, setC] = useState<ComponentType<Props & { onClose: (r: CloseReason) => void }> | null>(null);
+  useEffect(() => void import('./NewProject').then((m) => setC(() => m.NewProject)), []);
+  return C ? <C {...props} /> : null;
+}
+
 /** A project's Model and effort, from its chunk the first time it opens (the adapters plan, "Decided 2026-11-27"). */
 function LazyProjectModel(props: ProfilesProps & { folder?: string }): JSX.Element | null {
   const [C, setC] = useState<ComponentType<ProfilesProps & { folder?: string }> | null>(null);
@@ -373,7 +380,8 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'quit' && <LazyQuit store={store} actions={actions} anchor={o.anchor} onClose={close} key="quit" />}
       {store.quitNote.value && <LazyQuit store={store} actions={actions} anchor={null} onClose={close} note key="quit-note" />}
       {o?.kind === 'profiles' && <LazyProfiles store={store} actions={actions} anchor={o.anchor} onClose={close} key="profiles" />}
-      {o?.kind === 'projectModel' && <LazyProjectModel store={store} actions={actions} anchor={o.anchor} folder={o.folder} onClose={close} key={`model-${o.folder ?? ''}`} />}
+      {o?.kind === 'newProject' && <LazyNewProject store={store} actions={actions} onClose={close} key="new-project" />}
+      {o?.kind === 'projectModel' &&<LazyProjectModel store={store} actions={actions} anchor={o.anchor} folder={o.folder} onClose={close} key={`model-${o.folder ?? ''}`} />}
       {o?.kind === 'push' && <LazyPush store={store} actions={actions} anchor={o.anchor} onClose={close} key="push" />}
       {o?.kind === 'winNotify' && <LazyWinNotify store={store} actions={actions} anchor={o.anchor} onClose={close} key="win-notify" />}
       {o?.kind === 'phone' && <LazyPhone store={store} actions={actions} anchor={o.anchor} onClose={close} key="phone" />}

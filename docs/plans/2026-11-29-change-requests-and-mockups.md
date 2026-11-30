@@ -29,7 +29,7 @@ This also covers the older "mockup tracking" idea (build against mockup, closene
 - **R1.** `claude` starts exactly as typed.
 - **R2.** Kaava never types into a Claude tab. Every prompt is put in the composer, and only the user's Enter or click sends it.
 - **R3.** The only writes into a project are the approved ones (the `effortLevel` key and `.claude/agents/kaava/`). **Kaava writes no mockup, shot, spec, ticket or plan into the project.** The agents do. Kaava's own files (the inbox and captures, §3.6–3.7) live in Kaava's data folder, never in the repo.
-- **R4.** No mutating git. This plan adds no git call.
+- **R4.** No mutating git. This plan adds no git call. (The one exception Kaava has, decided 2026-11-29, is New project's `git init` in the folder it just made: docs/plans/2026-11-29-new-project.md.)
 - **R5.** No plugin is installed or relied on. No new Tauri plugin either: drops use Tauri's built-in drag-drop event, the picker a plain `<input type="file">`.
 - **R6.** 0 idle wakeups, low CPU, estimates in agent hours.
 

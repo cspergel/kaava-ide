@@ -1100,6 +1100,20 @@ pub enum ClientMsg {
     /// Optional: Choose conversation…: agent `agent`'s conversations for folder `cwd`
     /// (`session/list`, when advertised), answered by [`ServerMsg::AcpConversations`].
     AcpList { agent: String, cwd: String },
+    // ---- New project (docs/plans/2026-11-29-new-project.md; FEATURE_PROJECT_CREATE; new_project.rs) ----
+    /// Optional ([`crate::FEATURE_PROJECT_CREATE`]): on the user's click, make folder `name` in
+    /// `parent` (it must not exist), with `init_git` run exactly `git init` in it (the one mutating
+    /// git call Kaava makes, decided 2026-11-29: only in a folder it just made), copy `files` into
+    /// it (plans under `docs/plans/`, mockups in the Chief of Staff's `docs/cos/mockups/`), and add
+    /// it as a project. Nothing is committed. Answered by [`ServerMsg::ProjectCreated`] or
+    /// [`ServerMsg::ProjectCreateRefused`]. Never from the phone.
+    ProjectCreate {
+        parent: String,
+        name: String,
+        init_git: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<crate::new_project::NewFile>,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1898,5 +1912,28 @@ pub enum ServerMsg {
         list: Vec<crate::acp::AcpConversation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<crate::acp::AcpActRefusal>,
+    },
+    // ---- New project (FEATURE_PROJECT_CREATE; crates/kaava-ipc/src/new_project.rs) ----
+    /// The reply to [`ClientMsg::ProjectCreate`]: folder `path` was made, `git` whether `git init`
+    /// ran in it, `binder_id` the project it is now (absent: it could not be added), and `files` the
+    /// files copied in, relative to it with `/` (plans first, in the order sent; then the mockups'
+    /// index).
+    ProjectCreated {
+        path: String,
+        git: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binder_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
+    /// The reply to [`ClientMsg::ProjectCreate`] that made nothing, or (`incomplete`) a folder made
+    /// whose files or project could not all follow. `path`: the folder it is about; `detail`: words
+    /// for the sheet (never a secret: a file name, git's first line).
+    ProjectCreateRefused {
+        reason: crate::new_project::CreateRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }

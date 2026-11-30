@@ -69,6 +69,9 @@ pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS};
 // Shell profiles: a shell tab running cmd, WSL, Git Bash or ssh (approved 2026-11-29).
 pub mod shell;
 pub use shell::{FEATURE_SHELL_COMMAND, ShellCommand, ShellSource, ShellSpec, ShellSuggestion};
+// New project: a folder, its `git init` and its plans, made on the user's click (decided 2026-11-29).
+pub mod new_project;
+pub use new_project::FEATURE_PROJECT_CREATE;
 
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};

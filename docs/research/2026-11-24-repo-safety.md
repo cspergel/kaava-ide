@@ -73,6 +73,8 @@ Kaava must never do these to a repository, or to the user's tools around it. Eac
 | N15 | **Copy `node_modules`, `target`, venvs or other build caches between worktrees, or junction shared caches into them** | Isolation setup never copies, only runs the project's install in the new worktree if the user asks | **S4** variant: no reparse point in a new worktree points outside it |
 | N16 | **Commit, push, merge or delete a branch on its own** | Mutations need `UserConfirmed`. Merging is the review packet's job | **S3** |
 
+**The one exception to "Kaava's own code never runs mutating git" (decided by the user, 2026-11-29; docs/plans/2026-11-29-new-project.md).** Kaava may run `git init` itself, on the user's click (New project… → Create, with "Create a git repository" checked), only in a new, empty folder that Kaava has just made for that project. Nothing else: no `add`, no `commit`, no config writes, no hooks, no remote, never in an existing folder or repository, never inside another repository's folder. It runs exactly `git init` (an argument list, no shell) with every `GIT_*` variable removed from its environment and a timeout, and afterwards the folder must hold a `.git` folder and nothing else. Guards: `git.rs` `init_new_project` (its one caller is `project_new.rs` `create`, reached only from the `project_create` message); tests: `tests/project_create.rs`, the source gate `tests/project_create_source.rs`, and the harness's static **S1i**.
+
 ## Proposed benchmark and safety checks (the next roadmap step)
 
 These are for "Project switching benchmark and repo-safety checks". They run on the user's PC against scratch fixtures only. Each is a test that fails when the behaviour breaks.

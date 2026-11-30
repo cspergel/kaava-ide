@@ -33,7 +33,7 @@ import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { runsLink, type Leeway, type TeamSpec } from '../runs';
 import { askQuestions, bind, tabWord } from '../state/runs';
-import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, rootOf, skillsFound, slugOf, withMockups } from '../state/cosPrompts';
+import { confirmText, DEFAULT_ROOT, folderOk, interviewPrompt, LEAD_NAME, LEEWAY, NEW_PROJECT_MOCKUPS, rootOf, skillsFound, slugOf, withMockups, type Brief } from '../state/cosPrompts';
 import type { Staged } from '../state/mockups';
 import { looksSmall, shapeFromGraph } from '../state/teamShape';
 import type { ProjectKey } from '../state/projects';
@@ -81,6 +81,8 @@ export interface CosDraft {
   mockups?: Staged[];
   /** The run step's Change or add… sheet is open. */
   change?: boolean;
+  /** A new project's brief (New project, docs/plans/2026-11-29-new-project.md): its plans and mockups, already in the folder. */
+  brief?: Brief;
 }
 
 /** Where "Never for this project" of the small-goal hint is kept (this browser; none: shown again). */
@@ -218,8 +220,8 @@ function Sheet({ store, actions }: Props): JSX.Element {
     if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
     // `started`: this goal's start (E2E run 3): an earlier goal's Approve is not this one's.
     set({ lead: d.pick, leadKey: undefined, confirmed: undefined, approved: undefined, team: undefined, started: Date.now() });
-    if (att.length) withMockups.add(folder);
-    fill(interviewPrompt(d.goal, use, r, att), d.pick);
+    if (att.length || d.brief?.mockups) withMockups.add(folder);
+    fill(interviewPrompt(d.goal, use, r, att, d.brief), d.pick);
     // Exactly `claude --worktree kaava-s<NN>-cos-<slug>` (the supervisor builds it), on this click.
     if (d.pick === NEW) c.newTab(() => link.send?.({ type: 'spawn_isolated', cwd: open.folder, name: `cos-${slug}`, cols: 120, rows: 32 }));
   };
@@ -305,6 +307,11 @@ function Sheet({ store, actions }: Props): JSX.Element {
               ))}
             </select>
           </p>
+          {d.brief && (d.brief.plans.length > 0 || d.brief.mockups) && (
+            <p class="st-row" aria-label="Brief">
+              <span class="st-note">{`Brief (from New project): ${[...d.brief.plans, ...(d.brief.mockups ? [`${NEW_PROJECT_MOCKUPS}/`] : [])].join(', ')}. The interview prompt asks the lead to read them first.`}</span>
+            </p>
+          )}
           {M && feats.includes('mockups') && <M.MockupsRow project={open.folder} rows={d.mockups ?? []} onRows={(mockups) => set({ mockups })} />}
           {found.length > 0 && (
             <p class="st-row">

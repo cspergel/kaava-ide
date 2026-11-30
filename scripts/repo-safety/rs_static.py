@@ -535,3 +535,59 @@ def s1_coverage(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
             covered.append(f"{v} -> {', '.join(labels)}")
     return Result("S1c", "S1 runs every git call the wrapper makes (static)", "PASS" if not problems else "FAIL", crit,
                   details=problems + covered, numbers={"calls": len(variants), "problems": len(problems)})
+
+# ---------------------------------------------------------------- S1i
+# The wrapper writes nothing, with ONE exception the user decided on 2026-11-29 (New project,
+# docs/plans/2026-11-29-new-project.md): `git init`, exactly, on the user's click, only in the new,
+# empty folder Kaava has just made for that project. Nothing else: no add, no commit, no config
+# writes, no hooks, no remote, never in an existing folder or repository. S1i holds the exception
+# that narrow: in the wrapper's non-test code no git subcommand that writes is named (a string
+# literal; a path's `.join("…")` part is no argument), except "init", which must be exactly
+# `INIT_ARGS`'s one element; and the wrapper's `init_new_project` is called from product code only
+# in project_new.rs's `create` (tests/project_create_source.rs holds the rest of the chain, up to
+# the `project_create` message).
+GIT_WRITES = ["init", "add", "commit", "config", "push", "fetch", "pull", "merge", "rebase", "reset", "checkout", "switch",
+              "restore", "stash", "tag", "branch", "remote", "worktree", "gc", "maintenance", "clone", "rm", "mv", "apply",
+              "am", "cherry-pick", "revert", "notes", "update-index", "update-ref", "hook", "submodule", "lfs", "prune",
+              "repack", "replace", "clean", "bisect", "sparse-checkout", "commit-tree", "write-tree", "read-tree", "mktree"]
+# The allow-list, narrowly: one word, the one line it may be on, and why (the user's decision).
+S1I_ALLOWED = {"init": ("pub const INIT_ARGS", "New project's `git init` in the new, empty folder Kaava just made, "
+                                                 "on the user's click (decided 2026-11-29)")}
+INIT_CALLER = ("crates/kaava-supervisor/src/project_new.rs", "create")
+
+
+def s1_init(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
+    crit = ("The wrapper names no git subcommand that writes, except \"init\" as INIT_ARGS (decided 2026-11-29: New project's "
+            "git init, only in the folder Kaava just made); init_new_project is called only from project_new.rs `create`")
+    p = root / wrapper
+    if not p.exists():
+        return Result("S1i", "git init is the only write, and only for New project (static)", "SKIP", crit, needs=wrapper)
+    code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
+    code = re.sub(r'\.join\("[^"]*"\)', "", code)
+    problems, allowed = [], []
+    for m in re.finditer(r'"([^"\n]*)"', code):
+        word = m.group(1).strip()
+        first = word.split()[0] if word else ""
+        if first not in GIT_WRITES:
+            continue
+        line = code.count("\n", 0, m.start()) + 1
+        where, why = S1I_ALLOWED.get(word, (None, None))
+        before = code[code.rfind("\n", 0, m.start()) + 1:m.start()]
+        if where and before.lstrip().startswith(where):
+            allowed.append(f"{wrapper}:{line}: \"{word}\" ({why})")
+        else:
+            problems.append(f"{wrapper}:{line}: \"{word}\" names a git subcommand that writes")
+    callers = []
+    for q in rust_sources(root):
+        rel = q.relative_to(root).as_posix()
+        qc, _ = rust_scan(q.read_text(encoding="utf-8", errors="replace"))
+        for m in re.finditer(r"\binit_new_project\(", qc):
+            if qc[max(0, m.start() - 3):m.start()] == "fn ":
+                continue  # the definition
+            callers.append((rel, enclosing_fn(qc, m.start())))
+    problems += [f"{r}: init_new_project called from fn {f} (only {INIT_CALLER[0]} {INIT_CALLER[1]} may)" for r, f in callers if (r, f) != INIT_CALLER]
+    if not allowed:
+        problems.append("no INIT_ARGS \"init\" found: has the wrapper's git init moved?")
+    details = problems + allowed + [f"init_new_project called from: {', '.join(f'{r} {f}' for r, f in callers) or 'nowhere'}"]
+    return Result("S1i", "git init is the only write, and only for New project (static)", "PASS" if not problems else "FAIL", crit,
+                  details=details, numbers={"problems": len(problems)})
