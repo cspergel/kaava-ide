@@ -558,3 +558,5 @@
 .brief ul { margin: 0; padding-left: var(--k-space-4); }
 /* The old screen a Resume left under its tab's Brief: as it was, selectable, scrolling sideways in itself only. */
 .brief-screen { margin: 0; padding: var(--k-space-3); max-height: 40vh; overflow: auto; border-radius: var(--k-radius-sm); background: var(--k-surface-terminal); color: var(--k-text-primary); font: var(--k-fs-xs)/1.3 var(--k-font-mono); white-space: pre; user-select: text; }
+/* An ACP tab's conversation and the ACP tabs (ui/acp): nothing until its chunk draws them (its CSS does the rest). */
+.acp-host:empty, .acp-tabs:empty { display: none; }

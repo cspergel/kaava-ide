@@ -12,6 +12,7 @@ import { Popover, rectOf, type CloseReason } from './Popover';
 import { Part } from '../binders/lazy';
 import { ModelChip } from './ModelChip';
 import { profilesLink } from '../profiles';
+import { acpLink } from './acp/lazy';
 
 interface Props {
   store: Store;
@@ -193,6 +194,14 @@ export function NewSessionMenu({ store, actions, anchor, onClose }: Props & { an
           <Icon name="terminal" />
           <span class="lbl">From a profile…</span>
           <span class="hint">cmd, WSL, Git Bash</span>
+        </button>
+      )}
+      {/* ACP agents (the ACP plan, Task X6): their own lazy menu, where a click starts one. */}
+      {acpLink.on && project !== null && (
+        <button type="button" role="menuitem" class="menu-row" data-opens="acp" onClick={() => (store.overlay.value = { kind: 'acp', anchor })}>
+          <Icon name="plus" />
+          <span class="lbl">New ACP session…</span>
+          <span class="hint">OpenCode, Gemini CLI…</span>
         </button>
       )}
       {/* A project binder's other folders (PB11): New Claude tab in ▸, New terminal in ▸. */}

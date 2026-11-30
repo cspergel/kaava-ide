@@ -53,6 +53,7 @@ export const BUDGETS = {
     cosFill: 4_000,
     CosStart: 6_000, // the Chief of Staff plan's `Cos` chunk (the sheet, the questions panel), CS11
     teamShape: 3_000, // the Chief of Staff plan's shaper, CS11
+    AcpUi: 14_000, // the ACP tab, its CSS included (the ACP plan, AA1)
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */
   chunk: 6_000,

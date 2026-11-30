@@ -84,6 +84,10 @@ describe('K7: the built bundle', () => {
     ['src/state/mockupText.ts', 'the words a staged mockup brings into a prompt'],
     ['src/ui/briefTweak.ts', "a brief tweak's Accept (moved out of the Build Map's cards)"],
     ['src/ui/MockupCompare.tsx', "the compare overlay, Capture… and the review card's Look row"],
+    // The ACP tab (the ACP plan, Task X6; AA1: nothing of it loads for a Claude-only user).
+    ['src/ui/acp/AcpUi.tsx', 'the ACP tab: conversation, tool and permission cards, composer, mode sheet'],
+    ['src/ui/acp/model.ts', "the ACP tabs' model"],
+    ['src/ui/acp/text.tsx', "agent text as text (AA10)"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);
@@ -95,6 +99,11 @@ describe('K7: the built bundle', () => {
       expect(m.modules[name], `${name} is built`).toBeDefined();
       expect(m.modules[name].filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts|src\/state\/cos\.ts/.test(id)), name).toEqual([]);
     }
+  });
+
+  it("keeps the signals, the protocol and the main module out of the ACP tab's chunk", () => {
+    expect(m.modules.AcpUi, 'AcpUi is built').toBeDefined();
+    expect(m.modules.AcpUi.filter((id) => /@preact[\\/]signals|src\/(protocol|main)\.ts/.test(id))).toEqual([]);
   });
 
   it("keeps Tauri's window class out of the main bundle (src/appwindow.ts makes its six calls)", () => {

@@ -33,6 +33,7 @@ import { ReviewMarkWords, ReviewSlot, reviewable } from './ReviewSlot';
 import { radarChunk } from './radar-lazy';
 // Peek (the Spy plan, Task 6): the card's Peek button and Space.
 import { PeekButton, peekKey } from './PeekLayer';
+import { AcpPart } from './acp/lazy';
 
 interface Props {
   store: Store;
@@ -294,6 +295,7 @@ export function Rail({ store, actions }: Props): JSX.Element {
             ))}
           </ul>
         )}
+        <AcpPart n="Rail" store={store} actions={actions} />
         <h3>Recent activity</h3>
         {recent.length === 0 ? (
           <p class="note">Nothing yet.</p>

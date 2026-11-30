@@ -18,6 +18,7 @@
         <div id="header" class="header"></div>
         <div class="tabrow" data-tour="tabs">
           <div id="tabs" class="tabs" role="tablist" aria-label="Sessions"></div>
+          <div id="acp-tabs" class="acp-tabs" role="tablist" aria-label="ACP sessions"></div>
           <div id="tab-actions" class="tab-actions"></div>
         </div>
         <div class="stage">
@@ -28,6 +29,8 @@
             <div id="paneheads" class="paneheads"></div>
             <div id="term-empty"></div>
           </section>
+          <!-- An ACP tab's conversation (ui/acp, its own chunk): over the terminal while shown. -->
+          <div id="acp" class="acp-host"></div>
         </div>
         <!-- The composer (the controller plan, M1.3): under the stage, never over a terminal; empty
              (no height) until it is summoned. -->

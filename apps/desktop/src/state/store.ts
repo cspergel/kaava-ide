@@ -342,6 +342,8 @@ export type Overlay =
   /** One of the project binders' parts (binders/BinderUi.tsx): a row's menu, All projects…, a close or a reopen. */
   /** Kaava's conversation picker: folder `folder`'s conversations; `from`, the ended tab it resumes on. */
   | { kind: 'conversations'; anchor: Rect | null; folder: string; from?: SessionId }
+  /** New ACP session… (ui/acp, its own chunk): the agents found, and a custom command. */
+  | { kind: 'acp'; anchor: Rect | null }
   | { kind: 'part'; part: 'BinderMenu' | 'AllProjects' | 'CloseBinder' | 'ResumeAll'; anchor: Rect; project?: ProjectKey };
 
 export const EMPTY_VIEW: StatusView = {

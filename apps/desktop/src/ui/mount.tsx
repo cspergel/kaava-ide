@@ -13,6 +13,8 @@ import { CustomizeMenu } from './Customize';
 import { Header, TopBar } from './Header';
 // Project binders' menus and dialogs (the binders plan): the UI chunk's parts.
 import { Part } from '../binders/lazy';
+// ACP tabs (the ACP plan, Task X6): the `AcpUi` chunk's parts.
+import { AcpPart } from './acp/lazy';
 import { Popover, rectOf, type CloseReason } from './Popover';
 import { PathBox, Sidebar } from './Sidebar';
 import { Rail } from './Rail';
@@ -368,6 +370,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}
       {o?.kind === 'new' && <NewSessionMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="new" />}
+      {o?.kind === 'acp' && <AcpPart n="Start" load store={store} actions={actions} anchor={o.anchor} onClose={close} key="acp" />}
       {o?.kind === 'customize' && <CustomizeMenu store={store} actions={actions} anchor={o.anchor} onClose={close} key="customize" />}
       {o?.kind === 'ask' && <LazyAsk ask={o.ask} anchor={o.anchor} onClose={close} key={`ask-${o.n}`} />}
       {o?.kind === 'quit' && <LazyQuit store={store} actions={actions} anchor={o.anchor} onClose={close} key="quit" />}
@@ -421,6 +424,8 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
     </>,
   );
   at('#paneheads', <PaneHeads {...props} />);
+  at('#acp-tabs', <AcpPart n="Tabs" {...props} />);
+  at('#acp', <AcpPart n="View" {...props} />);
   at('#strip', <TerminalStrip {...props} />);
   at('#statusbar', <StatusBar {...props} />);
   at(
