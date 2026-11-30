@@ -992,6 +992,15 @@ async function drive(kase, out, f) {
       M[`${gate}.supervisor`] = group(hidden, 'Supervisor')?.cpuPct;
       result.sample = { shown, hidden };
     }
+  } else if (kase === 'acpidle') {
+    // The ACP plan's AA2, its UI half: 8 fake ACP agents at Idle (ui-perf.mjs acp, before the desktop),
+    // a shell shown; the page left unfocused 10 s (0 frames wanted). ui-perf.ps1 then counts the
+    // supervisor's switches (Wake AA2).
+    await sleep(5000);
+    const w = await window10s(page, 10);
+    result.window = w;
+    for (const k of ['raf', 'RecalcStyleCount', 'LayoutCount', 'TaskDuration']) if (typeof w[k] === 'number') M[`AA2.ui.${k}`] = w[k];
+    M['AA2.ui.renders'] = w.marks['kaava:render'] ?? 0;
   } else if (kase === 'runidle' || kase === 'idlebanner') {
     // The idle gates' UI half (K2's 0 frames): C13 (runidle: 8 stand-ins at their prompt, a playbook
     // run waiting at step 1 in the shown project, so its strip is shown) and X2 (idlebanner: the
@@ -1505,6 +1514,47 @@ else if (cmd === 'run') {
     const run = await waitMsg((x) => x.type === 'run' || x.type === 'run_refused' || x.type === 'error');
     if (run.type !== 'run') throw new Error(`the run did not start: ${JSON.stringify(run)}`);
     out = { run: run.run.run_id, project, steps: run.run.steps.map((s) => `${s.id} ${s.state}`) };
+  }
+  console.log(JSON.stringify(out));
+  ws.close();
+}
+else if (cmd === 'acp') {
+  // acpidle (AA2): one fake ACP agent (kaava-test-fake-acp as acp:opencode) in each folder given, its
+  // script `initialize`, `session/new`, then nothing (it reads until its stdin closes). Waits until
+  // every one is Idle. Prints their ids, or why not (a supervisor without ACP: unsupported).
+  const [state, ...folders] = f._;
+  const { ws, send, waitMsg, welcome } = await supervisorSocket(state);
+  let out;
+  if (!(welcome.features ?? []).includes('acp')) out = { acp: 'unsupported' };
+  else {
+    send({ type: 'client_features', features: ['acp'] });
+    // Each session's changes come to a connection that asked for the list.
+    send({ type: 'acp_sessions' });
+    await waitMsg((x) => x.type === 'acp_sessions');
+    const ids = [];
+    const idleNow = new Set();
+    for (const [k, folder] of folders.entries()) {
+      mkdirSync(path.join(folder, '.kaava-fake-acp'), { recursive: true });
+      writeFileSync(path.join(folder, '.kaava-fake-acp', 'script.json'), JSON.stringify([{ init: {} }, { new: `ses_idle_${k + 1}` }]));
+      send({ type: 'acp_start', agent: 'acp:opencode', cwd: folder });
+      // Its own reply: a session not seen yet (an earlier one's changes come to this connection too).
+      let m;
+      for (;;) {
+        m = await waitMsg((x) => ['acp_session', 'acp_refused', 'error'].includes(x.type));
+        if (m.type !== 'acp_session') throw new Error(`the fake ACP agent did not start: ${JSON.stringify(m)}`);
+        if (m.info.state === 'idle') idleNow.add(m.info.id);
+        if (!ids.includes(m.info.id)) break;
+      }
+      ids.push(m.info.id);
+    }
+    const idle = idleNow;
+    for (const end = Date.now() + 30_000; idle.size < ids.length && Date.now() < end; ) {
+      const m = await waitMsg((x) => x.type === 'acp_session', Math.max(1, end - Date.now())).catch(() => null);
+      if (!m) break;
+      if (m.info.state === 'idle') idle.add(m.info.id);
+    }
+    if (idle.size < ids.length) throw new Error(`${idle.size} of ${ids.length} fake ACP agents reached Idle`);
+    out = { acp: ids, idle: idle.size };
   }
   console.log(JSON.stringify(out));
   ws.close();

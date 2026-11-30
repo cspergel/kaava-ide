@@ -107,6 +107,10 @@
              --changes 1: mockups\ with its index, shots\, the goal's changes\C1.md and spec-revs\),
              nothing changing; the Graph view open, the page 10 s unfocused, then the supervisor's
              switches (Wake CM5: 0 cos wakeups with the four more folders watched)
+    acpidle  the ACP plan's AA2: a shell shown and 8 fake ACP agents at Idle (kaava-test-fake-acp, built
+             with the supervisor's profile and copied into the bin, run as acp:opencode through
+             KAAVA_ACP_OPENCODE_PATH; ui-perf.mjs acp starts one per folder, script initialize and
+             session/new, then nothing); the page 10 s unfocused, then the switches (Wake AA2)
     cosrun   CS6: cosidle's load with the 3 stand-in leads appending a report line a minute
              (ui-perf.mjs cosleads, beside the run: no Claude); the UI's and the supervisor's CPU with
              the Graph view shown, then with the board closed (CS8: its re-renders)
@@ -303,7 +307,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cmidle', 'cosrun', 'cosbase', 'cos60', 'coslag', 'smart4', 'smart40') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cmidle', 'acpidle', 'cosrun', 'cosbase', 'cos60', 'coslag', 'smart4', 'smart40') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -729,6 +733,10 @@ $loads = @{
   statuslag = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Projects = $true }
   # C13: 8 stand-ins at their prompt in one project, a run waiting there (Run: the folder of
   # Folders it is started in); Wake: the driver, then the supervisor's switches under that gate.
+  # AA2: 8 fake ACP agents at Idle (kaava-test-fake-acp as acp:opencode, KAAVA_ACP_OPENCODE_PATH in the
+  # scratch supervisor's environment; ui-perf.mjs acp starts one per folder), a shell shown; the UI's
+  # 10 s unfocused, then the supervisor's switches (Wake AA2).
+  acpidle  = @{ Spec = 'idle'; Sessions = 1; Wait = 3; Folders = @('acp1', 'acp2', 'acp3', 'acp4', 'acp5', 'acp6', 'acp7', 'acp8'); Acp = $true; Wake = 'AA2' }
   runidle  = @{ Spec = 'claude-session:8'; Sessions = 8; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('runp'); Run = 'runp'; Wake = 'C13'; GitStats = $true }
   # C14: spy's load in two projects (tab 1 in runp), a run in the project not shown, the shown one, or none.
   spyrun   = @{ Spec = 'claude-session:8,flood'; Sessions = 9; Wait = 5; StandIn = 'claude-transcripts'; ClaudeDir = $true; Folders = @('runp', 'other'); Run = 'other' }
@@ -994,8 +1002,15 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     }
     # The cases that count git spawns: the scratch supervisor alone says each on its stderr.
     if ($L.GitStats -or $GitStats) { $env:KAAVA_GIT_STATS = '1' }
+    # acpidle: the fake ACP agent beside the tools (built with: cargo build --profile release-supervisor
+    # -p kaava-supervisor --bin kaava-test-fake-acp, copied into the bin), started as acp:opencode.
+    if ($L.Acp) {
+      $fakeAcp = Join-Path (Get-ToolDir $binDir) 'kaava-test-fake-acp.exe'
+      if (-not (Test-Path -LiteralPath $fakeAcp)) { throw "acpidle needs $fakeAcp (cargo build --profile release-supervisor -p kaava-supervisor --bin kaava-test-fake-acp)" }
+      $env:KAAVA_ACP_OPENCODE_PATH = $fakeAcp
+    }
     $sup = Start-ScratchSupervisor $binDir $state $claude
-    Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR, Env:KAAVA_GIT_STATS -ErrorAction SilentlyContinue
+    Remove-Item Env:KAAVA_CLAUDE_CONFIG_DIR, Env:KAAVA_GIT_STATS, Env:KAAVA_ACP_OPENCODE_PATH -ErrorAction SilentlyContinue
     $spec = $L.Spec -replace 'claude-like', $ClaudeMode
     if ($Cwds) { $env:UI_PERF_CWDS = $Cwds }
     if ($L.Binders) {
@@ -1050,6 +1065,12 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
     # runidle, spyrun, spyrunstrip: the playbook run stand-in in its folder, once the load's tabs are
     # up (ui-perf.mjs run: a run_check and a run_start; nothing is sent or typed). A supervisor
     # without playbooks says so and the run goes on without one (an older bin's same load).
+    # acpidle: one fake ACP agent per folder, started and at Idle (ui-perf.mjs acp), before the desktop.
+    if ($L.Acp) {
+      $acpLine = node $driver acp $state @($L.Folders | ForEach-Object { Join-Path $run "p\$_" })
+      if ($LASTEXITCODE -ne 0) { throw "the fake ACP agents did not start: $acpLine" }
+      "  acp: $acpLine"
+    }
     if ($L.Run) {
       $runLine = node $driver run $state (Join-Path $run "p\$($L.Run)")
       if ($LASTEXITCODE -ne 0) { throw "the run stand-in did not start: $runLine" }
