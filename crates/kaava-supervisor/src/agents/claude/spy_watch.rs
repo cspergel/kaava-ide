@@ -81,6 +81,9 @@ pub struct Reader {
     /// The tab's own worktree (an isolated session's), when it is another folder than `cwd`: its
     /// transcript is in that folder's project folder while it runs (E2E run 2: receipts "not seen").
     own: Option<String>,
+    /// The project folders the transcript may be in ([`Self::candidates`]), made again only when
+    /// `cwd` or `own` changes (A1: not at each read).
+    cands: Vec<PathBuf>,
     lead: Option<Tail>,
     metas: HashMap<String, (u64, SystemTime)>,
     tails: HashMap<String, Tail>,
@@ -148,11 +151,12 @@ impl Reader {
     /// Conversation `conversation` of a tab under Claude's folder `claude`, whose folder is `cwd`
     /// and whose process started at `process_start` (Unix ms).
     pub fn new(claude: &Path, conversation: &str, cwd: Option<String>, process_start: Option<u64>) -> Self {
-        Self {
+        let mut r = Self {
             claude: claude.to_path_buf(),
             conversation: conversation.to_owned(),
             cwd,
             own: None,
+            cands: Vec::new(),
             lead: None,
             metas: HashMap::new(),
             tails: HashMap::new(),
@@ -168,7 +172,9 @@ impl Reader {
             usage: Vec::new(),
             prompts: Vec::new(),
             runs: Vec::new(),
-        }
+        };
+        r.cands = r.find_candidates();
+        r
     }
 
     /// The build and test runs read since the last call (see the field).
@@ -248,6 +254,7 @@ impl Reader {
         if cwd.is_some() && cwd != self.cwd {
             self.cwd = cwd;
             self.searched = false;
+            self.cands = self.find_candidates();
         }
     }
 
@@ -256,12 +263,17 @@ impl Reader {
         if own.is_some() && own != self.own {
             self.own = own;
             self.searched = false;
+            self.cands = self.find_candidates();
         }
     }
 
     /// The project folders the transcript may be in, before it is found: the tab's folder's, then
     /// its own worktree's (each once).
-    fn candidates(&self) -> Vec<PathBuf> {
+    fn candidates(&self) -> &[PathBuf] {
+        &self.cands
+    }
+
+    fn find_candidates(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
         for c in [self.cwd.as_deref(), self.own.as_deref()].into_iter().flatten() {
             let p = self.claude.join("projects").join(folder::encode(c));
@@ -283,6 +295,11 @@ impl Reader {
     /// Files opened so far for the lead's transcript, its looks included (a test's counter).
     pub fn lead_opens(&self) -> u64 {
         self.lead.as_ref().map_or(0, |t| t.opens)
+    }
+
+    /// Files opened so far for the children's transcripts, their looks included (a test's counter).
+    pub fn child_opens(&self) -> u64 {
+        self.tails.values().map(|t| t.opens).sum()
     }
 
     /// Stats of the lead's transcript and of its folder so far (see the field).
@@ -317,7 +334,7 @@ impl Reader {
             for p in self.candidates() {
                 self.stats.set(self.stats.get() + 1);
                 if p.is_dir() {
-                    out.push((p, Watch::Tree));
+                    out.push((p.clone(), Watch::Tree));
                 } else {
                     missing = true;
                 }
@@ -342,7 +359,7 @@ impl Reader {
         // Found outside the tab's own folders (a Resume in a worktree found its transcript where
         // Claude moved it on exit: E2E run 3): those folders are watched too, for its new lines there.
         let away: Vec<PathBuf> = match (&self.lead, &project) {
-            (Some(_), Some(p)) => self.candidates().into_iter().filter(|c| c != p).collect(),
+            (Some(_), Some(p)) => self.candidates().iter().filter(|c| *c != p).cloned().collect(),
             _ => Vec::new(),
         };
         if !away.is_empty() {
@@ -390,7 +407,7 @@ impl Reader {
     fn locate(&mut self) {
         // Where the tab's folder says, then its own worktree's (a stat each: no search).
         let name = format!("{}.jsonl", self.conversation);
-        let fast = self.candidates().into_iter().map(|d| d.join(&name)).find(|p| p.is_file());
+        let fast = self.candidates().iter().map(|d| d.join(&name)).find(|p| p.is_file());
         let found = match fast {
             Some(p) => Some(p),
             None if !self.searched => {
@@ -445,19 +462,16 @@ impl Reader {
     /// tab's folder once Claude writes it there (E2E run 3: a Resume in the lead's worktree, and the
     /// build prompt's receipt "not seen" for 20 s): followed there, a stat per candidate, only then.
     fn follow_candidate(&mut self) {
-        let Some(path) = self.lead.as_ref().map(|t| t.path().to_path_buf()) else { return };
-        let dirs = self.candidates();
-        if path.parent().is_some_and(|d| dirs.iter().any(|c| c == d)) {
+        let Some(lead) = self.lead.as_mut() else { return };
+        if lead.path().parent().is_some_and(|d| self.cands.iter().any(|c| c == d)) {
             return;
         }
         let name = format!("{}.jsonl", self.conversation);
-        for d in dirs {
+        for d in &self.cands {
             self.stats.set(self.stats.get() + 1);
             let p = d.join(&name);
             if p.is_file() {
-                if let Some(t) = self.lead.as_mut() {
-                    t.moved_to(p);
-                }
+                lead.moved_to(p);
                 return;
             }
         }
@@ -539,19 +553,29 @@ impl Reader {
         }
     }
 
-    /// Child `agent`'s transcript at `path`: looked at (one stat), and read if it changed.
+    /// Child `agent`'s transcript at `path`: looked at, and read if it changed, in one open (A1:
+    /// a `stat` is a file open on Windows, then the read's own was a second).
     fn read_child(&mut self, agent: &str, path: PathBuf) {
         self.child_looks += 1;
-        let t = self.tails.entry(agent.to_owned()).or_insert_with(|| Tail::new(path.clone(), &self.conversation));
-        if t.path() != path {
-            t.moved_to(path);
-        }
-        let stamp = t.stamp();
-        if !t.differs(stamp) {
-            return;
-        }
-        let at = stamp.map(|(_, m)| clock::ms(m));
-        if let Ok(mut batch) = t.read() {
+        let t = match self.tails.get_mut(agent) {
+            Some(t) => {
+                if t.path() != path {
+                    t.moved_to(path);
+                }
+                t
+            }
+            None => self.tails.entry(agent.to_owned()).or_insert_with(|| Tail::new(path, &self.conversation)),
+        };
+        let opened = match t.look() {
+            Look::Changed(opened) => opened,
+            Look::Same | Look::Gone => return,
+        };
+        // Its write time as the look saw it (a file it could not open: as a stat says).
+        let at = match &opened {
+            Some((_, m)) => Some(clock::ms(m.modified().unwrap_or(SystemTime::UNIX_EPOCH))),
+            None => t.stamp().map(|(_, m)| clock::ms(m)),
+        };
+        if let Ok(mut batch) = t.read_looked(opened) {
             Self::usage_of(&mut self.usage, t, &mut batch);
             if batch.restarted {
                 self.spy.child_restarted(agent);
@@ -682,7 +706,10 @@ struct Tracked {
     send_at: Option<Instant>,
     last_read: Option<Instant>,
     last_sent: Option<Instant>,
-    sent: Option<SpyState>,
+    sent: Option<Arc<SpyState>>,
+    /// The Spy's [`Spy::version`] when its state was last found equal to `sent`: the same version,
+    /// the same state, so a pass neither builds nor compares it (A1, SM1).
+    sent_version: Option<u64>,
     /// The process ended (Unix ms): one last read, then it is dropped.
     ending: Option<u64>,
     /// A launched subagent's folder is looked for until then.
@@ -694,7 +721,7 @@ struct Tracked {
     unsent_since: Option<Instant>,
     /// Its last [`WAITS_KEPT`] messages, each with how long it waited in the supervisor: from the
     /// first change notice in it to the pass that sent it ([`SpyWatch::waits`]).
-    waits: std::collections::VecDeque<(Duration, SpyState)>,
+    waits: std::collections::VecDeque<(Duration, Arc<SpyState>)>,
     /// The start (Unix ms) of its last read whose records are handed over (0: none yet), and of a
     /// read in this pass whose records are not yet: [`SpyWatch::read_through`].
     read_ms: u64,
@@ -706,7 +733,7 @@ const WAITS_KEPT: usize = 8;
 
 impl Tracked {
     fn new(reader: Reader) -> Self {
-        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, named: HashSet::new(), poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default(), read_ms: 0, reading_ms: None }
+        Self { reader, watches: Vec::new(), tree: None, due: Some(Instant::now()), hint: hint::ALL, named: HashSet::new(), poll_at: None, send_at: None, last_read: None, last_sent: None, sent: None, sent_version: None, ending: None, look_until: None, noticed: Some(Instant::now()), unsent_since: None, waits: Default::default(), read_ms: 0, reading_ms: None }
     }
 
     fn next(&self) -> Option<Instant> {
@@ -757,13 +784,18 @@ struct State {
     /// Reads (refreshes) and messages so far (tests' counters).
     refreshes: u64,
     sends: u64,
+    /// A session's project folder (or the sessions) may have changed since the shared watches were
+    /// last brought up to date: only then are they looked at again, not at each pass (A1).
+    trees_stale: bool,
+    /// Times the shared watches were brought up to date (a test's counter).
+    tree_passes: u64,
 }
 
 /// Told each session's new state (outside the watch's lock).
 pub type Report = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
 /// Told the new states of one pass together, in one call (outside the watch's lock): SM1, a
 /// page's one message for them.
-pub type ReportMany = Box<dyn Fn(Vec<(SessionId, SpyState)>) + Send + Sync>;
+pub type ReportMany = Box<dyn Fn(Vec<(SessionId, Arc<SpyState>)>) + Send + Sync>;
 
 /// Told each file an edit call named (outside the watch's lock): the repo watcher's `touched`.
 pub type EditHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -805,7 +837,7 @@ impl SpyWatch {
     pub fn new(report: Report) -> Arc<Self> {
         Self::new_many(Box::new(move |states| {
             for (id, s) in states {
-                report(id, s);
+                report(id, Arc::unwrap_or_clone(s));
             }
         }))
     }
@@ -866,6 +898,7 @@ impl SpyWatch {
     pub fn follow_in(self: &Arc<Self>, id: SessionId, claude: &Path, conversation: &str, cwd: Option<String>, own: Option<String>, process_start: Option<u64>) {
         let mut st = self.state.lock().unwrap();
         let mut old = None;
+        st.trees_stale = true;
         match st.tracked.get_mut(&id) {
             Some(t) if t.reader.conversation() == conversation => {
                 t.reader.set_cwd(cwd);
@@ -936,13 +969,26 @@ impl SpyWatch {
     /// with no notice, the read before it) to the pass that sent it. The files' writes reaching the notice, and the
     /// message reaching a client, are not in it.
     pub fn waits(&self, id: SessionId) -> Vec<(Duration, SpyState)> {
-        self.state.lock().unwrap().tracked.get(&id).map(|t| t.waits.iter().cloned().collect()).unwrap_or_default()
+        self.state.lock().unwrap().tracked.get(&id).map(|t| t.waits.iter().map(|(d, s)| (*d, SpyState::clone(s))).collect()).unwrap_or_default()
     }
 
     /// Reads (refreshes of a session's files) and messages so far (tests).
     pub fn counts(&self) -> (u64, u64) {
         let st = self.state.lock().unwrap();
         (st.refreshes, st.sends)
+    }
+
+    /// Child rows and whole states the passes built so far, over the sessions followed now (a
+    /// test's counter: SM1, a pass builds the rows of the children that changed).
+    pub fn built(&self) -> (u64, u64) {
+        let st = self.state.lock().unwrap();
+        st.tracked.values().fold((0, 0), |(r, f), t| (r + t.reader.spy.rows_built(), f + t.reader.spy.full_builds()))
+    }
+
+    /// Times the shared folder watches were brought up to date (a test's counter: A1, only when a
+    /// session's folder may have changed).
+    pub fn tree_passes(&self) -> u64 {
+        self.state.lock().unwrap().tree_passes
     }
 
     /// Change notifications armed now: the shared folder watches and the new-folder ones (a test's
@@ -990,6 +1036,7 @@ impl SpyWatch {
             let mut prompts = Vec::new();
             let mut runs = Vec::new();
             let mut refreshes = 0;
+            let mut trees_stale = false;
             // The shared clock of counts and calls: the next pass that may send them.
             let minor_from = st.minor_last.map(|l| l + MINOR_EVERY);
             let mut minor_sent = false;
@@ -1035,7 +1082,9 @@ impl SpyWatch {
                         t.reader.spy.ended(at);
                         gone.push(id);
                     }
+                    let tree = t.tree.clone();
                     dropped.extend(rewatch(&me, id, t));
+                    trees_stale |= t.tree != tree || t.ending.is_some();
                     // Looked at again with no notification: a subagent's folder awaited (for
                     // LOOK_FOR at most), or a tab with nothing to watch yet.
                     let watched = t.tree.is_some() || !t.watches.is_empty();
@@ -1049,8 +1098,17 @@ impl SpyWatch {
                         t.poll_at = Some(now + LOOK);
                     }
                 }
-                let state = t.reader.spy.state();
-                if t.sent.as_ref() == Some(&state) {
+                // Nothing new since the state found equal to the one sent: neither built nor compared.
+                let version = t.reader.spy.version();
+                if t.sent_version == Some(version) {
+                    t.send_at = None;
+                    t.unsent_since = None;
+                    continue;
+                }
+                // Kept by the Spy: only the rows of the children that changed are built (SM1).
+                let state = t.reader.spy.current();
+                if t.sent.as_deref() == Some(state) {
+                    t.sent_version = Some(version);
                     t.send_at = None;
                     t.unsent_since = None;
                     continue;
@@ -1058,7 +1116,7 @@ impl SpyWatch {
                 // A state change at once (no sooner than COALESCE after the last message); counts
                 // and calls at most once every MINOR_EVERY, on one clock for every session (SM1:
                 // their states go out in one pass, one batched message).
-                let urgent = t.ending.is_some() || t.sent.as_ref().is_none_or(|old| significant(old, &state));
+                let urgent = t.ending.is_some() || t.sent.as_deref().is_none_or(|old| significant(old, state));
                 // The last state of an ended session goes now: its entry is dropped in this pass.
                 let earliest = t.last_sent.filter(|_| t.ending.is_none()).map(|l| if urgent { l + COALESCE } else { minor_from.map_or(l + COALESCE, |m| m.max(l + COALESCE)) });
                 match earliest {
@@ -1067,13 +1125,16 @@ impl SpyWatch {
                     _ => {
                         minor_sent |= !urgent;
                         t.send_at = None;
-                        t.sent = Some(state.clone());
+                        // One copy, shared by what was sent, the waits kept and the message.
+                        let state = Arc::new(state.clone());
+                        t.sent = Some(Arc::clone(&state));
+                        t.sent_version = Some(version);
                         t.last_sent = Some(now);
                         let waited = t.unsent_since.take().map_or(Duration::ZERO, |n| now.saturating_duration_since(n));
                         if t.waits.len() == WAITS_KEPT {
                             t.waits.pop_front();
                         }
-                        t.waits.push_back((waited, state.clone()));
+                        t.waits.push_back((waited, Arc::clone(&state)));
                         out.push((id, state));
                     }
                 }
@@ -1090,7 +1151,13 @@ impl SpyWatch {
                     ended.push(t);
                 }
             }
-            let (add, remove) = trees_wanted(&mut st);
+            st.trees_stale |= trees_stale;
+            let (add, remove) = if std::mem::take(&mut st.trees_stale) {
+                st.tree_passes += 1;
+                trees_wanted(&mut st)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             if !out.is_empty() || !dropped.is_empty() || !ended.is_empty() || !edits.is_empty() || !touches.is_empty() || !usage.is_empty() || !prompts.is_empty() || !runs.is_empty() || !add.is_empty() || !remove.is_empty() || (!read_now.is_empty() && self.on_read.get().is_some()) {
                 drop(st);
                 // Watches are dropped, added and removed outside the lock: a watch's thread takes it
@@ -1164,6 +1231,7 @@ impl SpyWatch {
                             t.tree = None;
                             t.poll_at = Some(now + LOOK);
                         }
+                        st.trees_stale = true;
                         continue;
                     };
                     // Read once more: a change between the read and the watch's arming is not lost.
@@ -1313,7 +1381,7 @@ pub fn filetime_ms(ticks: u64) -> Option<u64> {
 /// watch them.
 pub struct SpyHub {
     watch: Arc<SpyWatch>,
-    last: Mutex<HashMap<SessionId, SpyState>>,
+    last: Mutex<HashMap<SessionId, Arc<SpyState>>>,
     /// Each with whether it takes a pass's states batched ([`SpyHub::listen_as`]).
     listeners: Mutex<Vec<(Arc<Backlog>, bool)>>,
     /// Each Claude tab's Claude folder and process start (Unix ms), from its spawn.
@@ -1422,7 +1490,7 @@ impl SpyHub {
 
     /// The states of one pass: each to the hooks and to every listener, as one `spies` to a
     /// batched one when there are several (SM1).
-    fn publish(&self, states: Vec<(SessionId, SpyState)>) {
+    fn publish(&self, states: Vec<(SessionId, Arc<SpyState>)>) {
         let hook = self.on_state.lock().unwrap().clone();
         if let Some(h) = hook {
             for (id, state) in &states {
@@ -1432,7 +1500,7 @@ impl SpyHub {
         {
             let mut last = self.last.lock().unwrap();
             for (id, state) in &states {
-                last.insert(*id, state.clone());
+                last.insert(*id, Arc::clone(state));
             }
         }
         {
@@ -1440,10 +1508,10 @@ impl SpyHub {
             listeners.retain(|(b, _)| !b.is_finished());
             for (b, batched) in listeners.iter() {
                 if *batched && states.len() > 1 {
-                    b.send(ServerMsg::Spies { spies: states.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: *id, spy: s.clone() }).collect() });
+                    b.send(ServerMsg::Spies { spies: states.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: *id, spy: SpyState::clone(s) }).collect() });
                 } else {
                     for (id, state) in &states {
-                        b.send(ServerMsg::Spy { session_id: *id, spy: Box::new(state.clone()) });
+                        b.send(ServerMsg::Spy { session_id: *id, spy: Box::new(SpyState::clone(state)) });
                     }
                 }
             }
@@ -1469,10 +1537,10 @@ impl SpyHub {
         let mut known: Vec<_> = last.iter().collect();
         known.sort_by_key(|(id, _)| **id);
         if batched && known.len() > 1 {
-            backlog.send(ServerMsg::Spies { spies: known.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: **id, spy: (*s).clone() }).collect() });
+            backlog.send(ServerMsg::Spies { spies: known.iter().map(|(id, s)| kaava_ipc::SpyOf { session_id: **id, spy: SpyState::clone(s) }).collect() });
         } else {
             for (id, s) in known {
-                backlog.send(ServerMsg::Spy { session_id: *id, spy: Box::new(s.clone()) });
+                backlog.send(ServerMsg::Spy { session_id: *id, spy: Box::new(SpyState::clone(s)) });
             }
         }
         listeners.push((Arc::clone(backlog), batched));
@@ -1707,6 +1775,99 @@ mod tests {
         assert_eq!((r.child_looks() - looks, r.reads() - reads), (42, 0));
     }
 
+    /// A1: a child's transcript that changed is looked at and read in one open, as the lead's is (it
+    /// was a stat, itself a file open on Windows, then the read's own open); one that did not
+    /// change, one look; one gone, nothing read.
+    #[test]
+    fn a_changed_childs_transcript_is_looked_at_and_read_in_one_open() {
+        use std::io::Write;
+        let claude = tempfile::tempdir().unwrap();
+        let cwd = r"C:\work\App";
+        let dir = claude.path().join("projects").join(folder::encode(cwd));
+        let subs = dir.join("c").join("subagents");
+        std::fs::create_dir_all(&subs).unwrap();
+        let call = |id: &str, agent: Option<&str>| {
+            let side = agent.map_or(String::new(), |a| format!(r#","isSidechain":true,"agentId":"{a}""#));
+            format!("{{\"type\":\"assistant\",\"sessionId\":\"c\"{side},\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"C:\\\\w\\\\{id}.ts\"}}}}]}}}}\n")
+        };
+        std::fs::write(dir.join("c.jsonl"), call("l0", None)).unwrap();
+        std::fs::write(subs.join("agent-a1.meta.json"), r#"{"description":"Job","toolUseId":"toolu_a1","spawnDepth":1}"#).unwrap();
+        let child = subs.join("agent-a1.jsonl");
+        std::fs::write(&child, call("a1-0", Some("a1"))).unwrap();
+        let mut r = Reader::new(claude.path(), "c", Some(cwd.into()), None);
+        r.refresh_hinted(hint::ALL, &HashSet::new());
+        let tools = |r: &Reader| r.spy.state().children[0].tools;
+        assert_eq!(tools(&r), 1);
+        let named: HashSet<String> = ["a1".to_owned()].into();
+        let (opens, reads) = (r.child_opens(), r.reads());
+        std::fs::OpenOptions::new().append(true).open(&child).unwrap().write_all(call("a1-1", Some("a1")).as_bytes()).unwrap();
+        r.refresh_hinted(hint::CHILD, &named);
+        assert_eq!(tools(&r), 2, "its new call is read");
+        assert_eq!((r.child_opens() - opens, r.reads() - reads), (1, 1), "one open for the look and the read");
+        r.refresh_hinted(hint::CHILD, &named);
+        assert_eq!((r.child_opens() - opens, r.reads() - reads), (2, 1), "unchanged: one look, no read");
+        let written = r.spy.state().children[0].started_at;
+        std::fs::remove_file(&child).unwrap();
+        r.refresh_hinted(hint::CHILD, &named);
+        assert_eq!(r.reads() - reads, 1, "gone: nothing read");
+        assert_eq!((tools(&r), r.spy.state().children[0].started_at), (2, written), "and nothing forgotten");
+    }
+
+    /// SM1 and A1, in the watch's own passes: once a lead with 40 children is read, a call of one of
+    /// them builds that child's row again, never the whole state, and the shared folder watch is
+    /// not looked at again (it was at every pass). Its records carry their times, as Claude's and
+    /// `kaava-loadgen`'s do (a child with no time to start from moves with each write).
+    #[test]
+    fn the_watchs_passes_build_the_changed_childs_row_and_leave_its_folder_watch_be() {
+        use std::{io::Write, sync::mpsc};
+        let claude = tempfile::tempdir().unwrap();
+        let cwd = r"C:\work\App";
+        let dir = claude.path().join("projects").join(folder::encode(cwd));
+        let subs = dir.join("c").join("subagents");
+        std::fs::create_dir_all(&subs).unwrap();
+        let call = |id: &str, agent: Option<&str>| {
+            let side = agent.map_or(String::new(), |a| format!(r#","isSidechain":true,"agentId":"{a}""#));
+            format!("{{\"type\":\"assistant\",\"sessionId\":\"c\"{side},\"timestamp\":\"2026-11-26T01:00:00.000Z\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"C:\\\\w\\\\{id}.ts\"}}}}]}}}}\n")
+        };
+        std::fs::write(dir.join("c.jsonl"), call("l0", None)).unwrap();
+        for k in 0..40 {
+            let a = format!("a{k:02}");
+            std::fs::write(subs.join(format!("agent-{a}.meta.json")), format!(r#"{{"description":"Job {a}","toolUseId":"toolu_{a}","spawnDepth":1}}"#)).unwrap();
+            std::fs::write(subs.join(format!("agent-{a}.jsonl")), call(&format!("{a}-0"), Some(&a))).unwrap();
+        }
+        let (tx, rx) = mpsc::channel::<SpyState>();
+        let tx = Mutex::new(tx);
+        let w = SpyWatch::new(Box::new(move |_, s| {
+            let _ = tx.lock().unwrap().send(s);
+        }));
+        w.follow(1, claude.path(), "c", Some(cwd.into()), None);
+        let tools_of = |s: &SpyState| s.children.iter().find(|c| c.id == "a07").map(|c| c.tools);
+        let until = |pred: &dyn Fn(&SpyState) -> bool| {
+            let end = Instant::now() + Duration::from_secs(15);
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                if rx.recv_timeout(left).is_ok_and(|s| pred(&s)) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(until(&|s| s.children.len() == 40), "the 40 children");
+        // The watch armed, and its read once more after arming, are done.
+        let settle = Instant::now() + Duration::from_secs(10);
+        while w.watches() == 0 || w.read_through(&[1])[0].is_some() {
+            assert!(Instant::now() < settle, "the folder watch is armed and caught up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let ((rows, whole), trees) = (w.built(), w.tree_passes());
+        std::fs::OpenOptions::new().append(true).open(subs.join("agent-a07.jsonl")).unwrap().write_all(call("a07-1", Some("a07")).as_bytes()).unwrap();
+        assert!(until(&|s| tools_of(s) == Some(2)), "a07's call goes out");
+        let (rows2, whole2) = w.built();
+        assert_eq!((rows2 - rows, whole2 - whole), (1, 0), "a07's row only, the state not built whole");
+        assert_eq!(w.tree_passes(), trees, "the folder watch not looked at again");
+        w.stop();
+    }
+
     /// SM1: a pass's states go to a batched listener as one `spies` (one state alone as its `spy`),
     /// and to any other as a `spy` each, the known ones on listening too.
     #[test]
@@ -1716,10 +1877,10 @@ mod tests {
         let (plain, batched) = (Arc::new(Backlog::new(1 << 20, 1)), Arc::new(Backlog::new(1 << 20, 1)));
         hub.listen(&plain);
         hub.listen_as(&batched, true);
-        hub.publish(vec![(1, state(&[("a", ChildState::Working, 1)])), (2, SpyState::default()), (3, SpyState::default())]);
+        hub.publish(vec![(1, Arc::new(state(&[("a", ChildState::Working, 1)]))), (2, Arc::default()), (3, Arc::default())]);
         assert_eq!(types(&plain), ["spy", "spy", "spy"]);
         assert_eq!(types(&batched), ["spies"]);
-        hub.publish(vec![(2, state(&[("b", ChildState::Working, 1)]))]);
+        hub.publish(vec![(2, Arc::new(state(&[("b", ChildState::Working, 1)])))]);
         assert_eq!((types(&plain), types(&batched)), (vec!["spy".to_owned()], vec!["spy".to_owned()]), "one state alone: its own spy");
         let late = Arc::new(Backlog::new(1 << 20, 1));
         hub.listen_as(&late, true);

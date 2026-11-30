@@ -16,7 +16,7 @@
 //!   detail, the oldest finished folded into counts; [`RECENT`] tool calls kept per child.
 //! - **The plan** from the lead's latest `TodoWrite` list, when it has one.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use kaava_ipc::{Child, ChildKind, ChildState, Folded, Lead, PlanCount, SpyState, ToolNow};
 use serde_json::Value;
@@ -129,6 +129,37 @@ pub struct Spy {
     waiting: Option<String>,
     /// The lead's permission mode, as its transcript last recorded it (the controller plan, M2.9).
     mode: Option<kaava_ipc::PermissionMode>,
+    /// Bumped by every change that may change [`Self::state`] (the watch's "nothing new" test).
+    version: u64,
+    /// The children whose rows may have changed since [`Self::current`] last built them (SM1: a
+    /// pass rebuilds those, not all of them); `all_dirty`: every child's may have (an agent call,
+    /// the session's end, a restart of the lead's transcript).
+    dirty: HashSet<String>,
+    all_dirty: bool,
+    /// What [`Self::current`] built last, kept up to date row by row.
+    built: Option<Built>,
+    /// Child rows built, and whole states built (tests' counters: SM1, a pass's work is to grow with
+    /// the children that changed only).
+    rows_built: u64,
+    full_builds: u64,
+}
+
+/// [`Spy::current`]'s state, with what places each listed child in it.
+#[derive(Debug, Clone, Default)]
+struct Built {
+    state: SpyState,
+    /// Each child's place as built: its sort key, its parent and its state.
+    keys: HashMap<String, Placed>,
+    /// Each listed (not folded) child's index in `state.children`.
+    at: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Placed {
+    started_at: u64,
+    seq: u64,
+    parent: Option<String>,
+    state: ChildState,
 }
 
 impl Spy {
@@ -137,9 +168,38 @@ impl Spy {
         Self { process_start, ..Self::default() }
     }
 
+    /// A number that changes whenever [`Self::state`] may have: the same number, the same state.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Child rows built so far by [`Self::current`] (a test's counter).
+    pub fn rows_built(&self) -> u64 {
+        self.rows_built
+    }
+
+    /// Whole states built so far by [`Self::current`] (a test's counter).
+    pub fn full_builds(&self) -> u64 {
+        self.full_builds
+    }
+
+    fn touch(&mut self, child: &str) {
+        self.version += 1;
+        if !self.all_dirty && !self.dirty.contains(child) {
+            self.dirty.insert(child.to_owned());
+        }
+    }
+
+    fn touch_all(&mut self) {
+        self.version += 1;
+        self.all_dirty = true;
+        self.dirty.clear();
+    }
+
     /// The lead's transcript was read again from its start: what it said is forgotten (the meta
     /// files' children stay).
     pub fn lead_restarted(&mut self) {
+        self.touch_all();
         self.lead_tools = 0;
         self.lead_open.clear();
         self.calls.clear();
@@ -152,12 +212,17 @@ impl Spy {
     /// M2.9): shown as it is, never switched.
     pub fn lead_mode(&mut self, mode: Option<&str>) {
         if let Some(m) = mode {
-            self.mode = Some(kaava_ipc::PermissionMode::of(m));
+            let m = Some(kaava_ipc::PermissionMode::of(m));
+            if m != self.mode {
+                self.version += 1;
+                self.mode = m;
+            }
         }
     }
 
     /// The lead's new events.
     pub fn lead(&mut self, events: &[Event]) {
+        self.version += 1;
         for e in events {
             match e {
                 Event::ToolUse { sidechain: true, .. } | Event::ToolResult { sidechain: true, .. } => {}
@@ -168,6 +233,8 @@ impl Spy {
                         self.lead_open.remove(0);
                     }
                     if let Some(a) = agent {
+                        // A call a child's row may name (its meta file's `toolUseId`): every row.
+                        self.touch_all();
                         self.calls.insert(id.clone(), AgentCall { description: a.description.clone(), agent_type: a.subagent_type.clone(), at: *at, ..AgentCall::default() });
                     }
                     if let Some(t) = todos {
@@ -178,6 +245,8 @@ impl Spy {
                     self.lead_open.retain(|(o, _)| o != id);
                     let named = async_agent.clone().or_else(|| agent.as_ref().map(|(a, _)| a.clone()));
                     let Some(call) = self.calls.get_mut(id) else { continue };
+                    self.all_dirty = true;
+                    self.dirty.clear();
                     call.result = Some((*is_error, *at));
                     call.background = async_agent.is_some();
                     if named.is_some() {
@@ -199,6 +268,7 @@ impl Spy {
     /// way, so a notification never makes a child: only a child known from its launch or its meta
     /// file reads it.
     fn noted(&mut self, task_id: &str, status: Option<&str>, at: Option<u64>) {
+        self.touch(task_id);
         // No status: it ended, and said no more. A status Kaava does not know: unknown.
         self.notes.insert(task_id.to_owned(), (if status.is_none() { Some(ChildState::Done) } else { ended_as(status) }, at));
         if self.notes.len() > NOTES_MAX
@@ -210,6 +280,7 @@ impl Spy {
 
     /// Child `agent`'s meta file, read; `written_at`: its write time (Unix ms).
     pub fn meta(&mut self, agent: &str, read: MetaRead, written_at: Option<u64>) {
+        self.touch(agent);
         let seq = self.next_seq();
         let c = self.children.entry(agent.to_owned()).or_insert_with(|| ChildRec { seq, ..ChildRec::default() });
         c.written_at = c.written_at.max(written_at);
@@ -230,6 +301,7 @@ impl Spy {
 
     /// Child `agent`'s own transcript was read again from its start.
     pub fn child_restarted(&mut self, agent: &str) {
+        self.touch(agent);
         if let Some(c) = self.children.get_mut(agent) {
             c.tools = 0;
             c.recent.clear();
@@ -239,6 +311,7 @@ impl Spy {
 
     /// Child `agent`'s new events (from its own transcript); `written_at`: the file's write time.
     pub fn child(&mut self, agent: &str, events: &[Event], written_at: Option<u64>) {
+        self.touch(agent);
         let seq = self.next_seq();
         let c = self.children.entry(agent.to_owned()).or_insert_with(|| ChildRec { seq, ..ChildRec::default() });
         c.written_at = c.written_at.max(written_at);
@@ -271,6 +344,7 @@ impl Spy {
 
     /// The session's process ended at `at` (Unix ms): every child not finished is lost.
     pub fn ended(&mut self, at: u64) {
+        self.touch_all();
         self.ended_at.get_or_insert(at);
         self.lead_open.clear();
         self.waiting = None;
@@ -280,7 +354,11 @@ impl Spy {
     /// `waiting`), or nothing. Whether that changed what it said.
     pub fn waiting(&mut self, what: Option<String>) -> bool {
         let what = what.map(|w| cap_line(&w));
-        std::mem::replace(&mut self.waiting, what.clone()) != what
+        let changed = std::mem::replace(&mut self.waiting, what.clone()) != what;
+        if changed {
+            self.version += 1;
+        }
+        changed
     }
 
     /// Whether the lead launched a child whose meta file is not there yet (the watch then looks for
@@ -352,58 +430,131 @@ impl Spy {
         (ChildState::Unknown, None)
     }
 
-    /// Everything known, as sent (see the module docs).
-    pub fn state(&self) -> SpyState {
-        let mut list: Vec<(u64, u64, Child)> = Vec::with_capacity(self.children.len());
-        for (id, c) in &self.children {
-            let call = c.tool_use_id.as_ref().and_then(|t| self.calls.get(t));
-            let (state, finished_at) = self.state_of(id, c);
-            let meta = c.meta.as_ref();
-            let name = meta.and_then(|m| m.description.clone()).or_else(|| call.and_then(|k| k.description.clone())).unwrap_or_else(|| "a subagent".to_owned());
-            let started_at = call.and_then(|k| k.at).or(c.first_at).or(c.written_at).unwrap_or(0);
-            let last_tool = c.recent.back().cloned();
-            list.push((
+    /// Child `id`'s row as sent, with its sort key (when it started, then the order it became known
+    /// in).
+    fn row(&self, id: &str, c: &ChildRec) -> (u64, u64, Child) {
+        let call = c.tool_use_id.as_ref().and_then(|t| self.calls.get(t));
+        let (state, finished_at) = self.state_of(id, c);
+        let meta = c.meta.as_ref();
+        let name = meta.and_then(|m| m.description.clone()).or_else(|| call.and_then(|k| k.description.clone())).unwrap_or_else(|| "a subagent".to_owned());
+        let started_at = call.and_then(|k| k.at).or(c.first_at).or(c.written_at).unwrap_or(0);
+        let last_tool = c.recent.back().cloned();
+        (
+            started_at,
+            c.seq,
+            Child {
+                id: id.to_owned(),
+                kind: ChildKind::Subagent,
+                name,
+                agent_type: meta.and_then(|m| m.agent_type.clone()).or_else(|| call.and_then(|k| k.agent_type.clone())),
+                model: meta.and_then(|m| m.model.clone()),
+                state,
                 started_at,
-                c.seq,
-                Child {
-                    id: id.clone(),
-                    kind: ChildKind::Subagent,
-                    name,
-                    agent_type: meta.and_then(|m| m.agent_type.clone()).or_else(|| call.and_then(|k| k.agent_type.clone())),
-                    model: meta.and_then(|m| m.model.clone()),
-                    state,
-                    started_at,
-                    finished_at: if state == ChildState::Working || state == ChildState::Unknown { None } else { finished_at },
-                    tools: c.tools,
-                    last_tool,
-                    depth: meta.and_then(|m| m.spawn_depth).unwrap_or(1).max(1),
-                    parent: meta.and_then(|m| m.parent.clone()),
-                    branch: meta.and_then(|m| m.branch.clone()),
-                },
-            ));
-        }
-        list.sort_by_key(|(at, seq, _)| (*at, *seq));
-        let mut children: Vec<Child> = list.into_iter().map(|(_, _, c)| c).collect();
-        let mut folded = Folded::default();
-        // Past DETAIL, the oldest finished fold into counts.
-        let mut over = children.len().saturating_sub(DETAIL);
-        if over > 0 {
-            children.retain(|c| {
-                if over == 0 || matches!(c.state, ChildState::Working | ChildState::Unknown) {
-                    return true;
-                }
-                over -= 1;
-                match c.state {
-                    ChildState::Done => folded.done += 1,
-                    ChildState::Failed => folded.failed += 1,
-                    _ => folded.lost += 1,
-                }
-                false
-            });
-        }
-        let tool = self.lead_open.last().map(|(_, t)| ToolNow { waiting: self.waiting.clone(), ..t.clone() });
-        SpyState { lead: Lead { tool, tools: self.lead_tools, permission_mode: self.mode }, children: tree(children), folded, plan: self.todos }
+                finished_at: if state == ChildState::Working || state == ChildState::Unknown { None } else { finished_at },
+                tools: c.tools,
+                last_tool,
+                depth: meta.and_then(|m| m.spawn_depth).unwrap_or(1).max(1),
+                parent: meta.and_then(|m| m.parent.clone()),
+                branch: meta.and_then(|m| m.branch.clone()),
+            },
+        )
     }
+
+    /// The lead's part of the state: its call now, its count, its mode.
+    fn lead_now(&self) -> Lead {
+        let tool = self.lead_open.last().map(|(_, t)| ToolNow { waiting: self.waiting.clone(), ..t.clone() });
+        Lead { tool, tools: self.lead_tools, permission_mode: self.mode }
+    }
+
+    /// Everything known, as sent (see the module docs), built whole.
+    pub fn state(&self) -> SpyState {
+        let list: Vec<(u64, u64, Child)> = self.children.iter().map(|(id, c)| self.row(id, c)).collect();
+        let (children, folded) = arrange(list);
+        SpyState { lead: self.lead_now(), children, folded, plan: self.todos }
+    }
+
+    /// [`Self::state`], kept: only the rows of the children that changed since the last call are
+    /// built again, and put in place when nothing about where they go changed (when it started, its
+    /// parent, its state past [`DETAIL`]); a new child, or one that moves, builds the whole state
+    /// again (SM1: a pass's work grows with the children that changed, not with all of them).
+    pub fn current(&mut self) -> &SpyState {
+        let in_place = !self.all_dirty && self.built.is_some() && self.refresh_rows();
+        if !in_place {
+            self.build_whole();
+        }
+        self.all_dirty = false;
+        self.dirty.clear();
+        let lead = self.lead_now();
+        let plan = self.todos;
+        let built = self.built.as_mut().expect("built");
+        built.state.lead = lead;
+        built.state.plan = plan;
+        &built.state
+    }
+
+    /// The dirty children's rows put in place in the kept state, or `false` (nothing changed) when
+    /// one of them is new or goes elsewhere.
+    fn refresh_rows(&mut self) -> bool {
+        let Some(built) = self.built.as_ref() else { return false };
+        let folding = built.keys.len() > DETAIL;
+        let mut rows = Vec::with_capacity(self.dirty.len());
+        for id in &self.dirty {
+            // A notification for a task that is no child: no row.
+            let Some(c) = self.children.get(id) else { continue };
+            let Some(was) = built.keys.get(id) else { return false };
+            let (started_at, seq, child) = self.row(id, c);
+            self.rows_built += 1;
+            if was.started_at != started_at || was.seq != seq || was.parent != child.parent || (folding && was.state != child.state) {
+                return false;
+            }
+            rows.push(child);
+        }
+        let built = self.built.as_mut().expect("built");
+        for child in rows {
+            if let Some(k) = built.keys.get_mut(&child.id) {
+                k.state = child.state;
+            }
+            if let Some(&i) = built.at.get(&child.id) {
+                built.state.children[i] = child;
+            }
+        }
+        true
+    }
+
+    fn build_whole(&mut self) {
+        let list: Vec<(u64, u64, Child)> = self.children.iter().map(|(id, c)| self.row(id, c)).collect();
+        self.rows_built += list.len() as u64;
+        self.full_builds += 1;
+        let keys = list.iter().map(|(started_at, seq, c)| (c.id.clone(), Placed { started_at: *started_at, seq: *seq, parent: c.parent.clone(), state: c.state })).collect();
+        let (children, folded) = arrange(list);
+        let at = children.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
+        self.built = Some(Built { state: SpyState { lead: Lead::default(), children, folded, plan: None }, keys, at });
+    }
+}
+
+/// `list`'s rows in launch order, the oldest finished past [`DETAIL`] folded into counts, as a
+/// tree ([`tree`]).
+fn arrange(mut list: Vec<(u64, u64, Child)>) -> (Vec<Child>, Folded) {
+    list.sort_by_key(|(at, seq, _)| (*at, *seq));
+    let mut children: Vec<Child> = list.into_iter().map(|(_, _, c)| c).collect();
+    let mut folded = Folded::default();
+    // Past DETAIL, the oldest finished fold into counts.
+    let mut over = children.len().saturating_sub(DETAIL);
+    if over > 0 {
+        children.retain(|c| {
+            if over == 0 || matches!(c.state, ChildState::Working | ChildState::Unknown) {
+                return true;
+            }
+            over -= 1;
+            match c.state {
+                ChildState::Done => folded.done += 1,
+                ChildState::Failed => folded.failed += 1,
+                _ => folded.lost += 1,
+            }
+            false
+        });
+    }
+    (tree(children), folded)
 }
 
 /// `flat` (in launch order) as a tree, depth first: each child right after its parent, in launch

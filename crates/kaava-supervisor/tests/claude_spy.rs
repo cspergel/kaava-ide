@@ -515,3 +515,89 @@ fn a_refresh_with_nothing_changed_reads_nothing() {
     assert_eq!(r.reads(), opened + 1, "only the file that changed");
     assert_eq!(r.spy.state().children[0].tools, 2);
 }
+
+/// SM1: the state a pass sends is kept and brought up to date by the children that changed
+/// (`Spy::current`), and is at every step the state built whole (`Spy::state`): launches, meta
+/// files, calls, nesting, ends by notification, by meta and by error, a child known late, more than
+/// [`DETAIL`] children folding, a restart of the lead's transcript and the session's end.
+#[test]
+fn the_kept_state_is_the_whole_state_after_every_change() {
+    let mut s = Spy::new(Some(500));
+    let check = |s: &mut Spy, step: &str| {
+        let kept = s.current().clone();
+        assert_eq!(kept, s.state(), "after {step}");
+    };
+    check(&mut s, "nothing");
+    s.lead(&events(&(0..6).flat_map(|i| launch(&format!("c{i}"), &format!("Job {i}"))).collect::<Vec<_>>()));
+    check(&mut s, "six launches");
+    for i in 0..6u64 {
+        s.meta(&format!("c{i}"), meta(&format!("c{i}"), ""), Some(1000 + i));
+    }
+    check(&mut s, "their meta files");
+    let call = |id: &str, name: &str| events(&[tool_use(G, id, name, "{\"file_path\":\"C:\\\\w\\\\a.ts\"}")]);
+    s.child("c2", &call("c2-1", "Read"), Some(2000));
+    check(&mut s, "one child's call");
+    s.child("c2", &call("c2-2", "Edit"), Some(2100));
+    s.child("c4", &call("c4-1", "Write"), Some(2200));
+    check(&mut s, "two children's calls between two passes");
+    check(&mut s, "nothing new");
+    s.meta("n1", meta("n1", ",\"spawnDepth\":2,\"parentAgentId\":\"c1\""), Some(2300));
+    check(&mut s, "a nested child known from its meta file alone");
+    s.child("n1", &call("n1-1", "Read"), Some(2400));
+    check(&mut s, "the nested child's call");
+    s.lead(&events(&[note(G, "c3", "completed")]));
+    check(&mut s, "one ended by its notification");
+    s.meta("c5", meta("c5", ",\"finished\":true"), Some(2500));
+    check(&mut s, "one finished by its meta file");
+    s.lead(&events(&[note(G, "c0", "failed")]));
+    check(&mut s, "one failed");
+    s.waiting(Some("permission prompt".into()));
+    s.lead(&events(&[tool_use(G, "l1", "Bash", "{\"command\":\"cargo test\"}")]));
+    check(&mut s, "the lead's call, waiting");
+    s.child_restarted("c2");
+    check(&mut s, "a child's transcript read again from its start");
+    // Past DETAIL: the oldest finished fold, and a change of a folded or a listed one.
+    for i in 0..70u64 {
+        let extra = if i % 3 == 0 { "" } else { ",\"finished\":true" };
+        s.meta(&format!("m{i:02}"), meta(&format!("m{i:02}"), extra), Some(3000 + i));
+    }
+    check(&mut s, "seventy more, folding");
+    s.meta("m03", meta("m03", ",\"finished\":true"), Some(4000));
+    check(&mut s, "a listed one finishing past DETAIL");
+    s.child("m01", &call("m01-1", "Read"), Some(4100));
+    check(&mut s, "a folded one's call");
+    s.child("m00", &call("m00-1", "Read"), Some(4200));
+    check(&mut s, "a working one's call past DETAIL");
+    s.lead_restarted();
+    check(&mut s, "the lead's transcript read again from its start");
+    s.ended(5000);
+    check(&mut s, "the session's end");
+}
+
+/// SM1 (`smart40`'s supervisor +0.15 over `smart4`, its wakeups level): one child's call among 40
+/// builds that child's row again, not 40 rows and the whole state; the same for 4 children; with
+/// nothing new, no row. A new child, or one that moves, builds the state whole.
+#[test]
+fn one_childs_call_among_40_builds_its_row_only() {
+    for n in [4u64, 40] {
+        let mut s = Spy::new(None);
+        s.lead(&events(&(0..n).flat_map(|i| launch(&format!("c{i:02}"), &format!("Job {i}"))).collect::<Vec<_>>()));
+        for i in 0..n {
+            s.meta(&format!("c{i:02}"), meta(&format!("c{i:02}"), ""), Some(1000 + i));
+        }
+        assert_eq!(s.current().children.len(), n as usize);
+        let (rows, whole) = (s.rows_built(), s.full_builds());
+        let version = s.version();
+        s.child("c03", &events(&[tool_use(G, "c03-1", "Read", "{\"file_path\":\"a\"}")]), Some(2000));
+        assert_ne!(s.version(), version, "a call is a change");
+        let kept = s.current().clone();
+        assert_eq!(kept, s.state());
+        assert_eq!((s.rows_built() - rows, s.full_builds() - whole), (1, 0), "{n} children: the changed one's row only");
+        let version = s.version();
+        let _ = s.current();
+        assert_eq!((s.rows_built() - rows, s.full_builds() - whole, s.version()), (1, 0, version), "{n} children: nothing new, nothing built");
+        s.meta("z9", meta("z9", ""), Some(3000));
+        assert_eq!(s.current().children.len(), n as usize + 1);
+        assert_eq!(s.full_builds() - whole, 1, "a new child: the whole state");
+    }
+}
