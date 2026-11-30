@@ -221,7 +221,17 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::PairEnded { .. }
         | M::PairRefused { .. }
         // The Tailscale check (Task 7): the desktop's alone.
-        | M::PhoneServe { .. } => false,
+        | M::PhoneServe { .. }
+        // ACP agents (the ACP plan, §4): none forwarded until the plan's Task X8.
+        | M::AcpSessions { .. }
+        | M::AcpSession { .. }
+        | M::AcpRefused { .. }
+        | M::AcpEvents { .. }
+        | M::AcpReceipt { .. }
+        | M::AcpAnswered { .. }
+        | M::AcpAnswerRefused { .. }
+        | M::AcpActRefused { .. }
+        | M::AcpConversations { .. } => false,
     }
 }
 

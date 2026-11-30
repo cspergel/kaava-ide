@@ -247,7 +247,23 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::ImageRead { .. }
         | M::CaptureAllow { .. }
         | M::Capture { .. }
-        | M::CaptureHand { .. } => Rule::Refused,
+        | M::CaptureHand { .. }
+        // ACP agents (the ACP plan, §4): every one refused for now, reads included. The plan's Task
+        // X8 makes `acp_sessions` and `acp_watch` reads and, behind its own phone setting (off by
+        // default), `acp_answer` an act; until then the phone neither sees nor answers an ACP
+        // session, and the relay forwards none of their replies.
+        | M::AcpSessions
+        | M::AcpStart { .. }
+        | M::AcpWatch { .. }
+        | M::AcpUnwatch { .. }
+        | M::AcpPrompt { .. }
+        | M::AcpCancel { .. }
+        | M::AcpClose { .. }
+        | M::AcpSetMode { .. }
+        | M::AcpAuthenticate { .. }
+        | M::AcpAnswer { .. }
+        | M::AcpResume { .. }
+        | M::AcpList { .. } => Rule::Refused,
     }
 }
 

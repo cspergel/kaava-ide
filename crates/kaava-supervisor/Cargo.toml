@@ -89,6 +89,14 @@ path = "tests/helpers/fake_codex.rs"
 test = false
 doc = false
 
+# A fake ACP agent (tests/acp_session.rs, tests/acp_e2e.rs; the ACP plan, §5): plays a script, records
+# what Kaava sends, misbehaves on cue. No real agent is ever started by a test.
+[[bin]]
+name = "kaava-test-fake-acp"
+path = "tests/helpers/fake_acp.rs"
+test = false
+doc = false
+
 # Stands in for msedge.exe in Capture's tests (tests/capture_e2e.rs; the change-request plan, CM8):
 # no browser, no window, ever.
 [[bin]]

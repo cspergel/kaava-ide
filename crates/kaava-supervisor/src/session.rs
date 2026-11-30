@@ -3718,6 +3718,12 @@ impl SessionManager {
         self.links.spy.detail(id, child)
     }
 
+    /// A new session id from the tabs' own counter: an ACP session's (the ACP plan, §4), so no ACP
+    /// session and no tab have the same id.
+    pub fn next_session_id(&self) -> SessionId {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
     /// The collision radar (its plan): the touch index, fed by the Spy and the repo watcher.
     pub fn radar(&self) -> &Arc<crate::radar::Radar> {
         &self.links.radar

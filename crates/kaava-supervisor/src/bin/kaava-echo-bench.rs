@@ -610,6 +610,15 @@ impl Bench {
                     | ServerMsg::ProfileTemplates { .. }
                     | ServerMsg::ProfileFolderMade { .. }
                     | ServerMsg::ShellSuggestions { .. }
+                    | ServerMsg::AcpSessions { .. }
+                    | ServerMsg::AcpSession { .. }
+                    | ServerMsg::AcpRefused { .. }
+                    | ServerMsg::AcpEvents { .. }
+                    | ServerMsg::AcpReceipt { .. }
+                    | ServerMsg::AcpAnswered { .. }
+                    | ServerMsg::AcpAnswerRefused { .. }
+                    | ServerMsg::AcpActRefused { .. }
+                    | ServerMsg::AcpConversations { .. }
                     | ServerMsg::ProjectModels { .. }
                     | ServerMsg::ProjectModelRefused { .. }
                     | ServerMsg::ClaudeSettingPreview { .. }

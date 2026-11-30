@@ -15,6 +15,8 @@
 pub mod claude;
 // OpenAI's Codex CLI, the second adapter (the adapters plan, Part C).
 pub mod codex;
+// Any Agent Client Protocol agent, as a Kaava-drawn conversation (docs/plans/2026-11-29-acp-adapter.md).
+pub mod acp;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
 pub mod clock;
 // A tab's link to its conversation: the neutral linker (the adapters plan, Task A3).
@@ -225,6 +227,8 @@ pub fn wire_list() -> Vec<kaava_ipc::AgentInfo> {
                 label: a.label().into(),
                 caps: kaava_ipc::AgentCaps { link: c.link, transcript: c.transcript, children: c.children, composer: c.composer, isolate: c.isolate, resume: c.resume, fork: c.fork },
                 installed: env.as_ref().is_some_and(|e| a.resolve(e).is_ok()),
+                kind: None,
+                found: None,
             }
         })
         .collect()

@@ -130,3 +130,34 @@ fn the_guard_catches_a_continue_form_and_a_stray_flag() {
     assert_eq!(scan("agents/codex/resume.rs", "vec![\"fork\".into(), id.into()]").len(), 0, "its own module");
     assert!(scan("usage/record.rs", "d.via.as_deref() == Some(\"fork\")").is_empty());
 }
+
+/// The ACP row (the ACP plan's hard rules; AA6): an ACP agent's arguments (`acp`, `--acp`,
+/// `--experimental-skills`) are written only in `agents/acp/launch.rs`, as literals; nowhere else in
+/// code. The ACP adapter is not in the terminal tabs' registry, so it has no row above; and its seam
+/// builds no resume and no isolation argument (resume is a protocol call by id).
+#[test]
+fn acp_arguments_are_built_only_in_acp_launch() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let words = ["\"acp\"", "\"--acp\"", "\"--experimental-skills\""];
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        for (n, line) in code(&std::fs::read_to_string(f).unwrap()).iter().enumerate() {
+            if words.iter().any(|w| line.contains(w)) && rel != "agents/acp/launch.rs" {
+                found.push(format!("{rel}:{}", n + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    let launch = std::fs::read_to_string(src.join("agents/acp/launch.rs")).unwrap();
+    for w in words {
+        assert!(code(&launch).iter().any(|l| l.contains(w)), "launch.rs builds no {w}: the guard looks at nothing");
+    }
+    for a in kaava_supervisor::agents::acp::ACP_ADAPTERS.iter() {
+        use kaava_supervisor::agents::Adapter;
+        assert!([ResumeMode::Resume, ResumeMode::Fork, ResumeMode::Choose].into_iter().all(|m| a.resume_args(m, "x").is_none()) && a.isolate_args("x").is_none(), "{}", a.id());
+        assert!(!ADAPTERS.iter().any(|t| t.id() == a.id()), "{} is no terminal adapter", a.id());
+    }
+}

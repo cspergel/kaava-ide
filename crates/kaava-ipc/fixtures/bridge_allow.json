@@ -139,6 +139,18 @@
     { "rule": "refused",  "json": {"type": "capture_allow", "project": "C:\\Work\\App", "origin": "http://localhost:5173"} },
     { "rule": "refused",  "json": {"type": "capture", "project": "C:\\Work\\App", "target": {"url": "http://localhost:5173/settings"}, "w": 1440, "h": 900} },
     { "rule": "refused",  "json": {"type": "capture_hand", "id": "cap-1"} },
-    { "rule": "refused",  "json": {"type": "client_features", "features": ["cos_changes"]} }
+    { "rule": "refused",  "json": {"type": "client_features", "features": ["cos_changes"]} },
+    { "rule": "refused",  "json": {"type": "acp_sessions"} },
+    { "rule": "refused",  "json": {"type": "acp_start", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop"} },
+    { "rule": "refused",  "json": {"type": "acp_watch", "id": 7, "from_seq": 0} },
+    { "rule": "refused",  "json": {"type": "acp_unwatch", "id": 7} },
+    { "rule": "refused",  "json": {"type": "acp_prompt", "id": 7, "prompt_id": "p1", "text": "run the tests"} },
+    { "rule": "refused",  "json": {"type": "acp_cancel", "id": 7} },
+    { "rule": "refused",  "json": {"type": "acp_close", "id": 7} },
+    { "rule": "refused",  "json": {"type": "acp_set_mode", "id": 7, "mode_id": "auto-approve", "confirmed": true} },
+    { "rule": "refused",  "json": {"type": "acp_authenticate", "id": 7, "method_id": "opencode-login"} },
+    { "rule": "refused",  "json": {"type": "acp_answer", "id": 7, "request_id": "0", "option_id": "allow-once"} },
+    { "rule": "refused",  "json": {"type": "acp_resume", "row": 3} },
+    { "rule": "refused",  "json": {"type": "acp_list", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop"} }
   ]
 }

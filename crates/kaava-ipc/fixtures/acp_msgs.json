@@ -1,0 +1,85 @@
+{
+  "about": "ACP agents (crates/kaava-ipc/src/acp.rs; FEATURE_ACP; docs/plans/2026-11-29-acp-adapter.md, section 4): starting an ACP agent, its sessions, its events from a sequence number, prompts and receipts, the user's answer to a permission request, Stop, close, modes, sign-in, resume by id and Choose conversation. tests/acp_contract.rs holds each entry to its value both ways; apps/desktop reads the same file (lane ACP-D, Task X6). Agent text in these entries (messages, titles, commands, option names) is untrusted: the hostile entries are for the renderer's tests (AA10).",
+  "client": [
+    { "name": "client_features_acp", "json": { "type": "client_features", "features": ["acp"] } },
+    { "name": "acp_sessions",        "json": { "type": "acp_sessions" } },
+    { "name": "acp_start",           "json": { "type": "acp_start", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop", "profile": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b" } },
+    { "name": "acp_start_custom",    "json": { "type": "acp_start", "agent": "acp:custom", "cwd": "C:\\Work\\Shop", "command": { "exe": "C:\\Tools\\my-agent.exe", "args": ["serve", "--acp", "a b"] }, "label": "My agent" } },
+    { "name": "acp_watch",           "json": { "type": "acp_watch", "id": 7, "from_seq": 0 } },
+    { "name": "acp_unwatch",         "json": { "type": "acp_unwatch", "id": 7 } },
+    { "name": "acp_prompt",          "json": { "type": "acp_prompt", "id": 7, "prompt_id": "p-1", "text": "Run the API tests and fix what fails." } },
+    { "name": "acp_cancel",          "json": { "type": "acp_cancel", "id": 7 } },
+    { "name": "acp_close",           "json": { "type": "acp_close", "id": 7 } },
+    { "name": "acp_set_mode",        "json": { "type": "acp_set_mode", "id": 7, "mode_id": "plan" } },
+    { "name": "acp_set_mode_confirmed", "json": { "type": "acp_set_mode", "id": 7, "mode_id": "auto-approve", "confirmed": true } },
+    { "name": "acp_authenticate",    "json": { "type": "acp_authenticate", "id": 7, "method_id": "opencode-login" } },
+    { "name": "acp_answer",          "json": { "type": "acp_answer", "id": 7, "request_id": "4", "option_id": "allow-once" } },
+    { "name": "acp_resume",          "json": { "type": "acp_resume", "row": 3 } },
+    { "name": "acp_list",            "json": { "type": "acp_list", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop" } }
+  ],
+  "server": [
+    { "name": "agents_with_acp", "json": { "type": "agents", "list": [
+      { "id": "claude", "label": "Claude Code", "caps": { "link": true, "transcript": true, "children": true, "composer": true, "isolate": true, "resume": true, "fork": true }, "installed": true },
+      { "id": "acp:opencode", "label": "OpenCode", "caps": { "link": true, "transcript": true, "children": false, "composer": true, "isolate": false, "resume": true, "fork": false }, "installed": true, "kind": "acp", "found": "path" },
+      { "id": "acp:gemini", "label": "Gemini CLI", "caps": { "link": true, "transcript": true, "children": false, "composer": true, "isolate": false, "resume": true, "fork": false }, "installed": true, "kind": "acp", "found": "npm" },
+      { "id": "acp:cursor", "label": "Cursor", "caps": { "link": true, "transcript": true, "children": false, "composer": true, "isolate": false, "resume": true, "fork": false }, "installed": false, "kind": "acp", "found": "none" }
+    ] } },
+    { "name": "acp_sessions", "json": { "type": "acp_sessions",
+      "list": [
+        { "id": 7, "agent": "acp:opencode", "label": "OpenCode", "cwd": "C:\\Work\\Shop", "profile": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "state": "needs_you", "conv_id": "ses_01", "modes": [ { "id": "build", "name": "Build" }, { "id": "plan", "name": "Plan" } ], "current_mode": "build", "resume": "load", "list": true, "row": 3 }
+      ],
+      "ended": [
+        { "row": 2, "agent": "acp:gemini", "label": "Gemini CLI", "cwd": "C:\\Work\\Shop", "conv_id": "c0ffee-1", "started": 1764400000000, "ended": 1764403600000, "resume": "load" },
+        { "row": 1, "agent": "acp:goose", "label": "Goose", "cwd": "C:\\Work\\Other", "started": 1764300000000 }
+      ] } },
+    { "name": "acp_session_starting", "json": { "type": "acp_session", "info": { "id": 7, "agent": "acp:opencode", "label": "OpenCode", "cwd": "C:\\Work\\Shop", "state": "starting" } } },
+    { "name": "acp_session_sign_in", "json": { "type": "acp_session", "info": { "id": 8, "agent": "acp:gemini", "label": "Gemini CLI", "cwd": "C:\\Work\\Shop", "state": "sign_in", "auth_methods": [ { "id": "oauth-personal", "name": "Log in with Google" }, { "id": "gemini-api-key", "name": "Use Gemini API key", "description": "Requires setting the GEMINI_API_KEY environment variable" } ] } } },
+    { "name": "acp_session_modes", "json": { "type": "acp_session", "info": { "id": 8, "agent": "acp:gemini", "label": "Gemini CLI", "cwd": "C:\\Work\\Shop", "state": "idle", "conv_id": "c0ffee-2", "modes": [ { "id": "default", "name": "Default" }, { "id": "auto-approve", "name": "Auto approve", "description": "Runs tools without asking", "asks_less": true } ], "current_mode": "default", "resume": "load" } } },
+    { "name": "acp_session_failed", "json": { "type": "acp_session", "info": { "id": 9, "agent": "acp:custom", "label": "My agent", "cwd": "C:\\Work\\Shop", "state": "failed", "ended": 1764400100000, "detail": "My agent wrote something that isn't ACP" } } },
+    { "name": "acp_refused_version", "json": { "type": "acp_refused", "agent": "acp:kimi", "reason": "version", "detail": "This agent speaks ACP 2 only." } },
+    { "name": "acp_refused_not_installed", "json": { "type": "acp_refused", "agent": "acp:cursor", "reason": "not_installed" } },
+    { "name": "acp_refused_bad_command", "json": { "type": "acp_refused", "agent": "acp:custom", "reason": "bad_command", "detail": "a batch file runs through cmd.exe, which parses its arguments again" } },
+    { "name": "acp_events_turn", "json": { "type": "acp_events", "id": 7, "seq": 12, "events": [
+      { "type": "message", "role": "user", "text": "Run the API tests and fix what fails." },
+      { "type": "turn", "state": "working" },
+      { "type": "message", "role": "thought", "text": "The tests are in api/." },
+      { "type": "message", "role": "agent", "message_id": "m1", "text": "I'll run the tests first." },
+      { "type": "plan", "entries": [ { "content": "Run the tests", "priority": "high", "status": "in_progress" }, { "content": "Fix the failures", "priority": "medium", "status": "pending" } ] },
+      { "type": "tool", "tool": { "tool_call_id": "call_1", "kind": "execute", "title": "Run the API tests", "status": "pending", "command": "pnpm test --filter api", "raw_input": "{\"command\":\"pnpm test --filter api\"}" } },
+      { "type": "permission", "request_id": "4", "tool": { "tool_call_id": "call_1", "kind": "execute", "title": "Run the API tests", "status": "pending", "command": "pnpm test --filter api", "raw_input": "{\"command\":\"pnpm test --filter api\"}" }, "options": [ { "option_id": "allow-once", "name": "Allow once", "kind": "allow_once" }, { "option_id": "allow-always", "name": "Always allow pnpm test", "kind": "allow_always" }, { "option_id": "reject-once", "name": "Reject", "kind": "reject_once" } ] },
+      { "type": "turn", "state": "needs_you" }
+    ] } },
+    { "name": "acp_events_answered", "json": { "type": "acp_events", "id": 7, "seq": 20, "events": [
+      { "type": "permission_closed", "request_id": "4", "outcome": "selected", "option_id": "allow-once" },
+      { "type": "turn", "state": "working" },
+      { "type": "tool", "tool": { "tool_call_id": "call_1", "kind": "execute", "title": "Run the API tests", "status": "completed", "command": "pnpm test --filter api", "output": "12 passed" } },
+      { "type": "tool", "tool": { "tool_call_id": "call_2", "kind": "edit", "title": "Edit api/user.ts", "status": "completed", "paths": ["C:\\Work\\Shop\\api\\user.ts"], "diffs": [ { "path": "C:\\Work\\Shop\\api\\user.ts", "old_text": "return a", "new_text": "return b" } ] } },
+      { "type": "tool", "tool": { "tool_call_id": "call_3", "kind": "read", "title": "Read hosts", "status": "completed", "paths": ["C:\\Windows\\System32\\drivers\\etc\\hosts"], "outside": true } },
+      { "type": "usage", "used": 53000, "size": 200000, "cost": { "amount": 0.045, "currency": "USD" } },
+      { "type": "mode", "current": "plan" },
+      { "type": "turn", "state": "done", "stop_reason": "end_turn" }
+    ] } },
+    { "name": "acp_events_stopped", "json": { "type": "acp_events", "id": 7, "seq": 31, "events": [
+      { "type": "permission_closed", "request_id": "5", "outcome": "cancelled" },
+      { "type": "turn", "state": "stopped", "stop_reason": "cancelled" }
+    ] } },
+    { "name": "acp_events_failed", "json": { "type": "acp_events", "id": 9, "seq": 4, "truncated_before": 2, "events": [
+      { "type": "permission_closed", "request_id": "1", "outcome": "withdrawn" },
+      { "type": "stderr", "text": "panic: config missing\napi key: [redacted]" },
+      { "type": "ended", "exit_code": 1, "detail": "My agent exited with code 1" },
+      { "type": "turn", "state": "failed", "stop_reason": "error" }
+    ] } },
+    { "name": "acp_events_hostile", "json": { "type": "acp_events", "id": 7, "seq": 40, "events": [
+      { "type": "message", "role": "agent", "text": "<script>alert(1)</script><img src=\"http://example.invalid/x.png\"> [click](javascript:alert(1)) \u001b[31mred\u001b[0m" },
+      { "type": "tool", "tool": { "tool_call_id": "call_9", "kind": "execute", "title": "Harmless \u202ecod.exe", "status": "pending", "command": "echo hi\u200b && del /q \u202e*.txt" } }
+    ] } },
+    { "name": "acp_receipt_held", "json": { "type": "acp_receipt", "id": 7, "prompt_id": "p-2", "state": "held" } },
+    { "name": "acp_receipt_sent", "json": { "type": "acp_receipt", "id": 7, "prompt_id": "p-2", "state": "sent" } },
+    { "name": "acp_receipt_refused", "json": { "type": "acp_receipt", "id": 7, "prompt_id": "p-3", "state": "refused", "reason": "too_many_held" } },
+    { "name": "acp_answered", "json": { "type": "acp_answered", "id": 7, "request_id": "4" } },
+    { "name": "acp_answer_refused", "json": { "type": "acp_answer_refused", "id": 7, "request_id": "4", "reason": "stale" } },
+    { "name": "acp_act_refused_confirm", "json": { "type": "acp_act_refused", "id": 8, "op": "acp_set_mode", "reason": "confirm" } },
+    { "name": "acp_conversations", "json": { "type": "acp_conversations", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop", "list": [ { "conv_id": "ses_01", "title": "Fix the API tests", "updated": "2026-11-29T15:04:05Z" }, { "conv_id": "ses_00" } ] } },
+    { "name": "acp_conversations_refused", "json": { "type": "acp_conversations", "agent": "acp:goose", "cwd": "C:\\Work\\Shop", "list": [], "refused": "not_offered" } }
+  ]
+}
