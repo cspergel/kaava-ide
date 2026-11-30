@@ -10,19 +10,23 @@
 .pk-head .word { color: var(--k-text-secondary); }
 .pk-head .word.needs { color: var(--k-text-primary); font-weight: 600; }
 .pk-head .spy { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--k-text-muted); }
-.pk-box { position: relative; overflow: hidden; background: var(--k-surface-terminal); }
+/* A box of fixed size (Peek.tsx sets it): its contents never lay out or paint past it (A8). */
+.pk-box { position: relative; overflow: hidden; background: var(--k-surface-terminal); contain: strict; }
 .pk-screen {
   position: absolute; left: 0; bottom: 0; transform-origin: 0 100%;
   width: calc(var(--pk-cols) * 1ch); height: calc(var(--pk-rows) * 1.2em); font: 11.5px/1.2 var(--k-font-mono); white-space: pre; contain: layout;
 }
 /* Each row at its own place (PeekScreen.ts sets `top`): a screen that scrolled moves the screen up
-   (its transform), not its rows, so the rows kept are neither laid out nor painted again. */
+   (its transform), not its rows, so the rows kept are neither laid out nor painted again; a row
+   scrolled off is placed again at the bottom, so no element comes or goes. */
 .pk-row { position: absolute; left: 0; right: 0; height: 1.2em; }
-/* A run is cut to its cells only when it can draw past them (PeekScreen.ts: not plain ASCII, or
-   italic); printable ASCII in the mono font is exactly its cells wide. */
-.pk-row > span { position: absolute; top: 0; height: 1.2em; }
+/* A run in the row's flow, its cells wide (its gap before it a margin): not placed, so not a paint
+   layer of its own. Cut to its cells only when it can draw past them (PeekScreen.ts: not plain
+   ASCII, or italic); printable ASCII in the mono font is exactly its cells wide. */
+.pk-row > span { display: inline-block; vertical-align: top; height: 1.2em; }
 .pk-row > .pk-clip { overflow: hidden; }
-.pk-row > .pk-cursor { width: 1ch; opacity: 0.7; }
+/* One cursor for the screen, over the rows (PeekScreen.ts places it). */
+.pk-screen > .pk-cursor { position: absolute; width: 1ch; height: 1.2em; opacity: 0.7; }
 .pk-foot { display: flex; align-items: center; gap: var(--k-space-5); padding: 0 var(--k-space-5); }
 .pk-foot .note { margin-left: auto; color: var(--k-text-muted); font-size: var(--k-fs-sm); }
 .pk-foot kbd { font: inherit; color: var(--k-text-muted); margin-left: var(--k-space-2); }

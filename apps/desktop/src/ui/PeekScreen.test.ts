@@ -7,24 +7,45 @@ import { describe, expect, it } from 'vitest';
 import screens from '../../../../crates/kaava-ipc/fixtures/peek_screens.json';
 import { TERMINAL_THEME } from '../design/tokens';
 import { BOLD, DIM, HIDDEN, INVERSE, ITALIC, isScreen, STRIKE, UNDERLINE, type PeekScreen } from '../peek';
-import { drawScreen, fitScale, paletteOf, runColours, screenCounters, screenRows } from './PeekScreen';
+import { drawnRowsOf, drawScreen, fitScale, paletteOf, runColours, screenCounters, screenRows } from './PeekScreen';
 
 const palette = paletteOf(TERMINAL_THEME);
 
-/** A drawn row back to its text: each span's text at the column its `left` names, gaps blank. */
+/** A length in rows (1.2em each), as the DOM gives it back (`calc(2.4em)`). */
+const inRows = (css: string): number => Math.round(parseFloat(css.replace(/^.*?calc\(/, '')) / 1.2);
+
+/** The rows as placed, top first: `.pk-row`s by their `top` (the DOM's order is not the screen's). */
+function placedRows(host: HTMLElement): HTMLElement[] {
+  return [...host.querySelectorAll<HTMLElement>('.pk-row')].sort((a, b) => inRows(a.style.top) - inRows(b.style.top));
+}
+
+/** A drawn row back to its text: each span after the blank cells its margin names, its cells wide. */
 function drawnRows(host: HTMLElement, cols: number): string[] {
-  return [...host.children].map((row) => {
+  const rows = placedRows(host);
+  expect(rows).toEqual(drawnRowsOf(host));
+  return rows.map((row) => {
     const cells: string[] = Array(cols).fill(' ');
+    let col = 0;
     for (const span of row.children as HTMLCollectionOf<HTMLElement>) {
-      if (span.classList.contains('pk-cursor')) continue;
-      const col = parseInt(span.style.left, 10);
+      col += span.style.marginLeft ? parseInt(span.style.marginLeft, 10) : 0;
       const width = parseInt(span.style.width, 10);
       // The run's text starts in its first cell; its other cells are taken by it.
       cells[col] = span.textContent ?? '';
       for (let i = 1; i < width; i++) cells[col + i] = '';
+      col += width;
     }
     return cells.join('');
   });
+}
+
+/** Every change made to `host`'s subtree while `draw` runs (MutationObserver's records). */
+function changes(host: HTMLElement, draw: () => void): MutationRecord[] {
+  const mo = new MutationObserver(() => undefined);
+  mo.observe(host, { subtree: true, childList: true, attributes: true, characterData: true });
+  draw();
+  const out = mo.takeRecords();
+  mo.disconnect();
+  return out;
 }
 
 describe('the picture of a screen', () => {
@@ -36,7 +57,7 @@ describe('the picture of a screen', () => {
       expect(screenRows(s), f.name).toEqual(f.rows);
       const host = document.createElement('div');
       drawScreen(host, s, palette);
-      expect(host.children).toHaveLength(s.rows);
+      expect(host.querySelectorAll('.pk-row')).toHaveLength(s.rows);
       expect(drawnRows(host, s.cols), f.name).toEqual(f.rows);
     }
   });
@@ -70,30 +91,72 @@ describe('the picture of a screen', () => {
     });
     const host = document.createElement('div');
     drawScreen(host, at(0, '⠋ Working… (1s)'), palette);
-    const rowsBefore = [...host.children];
+    const rowsBefore = drawnRowsOf(host);
+    const inDom = [...host.querySelectorAll('.pk-row')];
     const before = screenCounters.rows;
     const next = at(1, '⠙ Working… (1s)');
     drawScreen(host, next, palette);
     expect(screenCounters.rows - before).toBe(2); // the new line and the status, not all 12
     expect(drawnRows(host, 40)).toEqual(screenRows(next));
-    // The rows kept are the same elements, a row higher; the top one is gone.
-    expect(host.children[0]).toBe(rowsBefore[1]);
-    expect(host.children[9]).toBe(rowsBefore[10]);
-    expect(host.children).toHaveLength(12);
-    // Three lines at once, and the cursor's row still drawn with its cursor.
+    // The rows kept are the same elements, a row higher; the top one is the new bottom one, and
+    // no row was added, taken away or moved in the DOM.
+    const rowsNow = drawnRowsOf(host);
+    expect(rowsNow[0]).toBe(rowsBefore[1]);
+    expect(rowsNow[9]).toBe(rowsBefore[10]);
+    expect(rowsNow[11]).toBe(rowsBefore[0]);
+    expect([...host.querySelectorAll('.pk-row')]).toEqual(inDom);
+    // Three lines at once, and the cursor still on its row.
     const three = at(4, '⠹ Working… (2s)');
     drawScreen(host, three, palette);
     expect(screenCounters.rows - before).toBe(2 + 4);
     expect(drawnRows(host, 40)).toEqual(screenRows(three));
-    expect(host.children[11].querySelector('.pk-cursor')).not.toBeNull();
-    expect(host.querySelectorAll('.pk-cursor')).toHaveLength(1);
+    const cursor = host.querySelectorAll<HTMLElement>('.pk-cursor');
+    expect(cursor).toHaveLength(1);
+    expect(inRows(cursor[0].style.top)).toBe(inRows(drawnRowsOf(host)[11].style.top));
+    expect([cursor[0].style.left, cursor[0].style.visibility]).toEqual(['2ch', '']);
+  });
+
+  it('a frame that scrolled changes the host’s transform, the rows it builds, the cursor and nothing else (A8)', () => {
+    const at = (n: number, status: string): PeekScreen => ({
+      cols: 40,
+      rows: 12,
+      cursor: [2, 11],
+      styles: [[null, null, 0]],
+      lines: [...Array.from({ length: 11 }, (_, y) => [[0, 9, 0, `output ${String(n + y).padStart(2, '0')}`]] as PeekScreen['lines'][number]), [[0, status.length, 0, status]]],
+    });
+    const host = document.createElement('div');
+    drawScreen(host, at(0, 'Working (1s)'), palette);
+    drawScreen(host, at(1, 'Working (1s)'), palette);
+    const off = drawnRowsOf(host)[0];
+    const status = drawnRowsOf(host)[11];
+    const cursor = host.querySelector<HTMLElement>('.pk-cursor')!;
+    const log = changes(host, () => drawScreen(host, at(2, 'Working (2s)'), palette));
+    // The host: its transform only (no row added, taken away or moved).
+    expect(log.filter((m) => m.target === host).map((m) => [m.type, m.attributeName])).toEqual([['attributes', 'style']]);
+    expect(host.style.transform).toBe('translateY(calc(-2 * 1.2em))');
+    // The row scrolled off: placed at the bottom and built (the new status line); the old status
+    // row, now the last line of output; the cursor, placed a row on. No other row is touched.
+    const touched = new Set(log.map((m) => (m.target === host ? host : ((m.target as Element).closest?.('.pk-row, .pk-cursor') ?? m.target.parentElement?.closest('.pk-row')) as Node)));
+    expect(touched).toEqual(new Set([host, off, status, cursor]));
+  });
+
+  it('a frame with nothing new writes nothing (A8: a quiet tile)', () => {
+    const s = JSON.parse(JSON.stringify(screens[0].screen)) as PeekScreen;
+    const host = document.createElement('div');
+    drawScreen(host, s, palette);
+    expect(changes(host, () => drawScreen(host, JSON.parse(JSON.stringify(s)) as PeekScreen, palette))).toEqual([]);
+    // Only the cursor moved: the cursor alone, no row.
+    const moved = { ...s, cursor: [0, 0] as [number, number] };
+    const log = changes(host, () => drawScreen(host, moved, palette));
+    expect(log.length).toBeGreaterThan(0);
+    expect(log.every((m) => (m.target as Element).classList.contains('pk-cursor'))).toBe(true);
   });
 
   it('cuts to its cells only a run that can draw past them: not plain ASCII, or italic', () => {
     const host = document.createElement('div');
     const s: PeekScreen = { cols: 40, rows: 1, styles: [[null, null, 0], [null, null, ITALIC]], lines: [[[0, 5, 0, 'plain'], [6, 2, 0, '⠋'], [9, 4, 0, '日本'], [14, 6, 1, 'italic']]] };
     drawScreen(host, s, palette);
-    const spans = [...host.firstElementChild!.children];
+    const spans = [...drawnRowsOf(host)[0].children];
     expect(spans.map((x) => x.classList.contains('pk-clip'))).toEqual([false, true, true, true]);
   });
 
@@ -102,13 +165,11 @@ describe('the picture of a screen', () => {
     const at = (n: number): PeekScreen => ({ cols: 10, rows: 3, styles: [[null, null, 0]], lines: [0, 1, 2].map((y) => [[0, String(n + y).length, 0, String(n + y)]]) });
     for (let n = 0; n <= 10_001; n += 1) drawScreen(host, at(n), palette);
     expect(drawnRows(host, 10).map((r) => r.trim())).toEqual(['10001', '10002', '10003']);
-    // A length in rows (1.2em each), as the DOM gives it back (`calc(2.4em)`).
-    const rows = (css: string): number => Math.round(parseFloat(css.replace(/^.*?calc\(/, '')) / 1.2);
-    expect([...host.children].map((r) => rows((r as HTMLElement).style.top))).toEqual([0, 1, 2]);
+    expect(drawnRowsOf(host).map((r) => inRows(r.style.top))).toEqual([0, 1, 2]);
     expect(host.style.transform).toBe('');
     drawScreen(host, at(10_002), palette);
-    expect(rows(host.style.transform)).toBe(-1);
-    expect([...host.children].map((r) => rows((r as HTMLElement).style.top))).toEqual([1, 2, 3]);
+    expect(inRows(host.style.transform)).toBe(-1);
+    expect(drawnRowsOf(host).map((r) => inRows(r.style.top))).toEqual([1, 2, 3]);
   });
 
   it('puts text in as text, never as markup', () => {
@@ -135,11 +196,14 @@ describe('the picture of a screen', () => {
     const host = document.createElement('div');
     const s: PeekScreen = { cols: 10, rows: 1, cursor: [8, 0], styles: [[null, 4, BOLD | DIM | UNDERLINE | STRIKE], [null, null, HIDDEN]], lines: [[[0, 3, 0, 'abc'], [4, 3, 1, 'pwd']]] };
     drawScreen(host, s, palette);
-    const [a, hidden, cursor] = [...host.firstElementChild!.children] as HTMLElement[];
+    const [a, hidden] = [...drawnRowsOf(host)[0].children] as HTMLElement[];
     expect([a.style.fontWeight, a.style.opacity, a.style.textDecoration, a.style.background !== '']).toEqual(['700', '0.6', 'underline line-through', true]);
-    expect(hidden.style.visibility).toBe('hidden');
-    expect(cursor.classList.contains('pk-cursor')).toBe(true);
-    expect(cursor.style.left).toBe('8ch');
+    expect([hidden.style.visibility, hidden.style.marginLeft]).toEqual(['hidden', '1ch']);
+    const cursor = host.querySelector<HTMLElement>('.pk-cursor')!;
+    expect([cursor.style.left, cursor.style.visibility]).toEqual(['8ch', '']);
+    // No cursor: hidden, not taken away.
+    drawScreen(host, { ...s, cursor: undefined }, palette);
+    expect(host.querySelector<HTMLElement>('.pk-cursor')!.style.visibility).toBe('hidden');
   });
 
   it('fits a screen into its box, never up and never below the floor', () => {

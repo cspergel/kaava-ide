@@ -8,10 +8,11 @@
 //   terminal keeps the keyboard. Placed by `peekPlace`: never over the shown terminal while that
 //   needs you (beside it, or not at all).
 // - **The preview grid**: up to 3 tiles of the project's other live terminals, Needs you first, at
-//   2 fps each; a tile out of view (the row scrolled, the window too narrow) asks for nothing; so
-//   does every tile while the window is minimized (PeekHub.setHidden). A tile's click opens its
-//   Peek above it.
+//   2 fps each, all drawn on one beat (`onBeat`: one page frame for the tiles, not one each); a
+//   tile out of view (the row scrolled, the window too narrow) asks for nothing; so does every
+//   tile while the window is minimized (PeekHub.setHidden). A tile's click opens its Peek above it.
 import type { JSX } from 'preact';
+import type { ReadonlySignal } from '@preact/signals';
 import type { ITheme } from '@xterm/xterm';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { PEEK_FPS, PEEK_H, PEEK_W, TILE_FPS, peekPlace, type PeekScreen, type PeekUi } from '../peek';
@@ -49,12 +50,14 @@ function paletteFor(theme: ITheme): ScreenPalette {
 /** A screen drawn into a box of `box`: scaled to fit (never up), its bottom rows kept. */
 export function ScreenView({ screen, palette, box, label }: { screen: PeekScreen | undefined; palette: ScreenPalette; box: { width: number; height: number }; label: string }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
+  const fit = useRef('');
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !screen) return;
     drawScreen(el, screen, palette);
-    // `scale`, not `transform`: drawScreen moves the screen up with its transform as it scrolls.
-    el.style.scale = String(fitScale(screen.cols, screen.rows, box, SCREEN_PX));
+    // Its fit, written only when it changes: a frame with nothing new writes nothing (A8).
+    const scale = String(fitScale(screen.cols, screen.rows, box, SCREEN_PX));
+    if (fit.current !== scale) el.style.scale = fit.current = scale;
   }, [screen, palette, box.width, box.height]);
   return (
     <div class="pk-box" style={{ width: `${box.width}px`, height: `${box.height}px` }} role="img" aria-label={screen ? `${label}: ${screenRows(screen).map((r) => r.trimEnd()).filter(Boolean).slice(-3).join(' / ')}` : `${label}: waiting for its screen`}>
@@ -119,6 +122,71 @@ export function gridSessions(store: Store): SessionFacts[] {
 
 const TILE_SCREEN = { width: 300, height: 186 };
 
+/** The grid's beat: every tile's period (1 / TILE_FPS), on one clock. */
+export const BEAT_MS = 1000 / TILE_FPS;
+const waiting = new Set<() => void>();
+let beat: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Draws on the grid's next beat (A8): each tile's frames come at the tile's own phase, so drawn
+ * as they come 3 tiles at 2 fps were 6 frames of the page a second; drawn on one beat, they are
+ * one, at most TILE_FPS a second. A timer is armed only while a tile has a frame waiting (none
+ * while the grid is quiet or closed). The returned call takes `draw` back.
+ */
+export function onBeat(draw: () => void): () => void {
+  waiting.add(draw);
+  beat ??= setTimeout(() => {
+    beat = null;
+    const draws = [...waiting];
+    waiting.clear();
+    for (const d of draws) d();
+  }, BEAT_MS - (Date.now() % BEAT_MS));
+  return () => {
+    waiting.delete(draw);
+    if (waiting.size === 0 && beat !== null) {
+      clearTimeout(beat);
+      beat = null;
+    }
+  };
+}
+
+/** Whether the beat's timer is armed (tests: only while a frame waits). */
+export const beatArmed = (): boolean => beat !== null;
+
+/**
+ * A tile's screen: its session's latest frame, drawn on the grid's beat (`onBeat`); its first
+ * frame, and its last going (the grid closed, the window minimized), at once.
+ */
+function useBeatFrame(frame: ReadonlySignal<PeekScreen | undefined>): PeekScreen | undefined {
+  const [shown, setShown] = useState(() => frame.peek());
+  useEffect(() => {
+    let now = shown;
+    let cancel: (() => void) | null = null;
+    const show = (v: PeekScreen | undefined): void => {
+      now = v;
+      setShown(v);
+    };
+    const stop = frame.subscribe((v) => {
+      if (v === now) return;
+      if (v === undefined || now === undefined) {
+        cancel?.();
+        cancel = null;
+        show(v);
+      } else {
+        cancel ??= onBeat(() => {
+          cancel = null;
+          show(frame.peek());
+        });
+      }
+    });
+    return () => {
+      stop();
+      cancel?.();
+    };
+  }, [frame]);
+  return shown;
+}
+
 function Tile({ store, ui, facts, palette }: { store: Store; ui: PeekUi; facts: SessionFacts; palette: ScreenPalette }): JSX.Element {
   const ref = useRef<HTMLButtonElement>(null);
   // In view unless an observer says otherwise (none: always in view).
@@ -131,7 +199,7 @@ function Tile({ store, ui, facts, palette }: { store: Store; ui: PeekUi; facts: 
     return () => io.disconnect();
   }, []);
   useEffect(() => (inView ? ui.hub.want(facts.id, TILE_FPS) : undefined), [inView, facts.id]);
-  const screen = ui.hub.frameOf(facts.id).value;
+  const screen = useBeatFrame(ui.hub.frameOf(facts.id));
   return (
     <button ref={ref} type="button" class="peek pk-tile k-dark" data-opens="peek" data-tile={facts.id} aria-label={`Peek ${facts.title}`} onClick={(e) => ui.show(facts.id, rectOf(e.currentTarget), 'tile', false)}>
       <Head store={store} facts={facts} spy={false} />
