@@ -6,7 +6,9 @@
 // a plan. A preset fills the composer for the lead (To, Mode, the text) and never sends: the
 // user's Enter does. On the empty project's screen there is no tab yet: it also starts a plain
 // Claude tab, exactly as Start's "Start a new Claude tab for this" (MC7), the message held for it.
-// The survey (`plan_survey`, names and sizes) is asked for when it shows.
+// The survey (`plan_survey`, names and sizes) is asked for when it shows. During a Chief of Staff
+// run on the project (ui/cosRun.ts) none is offered: its state is shown instead, so no second
+// planning prompt reaches the run's lead (the user's run, 2026-11-30).
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { FEATURE_PLAN_SOURCE } from '../plan';
@@ -14,7 +16,9 @@ import { MODE_LABEL } from '../state/composeLogic';
 import { fill, planPresets, type Playbook } from '../state/playbooks';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
+import { openWalk } from '../walkthrough';
 import { adoptCss } from './adopt-css';
+import { cosRun } from './cosRun';
 import css from './presets.css?inline';
 
 interface Props {
@@ -31,6 +35,29 @@ export function PlanPresets({ store, actions, project, first, spawn }: Props): J
   adoptCss('presets', css);
   const { plans, composer: c } = store;
   useEffect(() => plans.askSurvey(project), [project]);
+  // A Chief of Staff run on the project (ui/cosRun.ts): no prompt competes with its lead's.
+  const run = cosRun(store, project);
+  if (run) {
+    if (first) return <span class="preset-note" data-cos-run>{run.words}</span>;
+    const folder = store.model.get(project)?.folder ?? null;
+    return (
+      <div class="plan-presets" role="group" aria-label="Plan this project" data-cos-run>
+        <span class="preset-note">{`${run.words}. The lead writes docs/BUILD-PLAN.md itself; no planning prompt goes to it meanwhile.`}</span>
+        {run.walk && folder && (
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={() => {
+              plans.close();
+              openWalk({ folder });
+            }}
+          >
+            Show the run
+          </button>
+        )}
+      </div>
+    );
+  }
   const survey = plans.surveys.value.get(project);
   const list = planPresets(survey);
   const pick = (p: Playbook): void => {

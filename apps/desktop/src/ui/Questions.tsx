@@ -27,6 +27,8 @@ export interface QuestionsProps {
   confirm: string;
   /** Reads the newest block again (the user's click). */
   read: () => void;
+  /** Retry: this round's answer, as sent, again (ui/cosAnswer.ts `retryAnswer`). */
+  retry?: (round: number, done: boolean) => void;
 }
 
 export function Questions(p: QuestionsProps): JSX.Element {
@@ -54,6 +56,12 @@ export function Questions(p: QuestionsProps): JSX.Element {
     setRefused(why);
     return why === null;
   };
+  // Retry: this round's answer, exactly as sent, again (it failed, or waits only on this window).
+  const again = out?.retry && p.retry && (
+    <button type="button" class="btn btn-ghost" data-retry onClick={() => p.retry!(b.round, !!b.done)}>
+      Retry
+    </button>
+  );
   const status = (idle: string): string => (out ? `Round ${b.round}: ${out.words}${out.at === 'sent' ? ` to ${p.who}` : ''}` : (refused ?? idle));
   if (b.done) {
     return (
@@ -64,6 +72,7 @@ export function Questions(p: QuestionsProps): JSX.Element {
             Confirm
           </button>
           <span class="st-note" data-answer={out?.at}>{status(`Sends your confirmation to ${p.who} (held while it works).`)}</span>
+          {again}
         </p>
       </section>
     );
@@ -89,6 +98,7 @@ export function Questions(p: QuestionsProps): JSX.Element {
           Answer
         </button>
         <span class="st-note" data-answer={out?.at}>{status(`Round ${b.round}: sends your answers to ${p.who} (held while it works).`)}</span>
+        {again}
       </p>
     </section>
   );

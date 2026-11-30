@@ -20,20 +20,25 @@ import { fill } from './cosFill';
 
 export type AnswerAt = 'sending' | 'waiting' | 'sent' | 'failed';
 
-/** A card's answer, as the card shows it. */
+/**
+ * A card's answer, as the card shows it: always the truth (the user's run, 2026-11-30: an answer
+ * skipped for a draft at the lead's Idle prompt said "waiting · sends when it can" and never went).
+ */
 export interface AnswerView {
   at: AnswerAt;
-  /** "sent", "waiting: working · sends when it can", "failed: the lead's tab ended". */
+  /** "sent", "waiting: the lead is working · sends when its turn ends", "failed: the lead's tab ended · Retry". */
   words: string;
   /** Exactly what was sent. */
   text: string;
+  /** The card offers Retry (`retryAnswer`): it failed, or waits only on this window (a dialog). */
+  retry: boolean;
 }
 
 const WHY: Partial<Record<ReceiptReason, string>> = {
   working: 'the lead is working',
-  needs_you: 'the lead needs you first',
-  draft: 'you have a draft there',
-  typing: 'you were typing there',
+  needs_you: 'the lead needs you in its tab first (a permission or a question)',
+  draft: "there is unsent text at the lead's prompt: send it or clear it (Esc) in its tab, then Retry",
+  typing: "you were typing in the lead's tab just then: Retry",
   starting: 'the lead is still starting',
   settling: 'the lead is changing state',
   on_hold: 'on hold · Release on its tab',
@@ -44,18 +49,26 @@ const WHY: Partial<Record<ReceiptReason, string>> = {
   not_linked: 'not linked to a conversation',
   no_bracketed_paste: "the tab can't take a paste",
   client_gone: 'the window closed',
+  already_holding: "another message already waits for the lead: cancel it in the composer's receipts, or wait, then Retry",
+  trust_folder: 'Claude asks whether to trust this folder: answer it in the tab',
 };
 const why = (r?: ReceiptReason): string => (r ? (WHY[r] ?? r.replace(/_/g, ' ')) : "the supervisor can't take messages");
+/** When a held answer goes, as the supervisor holds it. */
+const WHEN: Partial<Record<ReceiptReason, string>> = { working: 'sends when its turn ends', trust_folder: 'sends once it is answered' };
 
 /** A delivery's state and words (null: none). */
 export function answerView(d: Delivery | undefined): AnswerView | null {
   if (!d) return null;
   const r = d.receipt;
-  if (!r) return { at: 'sending', words: 'sending…', text: d.text };
-  if (r.state === 'held' || d.again !== undefined) return { at: 'waiting', words: `waiting: ${why(r.reason)} · sends when it can`, text: d.text };
-  if (r.state === 'skipped') return { at: 'failed', words: `failed: ${why(r.reason)}`, text: d.text };
-  if (r.state === 'cancelled') return { at: 'failed', words: 'failed: cancelled', text: d.text };
-  return { at: 'sent', words: 'sent', text: d.text };
+  const at = (a: AnswerAt, words: string, retry = false): AnswerView => ({ at: a, words, text: d.text, retry });
+  if (!r) return at('sending', 'sending…');
+  // Held by the supervisor: it types it itself the moment its check passes.
+  if (r.state === 'held') return at('waiting', `waiting: ${why(r.reason)} · ${(r.reason && WHEN[r.reason]) ?? 'sends when it can'}`);
+  // Skipped at a dialog: this window sends it again at the lead's next state change.
+  if (d.again !== undefined) return at('waiting', `waiting: ${why(r.reason)} · sends once you have answered it there`, true);
+  if (r.state === 'skipped') return at('failed', `failed: ${why(r.reason)}`, true);
+  if (r.state === 'cancelled') return at('failed', 'failed: cancelled', true);
+  return at('sent', 'sent');
 }
 
 /** The answer sent for card `key` (null: none yet). */
@@ -66,6 +79,19 @@ export const canAnswer = (store: Store, key: string): boolean => {
   const a = answerOf(store, key);
   return !a || a.at === 'failed';
 };
+
+/** The one place a Chief of Staff click sends (the composer's `deliver`): an answer, its Retry, a restart. */
+const deliver = (store: Store, key: string, to: number, text: string): boolean => store.composer.deliver(key, to, text);
+
+/**
+ * Retry (the user's click): card `key`'s answer, exactly as it was sent, to the lead's tab again
+ * (`lead`, the current one, else the tab it went to). Null once on its way, else why not.
+ */
+export function retryAnswer(store: Store, key: string, lead?: number): string | null {
+  const d = store.composer.delivered.peek().get(key);
+  if (!d) return 'nothing to retry';
+  return deliver(store, key, lead ?? d.to, d.text) ? null : 'not sent again: it is on its way already';
+}
 
 /** A Chief of Staff card's Approve or Answer: what `answerLead` is given. */
 export interface AnswerArgs {
@@ -92,7 +118,7 @@ export function answerLead(store: Store, a: AnswerArgs): string | null {
     fill(store, text);
     return 'no lead tab known: the composer has it, your Enter sends it';
   }
-  return store.composer.deliver(a.key, a.lead, text) ? null : 'not sent: answered already';
+  return deliver(store, a.key, a.lead, text) ? null : 'not sent: answered already';
 }
 
 /** An Ack card's key (as state/cosView.ts `isAnswered` keeps it). */
@@ -116,6 +142,35 @@ const confirms = new Map<string, string>();
 export const keepConfirm = (lead: number, run: number, text: string): void => void confirms.set(`${lead}#${run}`, text);
 /** The Confirm text kept for the lead's goal (undefined: not begun in this window). */
 export const confirmOf = (lead: number, run: number): string | undefined => confirms.get(`${lead}#${run}`);
+
+/** Each run's brief (Run plan…'s Start sent it), by `lead#run`: Restart the run sends it again. */
+const briefs = new Map<string, string>();
+/** Keeps run `run`'s brief for the lead's tab `lead`. */
+export const keepBrief = (lead: number, run: number, text: string): void => void briefs.set(`${lead}#${run}`, text);
+/** The brief kept for the lead's run (undefined: not begun in this window). */
+export const briefOf = (lead: number, run: number): string | undefined => briefs.get(`${lead}#${run}`);
+
+/** What Restart the run sends before the brief: the lead drops whatever took it off the run. */
+export const RESTART_LEAD = 'Restart: set aside what you were doing since my first message, and start this run again from the brief below.';
+
+/**
+ * Restart the run (the user's click, after the panel's confirm): the run's brief, again, to the
+ * lead's tab, as a new run (its start now: a new `leadRun`, so its rounds are new keys and its
+ * Confirm is carried over). Null once on its way, else why not.
+ */
+export function restartRun(store: Store, project: string, lead: number): string | null {
+  const old = leadRun(store, project, lead);
+  const brief = briefOf(lead, old);
+  if (brief === undefined) return "this window doesn't know the run's brief: use Run plan… again";
+  const run = Date.now();
+  if (!deliver(store, `restart-${lead}#${run}`, lead, `${RESTART_LEAD}\n\n${brief}`)) return 'not sent: a restart is on its way already';
+  keepBrief(lead, run, brief);
+  const confirm = confirmOf(lead, old);
+  if (confirm !== undefined) keepConfirm(lead, run, confirm);
+  const ls = store.cos.leads(project);
+  store.cos.setLeads(project, ls.map((l) => (l.lead === LEAD_NAME && l.session_id === lead ? { ...l, picked: run } : l)));
+  return null;
+}
 
 /** An Ack card (state/cosView.ts `AckCard`), as these need it. */
 interface Ack {

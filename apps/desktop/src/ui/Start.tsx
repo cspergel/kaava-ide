@@ -19,7 +19,11 @@ import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
 import { StartPresets } from './StartPresets';
 import { adoptCss } from './adopt-css';
+import { cosRun } from './cosRun';
 import css from './start.css?inline';
+
+/** The planning presets' ids (state/playbooks.ts `presetOf`): hidden during a Chief of Staff run. */
+const PRESET_IDS: readonly string[] = ['map', 'import', 'next', 'resume', 'stabilize'];
 
 interface Props {
   store: Store;
@@ -34,7 +38,12 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
   // The planning presets (planning presets for an existing project): first for an existing project.
   const project = store.current.value;
   useEffect(() => void (project && store.plans.askSurvey(project)), [project]);
-  const { rows, sep } = startRows(project ? store.plans.surveys.value.get(project) : undefined);
+  const all = startRows(project ? store.plans.surveys.value.get(project) : undefined);
+  // A Chief of Staff run on the project (ui/cosRun.ts): its planning presets are not offered (no
+  // second planning prompt for its lead); the chips stay.
+  const run = project ? cosRun(store, project) : null;
+  const rows = run ? all.rows.filter((p) => !PRESET_IDS.includes(p.id)) : all.rows;
+  const sep = run ? -1 : all.sep;
   return (
     <Popover anchor={anchor} up role="menu" label="Start" class="menu start" trigger="start" onClose={onClose}>
       {/* The two doors first: a new project, or run this one. */}

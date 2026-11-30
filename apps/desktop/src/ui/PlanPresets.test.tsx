@@ -10,7 +10,7 @@ import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_msgs.json';
 import type { ComposeClientMsg } from '../compose';
 import type { PlanClientMsg, PlanMsg, PlanSurveyMsg } from '../plan';
 import { byRole, mount } from '../testing/render';
-import { world, type World } from '../testing/status-world';
+import { working, world, type World } from '../testing/status-world';
 import { Composer } from './Composer';
 import { Empty, Overlays } from './mount';
 
@@ -157,6 +157,46 @@ describe("the empty project's screen", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(root.querySelector('.plan-presets')).toBeNull();
     expect(root.textContent).toContain('No session in App yet.');
+  });
+});
+
+// The user's run of 2026-11-30: during Run plan…'s interview, "Open Build Map" offered "Map this
+// project", and that second prompt took the lead off its run. While a project has a Chief of Staff
+// run (a lead linked to a live tab, or Run plan…'s "Plan running"), no planning preset is offered,
+// in the Build Map, Mission Control or Start: the run's state is, and nothing fills or sends.
+describe('during a Chief of Staff run', () => {
+  it('the Build Map, Mission Control and Start offer no planning preset, and say what the run is doing', async () => {
+    const { w, root, k, sent } = setup();
+    w.store.plans.take(NONE);
+    w.store.plans.take(SURVEY);
+    w.store.cos.setLeads(k, [{ lead: 'kaava-lead', session_id: 2 }]);
+    w.feed(working(2));
+    w.store.plans.openMap(k);
+    const note = await vi.waitFor(() => root.querySelector<HTMLElement>('.bm-empty [data-cos-run]') ?? Promise.reject(new Error('no note yet')), { timeout: 5000, interval: 5 });
+    expect(note.textContent).toContain('The Chief of Staff is writing the plan · the lead is working');
+    expect(root.querySelector('[data-preset]'), 'a preset during the run').toBeNull();
+    w.store.plans.openMission();
+    await vi.waitFor(() => expect(root.querySelector('.mc-none-row [data-cos-run]')).not.toBeNull(), { timeout: 5000, interval: 5 });
+    expect(root.querySelector('.mc-none-row [data-preset]')).toBeNull();
+    w.store.plans.close();
+    const m = mount(<Composer store={w.store} actions={w.actions} />);
+    unmounts.push(m.unmount);
+    w.store.composer.summon();
+    byRole(m.root, 'button', 'Start ▾')[0].click();
+    await vi.dynamicImportSettled();
+    const rows = [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Start"] [role="menuitem"]:not([data-run-plan]) .lbl')].map((e) => e.textContent);
+    expect(rows).not.toContain('Map this project');
+    expect(rows).toContain('Build a feature');
+    expect(sent).toEqual([]);
+  });
+
+  it('a lead link to a tab that ended is no run: the presets come back', async () => {
+    const { w, root, k } = setup();
+    w.store.plans.take(NONE);
+    w.store.cos.setLeads(k, [{ lead: 'kaava-lead', session_id: 2 }]);
+    w.store.sessions.value = w.store.sessions.peek().map((f) => (f.id === 2 ? { ...f, alive: false } : f));
+    w.store.plans.openMap(k);
+    expect(labels(await presets(root))[0]).toBe('Create a build plan');
   });
 });
 

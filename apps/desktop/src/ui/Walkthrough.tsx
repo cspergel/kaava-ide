@@ -132,6 +132,8 @@ function advance(r: Run, store: Store): void {
   // The Chief of Staff's own links: the leeway setting and the lead's tab (its questions' and the panel's lead).
   runsLink.send?.({ type: 'set_cos_folder', project: r.c.folder, folder: DEFAULT_ROOT, leeway: r.c.leeway });
   store.cos.setLeads(t.project, [{ lead: LEAD_NAME, session_id: t.id, ...(t.key ? { key: t.key } : {}), picked: at }, ...store.cos.leads(t.project).filter((l) => l.lead !== LEAD_NAME)]);
+  // The run's brief (`briefFor`, the autonomous one): the panel's Restart the run sends it again.
+  void import('./CosStart').then((m) => m.keepBrief(t.id, at, text));
 }
 
 /** Go (and Retry): the lead's Claude tab in the folder, on this click; the brief follows once it is ready. */

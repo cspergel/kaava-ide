@@ -5,7 +5,8 @@
 //   tool call now, or its state). A click opens the tab (a subagent: its lead's tab).
 // - **The lead's line:** what it waits for and what to do. A blocker question is answered in one
 //   click (Answer: the recommended answer, ui/cosAnswer.ts `answerLead`, the user's decision
-//   2026-11-30), or in the panel, under one key: a question goes once.
+//   2026-11-30), or in the panel, under one key: a question goes once. Its answer's state is the
+//   truth (ui/AnswerState.tsx: sending, waiting and why, sent, failed and why), with Retry.
 // - **The Chief of Staff panel** (the dock's, ui/CosDock.tsx: progress, Needs you, Leads, Next, and
 //   Change how it runs…), wired into `walkLink.cosPanel` as this chunk loads, before the view first
 //   draws (no redraw race, `ready`), and **the Build Map strip**.
@@ -17,7 +18,8 @@ import { answerText } from '../state/cosPrompts';
 import { folderKey } from '../state/projects';
 import type { Actions, SessionFacts, Store } from '../state/store';
 import { walkLink, type CosPanelProps } from '../walkthrough';
-import { answerLead, answerOf, answerView, leadRun, roundKey } from './cosAnswer';
+import { AnswerState } from './AnswerState';
+import { answerLead, answerOf, answerView, leadRun, retryAnswer, roundKey } from './cosAnswer';
 import type { DockProps } from './CosDock';
 import { Screen, type Run } from './Walkthrough';
 
@@ -93,10 +95,11 @@ export function Running({ store, actions, run: r, lead: t, away }: Props & { run
   const ask = block?.questions[0];
   const line: [string, JSX.Element | false] = !t?.alive
     ? [`The lead ended${t?.exitCode != null ? ` (exit ${t.exitCode})` : ''}. Resume its conversation to go on.`, !!t && btn('Resume the lead', () => actions.resume(t.id, false))]
-    : asked && !(out && out.at !== 'failed')
-      ? [`${ask!.q}${ask!.recommended ? ` (recommended: ${ask!.recommended})` : ''}${asked > 1 ? ` · and ${asked - 1} more in the panel` : ''}${refused ? ` (${refused})` : out ? ` (${out.words})` : ''}`, btn('Answer', answer)]
+    : asked && !out
+      ? [`${ask!.q}${ask!.recommended ? ` (recommended: ${ask!.recommended})` : ''}${asked > 1 ? ` · and ${asked - 1} more in the panel` : ''}${refused ? ` (${refused})` : ''}`, btn('Answer', answer)]
       : asked
-        ? [`Your answer: ${out!.words}.`, false]
+        ? // Its answer, truthfully (sending, waiting and why, sent, or failed and why), with Retry where it failed or waits on this window.
+          [`${refused ? `${refused} · ` : ''}Your answer: `, <AnswerState key="a" a={out} retry={() => void setRefused(retryAnswer(store, key, t!.id))} />]
         : brief?.at === 'waiting'
           ? [`Your brief is ${brief.words}: nothing to do.`, false]
           : brief?.at === 'failed'

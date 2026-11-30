@@ -18,7 +18,8 @@ import type { RunsLink, TeamSpec } from '../runs';
 import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer, type WaitTask } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
-import { ackState, answerOf, offerKey, sendAck, sendOffer } from './cosAnswer';
+import { AnswerState } from './AnswerState';
+import { ackKey, ackState, answerOf, offerKey, retryAnswer, sendAck, sendOffer } from './cosAnswer';
 import { cosStyles } from './cos-css';
 import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { clockTime } from './names';
@@ -110,7 +111,14 @@ export function CosFoot(p: CosProps): JSX.Element | null {
         const done = isAnswered(c, out, lead);
         const { a, line } = ackState(store, c, done);
         return line ? (
-          <p class="bm-sub" data-answered key={`${c.lead}#${c.id}`}>{line}</p>
+          <p class="bm-sub" data-answered key={`${c.lead}#${c.id}`}>
+            {line}
+            {a?.retry && (
+              <button type="button" class="btn btn-ghost" data-retry onClick={() => setNote(retryAnswer(store, ackKey(c), lead))}>
+                Retry
+              </button>
+            )}
+          </p>
         ) : (
           <div class="cos-card" data-ack key={`${c.lead}#${c.id}`}>
             <p>
@@ -124,7 +132,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
             <button type="button" class="btn btn-ghost" onClick={() => fill(store, say.decline(c.id), lead)}>
               Decline…
             </button>
-            {a && <span class="bm-sub" data-answer={a.at}>{a.words}</span>}
+            <AnswerState a={a} retry={() => setNote(retryAnswer(store, ackKey(c), lead))} />
           </div>
         );
       })}
@@ -148,7 +156,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
           <button type="button" class="btn btn-ghost" onClick={() => (store.cos.dismiss(project, offer.id, true), hide(offer.id))}>
             Never for this
           </button>
-          {sentOffer && <span class="bm-sub" data-answer={sentOffer.at}>{sentOffer.words}</span>}
+          <AnswerState a={sentOffer} retry={() => setNote(retryAnswer(store, offerKey(offer.id), lead))} />
         </div>
       )}
       {note && <p class="bm-sub">{note}</p>}

@@ -14,8 +14,12 @@
 //   Enter or click (the plan's hard rule).
 // - **A Chief of Staff answer** (`deliver`; the user's decision, 2026-11-30: "Approve/Answer
 //   sends"): a question's or offer's Approve or Answer click is the user's send. Its text goes whole
-//   to the lead's one tab through the same `compose` (with `hold`), once per card; skipped at a
-//   dialog, a draft or a key, it goes again at that tab's next state change (an event, no timer).
+//   to the lead's one tab through the same `compose` (with `hold`), once per card. Skipped at a
+//   dialog, it goes again at that tab's next state change (an event, no timer: the user's answer in
+//   the tab changes it). Skipped for a draft or a key (the supervisor never holds those: compose.rs
+//   rules 10 and 11) it has failed, and its card says why with Retry: at an Idle prompt nothing
+//   changes the tab's state until the user acts there, and waiting for that change left the answer
+//   at "waiting" for good (the user's run, 2026-11-30: "answers don't reach it").
 import { computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import { composeMsg, FEATURE_COMPOSE, MAX_RECIPIENTS, type ComposeClientMsg, type ReceiptMsg, type ReceiptReason, type ReceiptState } from '../compose';
 import type { SessionFacts } from './store';
@@ -44,12 +48,12 @@ export interface Delivery {
   to: number;
   text: string;
   receipt?: Receipt;
-  /** Skipped for what passes (a dialog, a draft, a key): goes again once the tab's state is no longer this one. */
+  /** Skipped at a dialog: goes again once the tab's state is no longer this one. */
   again?: string;
 }
 
-/** The reasons a held answer may still go (`deliver`): a dialog, a draft or a key, each passes. */
-const PASSES: readonly (ReceiptReason | undefined)[] = ['needs_you', 'draft', 'typing'];
+/** The reason a skipped answer goes again by itself (`deliver`): a dialog, which the user's answer ends with a state change. */
+const PASSES: readonly (ReceiptReason | undefined)[] = ['needs_you'];
 
 export interface Composer {
   open: Signal<boolean>;
@@ -85,8 +89,9 @@ export interface Composer {
   /**
    * A Chief of Staff question's or offer's Approve or Answer (the user's decision, 2026-11-30: the
    * click is the user's send): `text`, exactly, to the one tab `to`, as Send does (`compose`, `hold`:
-   * it waits while the tab works). Once per `key`: false if that key's answer is sent or waiting
-   * (one that failed may go again). A tab that is gone, or no supervisor, fails it at once.
+   * it waits while the tab works). Once per `key`: false if that key's answer is typed, on its way
+   * or held by the supervisor; one skipped (waiting to go again or not) or cancelled may go again
+   * (Retry). A tab that is gone, or no supervisor, fails it at once.
    */
   deliver(key: string, to: number, text: string): boolean;
   /** Start (M1.4) is open over the field. */
@@ -208,7 +213,7 @@ export function createComposer(src: Sources): Composer {
     next: null,
     deliver(key, session, words) {
       const d = delivered.peek().get(key);
-      if (d && !(d.receipt?.state === 'cancelled' || (d.receipt?.state === 'skipped' && d.again === undefined))) return false;
+      if (d && !(d.receipt?.state === 'cancelled' || d.receipt?.state === 'skipped')) return false;
       post(key, { id: '', to: session, text: words });
       return true;
     },
