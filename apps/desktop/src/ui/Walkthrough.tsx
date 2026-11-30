@@ -134,6 +134,8 @@ function advance(r: Run, store: Store): void {
     m.cosDrafts.set(t.project, { goal: goalOf(r.c), typed: null, pick: t.id, skills: false, chosen: r.c.leeway, lead: t.id, ...(t.key ? { leadKey: t.key } : {}), after: at, started: at, brief });
     // The interview's Confirm, as the sheet builds it for this draft: the dock (the Watch view's panel) sends it.
     m.keepConfirm(t.id, at, confirmText(`${rootOf(DEFAULT_ROOT)}/${slugOf(goalOf(r.c))}`, [], r.c.leeway));
+    // The run's brief: the panel's Restart the run sends it again.
+    m.keepBrief(t.id, at, text);
   });
 }
 

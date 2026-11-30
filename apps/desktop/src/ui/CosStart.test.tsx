@@ -153,7 +153,7 @@ describe('the Chief of Staff sheet', () => {
     expect(compose).toHaveLength(1);
     const id = compose[0].id as string;
     w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'held', reason: 'working' });
-    await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe('Round 2: waiting: the lead is working · sends when it can'));
+    await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe('Round 2: waiting: the lead is working · sends when its turn ends'));
     w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'delivered' });
     await vi.waitFor(() => expect(q(s, 'section[aria-label="Questions"] [data-answer]').textContent).toBe('Round 2: sent to S01'));
     expect(answer.disabled).toBe(true);

@@ -13,7 +13,7 @@ import type { PlanMsg } from '../plan';
 import type { CosMsg } from '../state/cos';
 import { mount } from '../testing/render';
 import { waiting, working, world, type World } from '../testing/status-world';
-import { ackKey, answerLead, answerOf, offerKey } from './cosAnswer';
+import { ackKey, answerLead, answerOf, offerKey, retryAnswer } from './cosAnswer';
 import { Overlays } from './mount';
 
 let unmounts: (() => void)[] = [];
@@ -85,7 +85,7 @@ describe('Acknowledge sends', () => {
     const id = (s.compose[0] as { id: string }).id;
     expect(s.compose).toEqual([{ type: 'compose', id, to: [1], text: 'ack R12', hold: true }]);
     s.w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'held', reason: 'working' });
-    await until(() => answeredLine(s) === `${ACK.lead} · scope R12: waiting: the lead is working · sends when it can · waiting for the lead`, 'waiting');
+    await until(() => answeredLine(s) === `${ACK.lead} · scope R12: waiting: the lead is working · sends when its turn ends · waiting for the lead`, 'waiting');
     s.w.feed(waiting(1));
     s.w.store.composer.receipt({ type: 'receipt', id, session_id: 1, state: 'delivered' });
     await until(() => answeredLine(s) === `${ACK.lead} · scope R12: sent · waiting for the lead`, 'sent');
@@ -97,13 +97,39 @@ describe('Acknowledge sends', () => {
     button(await ackCard(s), 'Acknowledge')!.click();
     const first = (s.compose[0] as { id: string }).id;
     s.w.store.composer.receipt({ type: 'receipt', id: first, session_id: 1, state: 'skipped', reason: 'needs_you' });
-    expect(answerOf(s.w.store, key(s))).toMatchObject({ at: 'waiting', words: 'waiting: the lead needs you first · sends when it can' });
+    expect(answerOf(s.w.store, key(s))).toMatchObject({ at: 'waiting', words: 'waiting: the lead needs you in its tab first (a permission or a question) · sends once you have answered it there', retry: true });
     expect(s.compose).toHaveLength(1);
     s.w.feed(working(1));
     expect(s.compose).toEqual([s.compose[0], { type: 'compose', id: expect.stringMatching(/^cos-/), to: [1], text: 'ack R12', hold: true }]);
     expect((s.compose[1] as { id: string }).id).not.toBe(first);
     s.w.feed(waiting(1));
     expect(s.compose, 'once: a new state with no new skip sends nothing more').toHaveLength(2);
+  });
+
+  // The user's run of 2026-11-30 ("answers don't reach it"): the supervisor skips an answer for a
+  // draft at the lead's Idle prompt (it never holds one), and waiting for the tab's next state
+  // change left it at "waiting · sends when it can" for good. Now: failed, why, and Retry.
+  it('skipped for a draft or a key, it fails and says why, never goes by itself, and Retry sends the same answer once', async () => {
+    const s = await setup();
+    button(await ackCard(s), 'Acknowledge')!.click();
+    const first = (s.compose[0] as { id: string }).id;
+    s.w.store.composer.receipt({ type: 'receipt', id: first, session_id: 1, state: 'skipped', reason: 'draft' });
+    expect(answerOf(s.w.store, key(s))).toMatchObject({ at: 'failed', retry: true, words: "failed: there is unsent text at the lead's prompt: send it or clear it (Esc) in its tab, then Retry" });
+    const card = await until(() => s.root.querySelector<HTMLElement>('.cos-card[data-ack]'), 'the card again');
+    expect(card.querySelector('[data-answer="failed"]')!.textContent).toContain('unsent text');
+    s.w.feed(working(1));
+    s.w.feed(waiting(1));
+    expect(s.compose, 'nothing goes by itself').toHaveLength(1);
+    button(card, 'Retry')!.click();
+    expect(s.compose).toEqual([s.compose[0], { type: 'compose', id: expect.stringMatching(/^cos-/), to: [1], text: 'ack R12', hold: true }]);
+    const second = (s.compose[1] as { id: string }).id;
+    s.w.store.composer.receipt({ type: 'receipt', id: second, session_id: 1, state: 'skipped', reason: 'typing' });
+    expect(answerOf(s.w.store, key(s))).toMatchObject({ at: 'failed', retry: true });
+    expect(retryAnswer(s.w.store, key(s))).toBeNull();
+    expect(retryAnswer(s.w.store, key(s)), 'on its way: a second Retry is refused').toBe('not sent again: it is on its way already');
+    expect(s.compose).toHaveLength(3);
+    s.w.store.composer.receipt({ type: 'receipt', id: (s.compose[2] as { id: string }).id, session_id: 1, state: 'sent' });
+    expect(answerOf(s.w.store, key(s))).toMatchObject({ at: 'sent', retry: false });
   });
 
   it('a second click on the same card is refused', async () => {

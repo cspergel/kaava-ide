@@ -27,7 +27,7 @@ import { modeWord } from '../state/permissionMode';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
-import { answerLead, answerOf, canAnswer, confirmOf, leadRun, roundKey } from './cosAnswer';
+import { answerLead, answerOf, briefOf, canAnswer, confirmOf, leadRun, restartRun, retryAnswer, roundKey } from './cosAnswer';
 import { cosStyles } from './cos-css';
 import css from './cosdock.css?inline';
 import { fill, leadTab, useCosWatch } from './cosFill';
@@ -132,8 +132,26 @@ export function CosDock(p: DockProps): JSX.Element {
   const keyOf = (round: number, done: boolean): string => roundKey(lead ?? 0, run, round, done);
   const open = !!block && canAnswer(store, keyOf(block.round, !!block.done));
   const confirm = lead !== undefined ? confirmOf(lead, run) : undefined;
+  // The lead off its run (the user's run, 2026-11-30: another prompt took it off the interview): its
+  // turn ended at its prompt with no questions block in its last reply, and no plan for this run.
+  const leadState = lead !== undefined ? store.status.value.sessions.get(lead)?.state : undefined;
+  const off = lead !== undefined && leadState === 'idle' && !!reply && !block && !plan?.cos;
+  const brief = lead !== undefined ? briefOf(lead, run) : undefined;
+  const [restart, setRestart] = useState<'ask' | string | null>(null);
+  const doRestart = (): void => {
+    if (lead === undefined) return;
+    const why = restartRun(store, project, lead);
+    setRestart(why ?? 'Sent: the run starts again from its brief.');
+    if (why !== null) return;
+    // The Chief of Staff sheet's draft follows the new run (its rounds' keys are the dock's).
+    const at = leadRun(store, project, lead);
+    void import('./CosStart').then((m) => {
+      const d = m.cosDrafts.get(project);
+      if (d) m.cosDrafts.set(project, { ...d, started: at, after: at, confirmed: undefined });
+    });
+  };
   // A Confirm counts once its text is known here (else it is the sheet's, as before).
-  const needs = cards.length + (cos?.offers.length ?? 0) + (open ? (!block.done ? block.questions.length : confirm !== undefined ? 1 : 0) : 0);
+  const needs = cards.length + (cos?.offers.length ?? 0) + (open ? (!block.done ? block.questions.length : confirm !== undefined ? 1 : 0) : 0) + (off ? 1 : 0);
   const label = `Chief of Staff${needs ? `: ${needs} need${needs === 1 ? 's' : ''} you` : ''}`;
 
   if (collapsed) {
@@ -184,9 +202,42 @@ export function CosDock(p: DockProps): JSX.Element {
               sent={(round, done) => answerOf(store, keyOf(round, done))}
               confirm={confirm ?? ''}
               read={() => runs?.send?.({ type: 'questions_reply', session_id: lead, after: run })}
+              retry={(round, done) => void retryAnswer(store, keyOf(round, done), lead)}
             />
           </div>
         ))}
+        {lead !== undefined && reply && !block && (
+          <div class="cdock-qs" data-lead-state={off ? 'off' : 'no-block'}>
+            <p class="cdock-q">
+              <span>{off ? "? The lead's turn ended with no questions block, and there is no plan for this run yet: it may have gone off the run." : "? No questions block in the lead's last reply."}</span>
+              <button type="button" class="btn btn-ghost" onClick={() => runs?.send?.({ type: 'questions_reply', session_id: lead, after: run })}>
+                Read the reply
+              </button>
+            </p>
+            {brief !== undefined && leadState === 'idle' && (
+              <p class="cdock-q" data-restart>
+                {restart === 'ask' ? (
+                  <>
+                    <span>Send this run's brief to the lead again? It starts the run over.</span>
+                    <button type="button" class="btn" onClick={doRestart}>
+                      Send the brief again
+                    </button>
+                    <button type="button" class="btn btn-ghost" onClick={() => setRestart(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {restart && <span class="bm-sub">{restart}</span>}
+                    <button type="button" class="btn btn-ghost" onClick={() => setRestart('ask')}>
+                      Restart the run…
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+        )}
         {looks.map((c) => (
           <p class="cdock-q" key={`${c.lead}#${c.id}`}>
             <span>{`? ${c.outcome || c.id}`}</span>

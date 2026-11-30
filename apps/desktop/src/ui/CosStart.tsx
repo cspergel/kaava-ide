@@ -47,7 +47,7 @@ import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { clockTime } from './names';
-import { answerLead, answerOf, keepConfirm, leadRun, roundKey } from './cosAnswer';
+import { answerLead, answerOf, keepBrief, keepConfirm, leadRun, retryAnswer, roundKey } from './cosAnswer';
 import { Icon } from './icons';
 import { Questions } from './Questions';
 import studioCss from './studio.css?inline';
@@ -116,7 +116,7 @@ const inTree = (f: string | null, root: string): boolean => !!f && (norm(f) === 
 /** Each project's draft, kept while this window lives (module state of the lazy chunk). */
 export const cosDrafts = new Map<ProjectKey, CosDraft>();
 /** Run plan… keeps its goal's Confirm text through this chunk (no chunk of its own for it: K7). */
-export { keepConfirm };
+export { keepBrief, keepConfirm };
 
 /** What this PC runs comfortably: Team Builder's number (kept in this browser), else half its processors. */
 function cap(): number {
@@ -388,7 +388,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
               </button>
             </p>
           )}
-          <Questions who={who} reply={reply} answer={answer} sent={(round, done) => answerOf(store, roundOf(round, done))} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
+          <Questions who={who} reply={reply} answer={answer} sent={(round, done) => answerOf(store, roundOf(round, done))} confirm={confirm} read={() => id && askQuestions(id, d.after)} retry={(round, done) => void retryAnswer(store, roundOf(round, done), id || undefined)} />
           {small && (
             <p class="st-row" aria-label="A small goal" data-small>
               <span class="st-note">{'This looks small: a single tab with /goal <finish condition> may be cheaper.'}</span>
