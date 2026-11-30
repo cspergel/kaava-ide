@@ -82,6 +82,7 @@ import { connectTeams, teamsLink } from './agentTeams';
 import { pushLink } from './push';
 import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
 import { FEATURE_PROJECT_CREATE, newProjectLink } from './newProject';
+import { FEATURE_PLAN_FIND, walkLink } from './walkthrough';
 // ACP tabs (the ACP plan, Task X6): the `AcpUi` chunk's link.
 import { acpLink, acpWelcome, takeAcp } from './ui/acp/lazy';
 
@@ -2070,6 +2071,7 @@ function onServer(m: ServerMsg): void {
       phoneStartLink.serveOn = features.includes('phone_serve');
       phoneStartLink.pushOn = features.includes('phone_push');
       newProjectLink.on = features.includes(FEATURE_PROJECT_CREATE);
+      walkLink.on = features.includes(FEATURE_PLAN_FIND);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();
@@ -2391,7 +2393,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data) && !newProjectLink.take?.(ev.data) && !takeAcp(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data) && !newProjectLink.take?.(ev.data) && !walkLink.take?.(ev.data) && !takeAcp(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with

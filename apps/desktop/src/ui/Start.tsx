@@ -12,6 +12,7 @@ import { useEffect } from 'preact/hooks';
 import { fill, startRows } from '../state/playbooks';
 import { MODE_LABEL } from '../state/composeLogic';
 import { newProjectLink } from '../newProject';
+import { openWalk } from '../walkthrough';
 import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
 import { StartPresets } from './StartPresets';
@@ -34,6 +35,12 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
   const { rows, sep } = startRows(project ? store.plans.surveys.value.get(project) : undefined);
   return (
     <Popover anchor={anchor} up role="menu" label="Start" class="menu start" trigger="start" onClose={onClose}>
+      {/* Run plan… first (the walkthrough): project, plan, team, how much it asks, then Start. */}
+      <button type="button" role="menuitem" class="menu-row" data-run-plan="" title="Run plan…: pick the plan and the team, then watch your agents work" onClick={() => (onClose('done'), openWalk({ folder: store.projects.value.find((p) => p.key === project)?.folder ?? null, step: 0 }))}>
+        <span class="lbl">Run plan…</span>
+        <span class="hint">plan, team, go</span>
+      </button>
+      <div class="menu-sep" />
       <StartPresets store={store} onClose={onClose} part="saved" />
       {rows.map((p, i) => {
         const hint = `${MODE_LABEL[p.mode]} · suits /effort ${p.effort}`;

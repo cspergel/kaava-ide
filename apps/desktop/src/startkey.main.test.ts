@@ -50,6 +50,8 @@ describe('Ctrl+Shift+S with no tab open', () => {
     ctrlShiftS(document.body);
     const menu = await start();
     expect([...menu.querySelectorAll('.menu-row .lbl')].map((l) => l.textContent)).toContain('New project…');
+    // Run plan… (the walkthrough) first.
+    expect(menu.querySelector('.menu-row .lbl')!.textContent).toBe('Run plan…');
   });
 
   it('opens Start with the keyboard in the sidebar', async () => {

@@ -169,9 +169,9 @@ describe('Start', () => {
     w.store.composer.summon();
     byRole(m.root, 'button', 'Start ▾')[0].click();
     await vi.dynamicImportSettled();
-    const rows = [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Start"] [role="menuitem"] .lbl')].map((e) => e.textContent);
+    const rows = [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Start"] [role="menuitem"]:not([data-run-plan]) .lbl')].map((e) => e.textContent);
     expect(rows.slice(0, 6)).toEqual(['Map this project', 'Import my existing plan', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize', 'Build a feature']);
-    expect(document.querySelector('[role="menu"][aria-label="Start"] .menu-sep + [role="menuitem"] .lbl')!.textContent).toBe('Build a feature');
+    expect(document.querySelectorAll('[role="menu"][aria-label="Start"] .menu-sep + [role="menuitem"] .lbl')[1].textContent, 'the first is after Run plan…').toBe('Build a feature');
     expect(surveys(planSent)).toEqual([{ type: 'plan_survey', path: APP }]);
   });
 });

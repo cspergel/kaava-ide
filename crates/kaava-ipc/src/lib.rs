@@ -160,3 +160,6 @@ pub use agent_teams::FEATURE_AGENT_TEAMS;
 // ACP agents: one adapter for any Agent Client Protocol agent (docs/plans/2026-11-29-acp-adapter.md).
 pub mod acp;
 pub use acp::FEATURE_ACP;
+// Run plan… (the walkthrough): a folder's plan files and its shape, read-only.
+pub mod plan_find;
+pub use plan_find::FEATURE_PLAN_FIND;

@@ -17,6 +17,7 @@ import { take } from '../state/runs';
 import { byRole, mount } from '../testing/render';
 import { world } from '../testing/status-world';
 import { cosDrafts } from './CosStart';
+import { walkLink } from '../walkthrough';
 import { Overlays } from './mount';
 
 const client = (name: string): Record<string, unknown> => fixtures.client.find((e) => e.name === name)!.json as Record<string, unknown>;
@@ -40,6 +41,7 @@ afterEach(() => {
   unmount = null;
   cosDrafts.clear();
   runsLink.cos.value = null;
+  walkLink.open.value = null;
   profilesLink.send = null;
   newProjectLink.on = false;
   connectRuns(null, []);
@@ -102,7 +104,7 @@ describe('the New project sheet', () => {
     expect(sent).toEqual([]);
   });
 
-  it('creates, then opens a Claude tab there and the Chief of Staff with the plans as the brief: a draft only, nothing filled or sent', async () => {
+  it('creates, then opens Run plan… on the new project with its plans chosen: no tab yet, nothing filled or sent', async () => {
     const { w, s, compose } = await open();
     input(q(s, 'input[aria-label="Name"]'), 'new-app');
     // A picked plan (its bytes) and a mockup; an .exe is refused with why.
@@ -113,40 +115,25 @@ describe('the New project sheet', () => {
     pick.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(s.textContent).toContain('home.png'));
     expect(s.textContent).toContain('tool.exe: only plans');
+    expect(s.textContent).toContain('Then Run plan… opens with your plans');
     byRole(s, 'button', 'Create')[0].click();
     expect(sent).toEqual([{ type: 'project_create', parent: 'C:\\Work', name: 'new-app', init_git: true, files: [
       { name: 'plan.md', kind: 'plan', from: { bytes: btoa('# Plan') } },
       { name: 'home.png', kind: 'mockup', screen: 'home', from: { bytes: btoa(String.fromCharCode(1, 2)) } },
     ] }]);
-    expect(w.actions.spawn).not.toHaveBeenCalled();
 
-    // The supervisor's answer (the contract's fixture).
+    // The supervisor's answer (the contract's fixture): the walkthrough opens at its Plan step,
+    // the plans copied in chosen; its own Start opens the Claude tab (ui/Walkthrough.test.tsx).
     expect(newProjectLink.take?.(JSON.stringify(server('project_created')))).toBe(true);
-    expect(w.actions.spawn).toHaveBeenCalledTimes(1);
-    expect(w.actions.spawn).toHaveBeenCalledWith('claude', false, 'C:\\Work\\new-app');
+    expect(walkLink.open.value).toEqual({ folder: 'C:\\Work\\new-app', plans: ['docs/plans/plan.md'], mockups: true, step: 1 });
     expect(w.store.overlay.value, 'the sheet closes').toBeNull();
-    expect(runsLink.cos.value, 'the Chief of Staff waits for the tab').toBeNull();
-
-    // The tab appears: the Chief of Staff opens on its project, the tab its lead, the brief attached.
-    const key = w.store.model.add('C:\\Work\\new-app');
-    w.store.sessions.value = [...w.store.sessions.peek(), { id: 7, title: 'S07 · Claude', program: 'claude', folder: 'C:\\Work\\new-app', project: key, alive: true, exitCode: null, orphan: false, saveScreen: true, chip: 1 }];
-    await vi.waitFor(() => expect(runsLink.cos.value).toEqual({ project: key, folder: 'C:\\Work\\new-app' }));
-    const brief = { plans: ['docs/plans/plan.md'], mockups: true };
-    expect(cosDrafts.get(key)).toMatchObject({ goal: 'build new-app as its plans describe', pick: 7, lead: null, brief });
-    const cos = await vi.waitFor(() => document.querySelector<HTMLElement>('section[aria-label^="Chief of Staff"]') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
-    expect(cos.textContent).toContain('Brief (from New project): docs/plans/plan.md, docs/cos/mockups/');
-    // Fill-only: nothing in the composer, nothing typed, no message but the create.
+    expect(w.actions.spawn, 'no tab before Start').not.toHaveBeenCalled();
+    expect(runsLink.cos.value).toBeNull();
     expect([w.store.composer.text.value, compose, sent.length]).toEqual(['', [], 1]);
-    expect(runs.filter((m) => m.type !== 'plan_survey' && m.type !== 'watch_cos' && m.type !== 'cos_folder'), 'no spawn, no set_cos_folder, no compose').toEqual([]);
-
-    // The user's own click fills the composer for the lead, with the brief; still nothing is sent.
-    byRole(cos, 'button', 'Fill the composer')[0].click();
-    expect(w.store.composer.text.value).toBe(interviewPrompt('build new-app as its plans describe', [], 'docs/cos', [], brief));
-    expect(w.store.composer.text.value).toContain("The brief: this new project's plans are in docs/plans/plan.md. Read them first");
-    expect(w.store.composer.text.value).toContain('The mockups are already in docs/cos/mockups/');
-    expect(w.store.composer.to.value).toEqual([7]);
-    expect(compose, 'nothing typed into the tab').toEqual([]);
-    expect(sent.length).toBe(1);
+    // The walkthrough shows its Plan step with the new plan chosen.
+    const t = await vi.waitFor(() => document.querySelector<HTMLElement>('#wk-title') ?? Promise.reject(new Error('no walkthrough yet')), { timeout: 5000, interval: 5 });
+    expect(t.textContent).toBe('Which plan?');
+    expect(document.querySelector('.walk input[type="radio"]:checked')!.closest('label')!.textContent).toBe('docs/plans/plan.md');
   });
 
   it('says why a create was refused, and starts nothing', async () => {

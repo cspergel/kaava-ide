@@ -1,0 +1,15 @@
+/* Run plan… (ui/Walkthrough.tsx, its own chunk: added once through adopt-css). One step a screen:
+   a big title, a sentence of help, the choices, Back and Next. Tokens only (K11); static. */
+.walk .wk-title { font-size: var(--k-fs-xl); color: var(--k-text-primary); }
+.walk .wk-title:focus { outline: none; }
+.walk fieldset { display: grid; gap: var(--k-space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.walk .wk-opt { display: flex; gap: var(--k-space-3); align-items: flex-start; padding: var(--k-space-3); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-md); background: var(--k-surface-2); cursor: pointer; }
+.walk .wk-opt:has(input:checked) { border-color: var(--k-border-accent); }
+.walk .wk-opt input { height: auto; margin-top: 2px; }
+.walk .wk-opt b { color: var(--k-text-primary); font-weight: var(--k-fw-medium); }
+.walk .wk-opt span { display: grid; gap: var(--k-space-1); min-width: 0; overflow-wrap: anywhere; }
+.walk .wk-rec { color: var(--k-text-accent); font-size: var(--k-fs-xs); }
+.walk textarea { min-height: 72px; }
+.walk .wk-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--k-space-2); padding: 0; margin: 0; list-style: none; }
+.walk .wk-tiles .btn { width: 100%; height: auto; min-height: 44px; flex-direction: column; align-items: flex-start; padding: var(--k-space-2) var(--k-space-3); text-align: left; }
+.walk .wk-sum { display: grid; gap: var(--k-space-1); }

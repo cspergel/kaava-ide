@@ -54,6 +54,8 @@ export const BUDGETS = {
     CosStart: 6_000, // the Chief of Staff plan's `Cos` chunk (the sheet, the questions panel), CS11
     teamShape: 3_000, // the Chief of Staff plan's shaper, CS11
     NewProject: 5_000, // the New project sheet and its model (docs/plans/2026-11-29-new-project.md, NP6)
+    Walkthrough: 8_000, // Run plan…, the walkthrough: its four steps, the Start and its model (docs/plans/2026-11-30-run-plan-walkthrough.md)
+    WalkWatch: 4_000, // its Watch view, loaded once a run is watched
     AcpUi: 14_000, // the ACP tab, its CSS included (the ACP plan, AA1)
   },
   /** A lazy chunk whose plan set no cap of its own (the Spy plan's line). */

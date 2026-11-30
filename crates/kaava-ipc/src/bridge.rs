@@ -266,7 +266,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::AcpList { .. }
         // New project (docs/plans/2026-11-29-new-project.md): it makes a folder on the PC and runs
         // `git init` there, on the user's click at the PC only; the phone never can.
-        | M::ProjectCreate { .. } => Rule::Refused,
+        | M::ProjectCreate { .. }
+        // Run plan… (the walkthrough): a read of a PC folder's plan files and shape, the PC's alone.
+        | M::PlanFind { .. } => Rule::Refused,
     }
 }
 

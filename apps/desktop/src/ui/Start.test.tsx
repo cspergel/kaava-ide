@@ -38,7 +38,7 @@ function setup() {
 async function openStart(root: HTMLElement): Promise<HTMLElement[]> {
   byRole(root, 'button', 'Start ▾')[0].click();
   await vi.dynamicImportSettled();
-  return [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Start"] [role="menuitem"]')];
+  return [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Start"] [role="menuitem"]:not([data-run-plan])')];
 }
 
 describe('the playbooks', () => {
@@ -127,7 +127,7 @@ describe('Start', () => {
     expect(items.length).toBe(11);
     expect(items.map((i) => text(i.querySelector('.lbl'))).slice(0, 5)).toEqual(['Map this project', 'Import my existing plan', 'Pick up where we left off', 'Plan the next milestone', 'Stabilize']);
     for (const i of items) expect(i.title).toBe(`${text(i.querySelector('.lbl'))}: ${text(i.querySelector('.hint'))}`);
-    expect(document.querySelectorAll('[role="menu"][aria-label="Start"] .menu-sep').length, 'the presets, the chips, the new tab').toBe(2);
+    expect(document.querySelectorAll('[role="menu"][aria-label="Start"] .menu-sep').length, 'Run plan…, the presets, the chips, the new tab').toBe(3);
     for (let n = 0; n < 5; n++) {
       // Open from the second on (the first time it is open already).
       (n === 0 ? items : await openStart(root))[n].click();
