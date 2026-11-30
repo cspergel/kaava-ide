@@ -1352,6 +1352,9 @@ struct Session {
     peek: Option<Arc<PeekTimers>>,
     /// What the user has typed into its prompt and not sent (the composer's checks: compose.rs).
     draft: Draft,
+    /// Its settled state has been Idle at least once (its agent at its prompt): before that, a
+    /// dialog is part of its start (the composer's `prompt_seen`).
+    prompt_seen: bool,
     /// A composer message waiting to be typed into it (MC3: one at most).
     held: Option<Held>,
     /// The redactor's hold on the keys its launch profile gave it (the adapters plan, AP11):
@@ -1372,6 +1375,9 @@ struct Held {
     rule: Rule,
     sink: Arc<Backlog>,
     reason: kaava_ipc::ReceiptReason,
+    /// It has waited on Claude Code's folder trust dialog: if Claude exits before it links (the
+    /// folder not trusted), it is cancelled, saying so.
+    trust_seen: bool,
 }
 
 /// Tests: what runs between a composer check and its write (C1's race test).
@@ -1429,6 +1435,7 @@ impl Session {
             child_pid: None,
             peek: None,
             draft: Draft::default(),
+            prompt_seen: false,
             held: None,
             redact: None,
             killed: false,
@@ -1484,6 +1491,11 @@ impl Session {
             return;
         }
         let (msg, next) = self.settler.poll(now);
+        if let Some(m) = &msg
+            && crate::agents::phase_of(&self.info, &m.facts) == Some(timeline::capture::Phase::Idle)
+        {
+            self.prompt_seen = true;
+        }
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
         }
@@ -1515,11 +1527,29 @@ impl Session {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        if let (Some(next), Some(timers)) = (next, &self.signal_timers)
-            && self.signals_armed.is_none_or(|at| next < at)
-            && timers.arm(next, self.info.session_id)
+        if let Some(next) = next {
+            self.arm_signals(next);
+        }
+    }
+
+    /// A signals check (and so a held message's) at `at`, unless one is armed sooner.
+    fn arm_signals(&mut self, at: Instant) {
+        if let Some(timers) = &self.signal_timers
+            && self.signals_armed.is_none_or(|armed| at < armed)
+            && timers.arm(at, self.info.session_id)
         {
-            self.signals_armed = Some(next);
+            self.signals_armed = Some(at);
+        }
+    }
+
+    /// A message held because the user pressed a key in the tab is checked again when that
+    /// window ends: the key may change nothing on the screen after it (Enter on Claude Code's
+    /// trust dialog, then its prompt drawn within the window), so no settled change would.
+    fn arm_held_typing(&mut self, now: Instant) {
+        if self.held.as_ref().is_some_and(|h| h.reason == kaava_ipc::ReceiptReason::Typing)
+            && let Some(at) = self.draft.typing_until().filter(|&at| at > now)
+        {
+            self.arm_signals(at);
         }
     }
 
@@ -1529,10 +1559,13 @@ impl Session {
     /// first (lines held back unparsed are parsed), so its modes are read as of all its output.
     fn recipient(&mut self, now: Instant) -> Recipient {
         let id = self.info.session_id;
-        let bracketed_paste = self.with_engine("compose", |e| {
+        // Claude Code's folder trust dialog, read off its screen (only a Claude tab's).
+        let claude = self.info.program == Program::Claude;
+        let screen = self.with_engine("compose", |e| {
             e.settle();
-            e.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+            (e.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE), claude && crate::agents::claude::trust::shown(e.term()))
         });
+        let (bracketed_paste, trust_dialog) = (screen.map(|s| s.0), screen.is_some_and(|s| s.1));
         let (facts, settling) = self.settler.settled();
         Recipient {
             program: self.info.program,
@@ -1546,6 +1579,8 @@ impl Session {
             draft: self.draft.dirty(),
             typing: self.draft.typing(now),
             on_hold: self.info.held == Some(true),
+            trust_dialog,
+            prompt_seen: self.prompt_seen,
         }
     }
 
@@ -1593,8 +1628,10 @@ impl Session {
             Verdict::Hold(reason) => {
                 if let Some(h) = self.held.as_mut().filter(|h| h.reason != reason) {
                     h.reason = reason;
+                    h.trust_seen |= reason == kaava_ipc::ReceiptReason::TrustFolder;
                     receipt(&h.sink, &h.id, session, kaava_ipc::ReceiptState::Held, Some(reason));
                 }
+                self.arm_held_typing(now);
             }
             Verdict::Type => {
                 let h = self.held.take().expect("held");
@@ -2372,9 +2409,16 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                     None => crate::state::redact::global().release(token),
                 }
             }
-            // A message held for it will never be typed.
+            // A message held for it will never be typed. One that waited on Claude Code's trust
+            // dialog, for a tab that never linked, is cancelled: the user didn't trust the folder
+            // (or closed the tab at the question), and it says so.
             if let Some(h) = s.held.take() {
-                receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
+                let linked = s.links.as_ref().and_then(|l| l.links.lock().unwrap().get(&id).map(|l| l.state)) == Some(kaava_ipc::LinkState::Linked);
+                if h.trust_seen && !linked {
+                    receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Cancelled, Some(kaava_ipc::ReceiptReason::TrustFolder));
+                } else {
+                    receipt(&h.sink, &h.id, id, kaava_ipc::ReceiptState::Skipped, Some(kaava_ipc::ReceiptReason::Ended));
+                }
             }
             s.broadcast(Event::Exited(id, code, s.killed));
             // Dropping the senders ends every subscriber's channel: `Exited` is the last event.
@@ -4145,8 +4189,10 @@ impl SessionManager {
                 Verdict::Type if s.type_now(&bytes, now) => s.sent(id, hash, sink),
                 Verdict::Type => receipt(sink, id, session, ReceiptState::Skipped, Some(ReceiptReason::Ended)),
                 Verdict::Hold(reason) => {
-                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), hash, rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason });
+                    let trust_seen = reason == ReceiptReason::TrustFolder;
+                    s.held = Some(Held { id: id.to_owned(), bytes: bytes.clone(), hash, rule: Rule { held: true, ..rule }, sink: Arc::clone(sink), reason, trust_seen });
                     receipt(sink, id, session, ReceiptState::Held, Some(reason));
+                    s.arm_held_typing(now);
                 }
                 Verdict::Skip(reason) => receipt(sink, id, session, ReceiptState::Skipped, Some(reason)),
             }

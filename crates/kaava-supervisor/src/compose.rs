@@ -14,16 +14,24 @@
 //! 2. **not ended**;
 //! 3. to more than one tab, the text does not start with `/`, `!` or `#` (a slash command, a shell
 //!    command or a memory note would run in every session);
-//! 4. **linked** to its conversation, running, and its first screen drawn (while it is still
+//! 4. **not at Claude Code's folder trust dialog** ([`crate::agents::claude::trust`]: a new folder's
+//!    first-run question, on its screen). A message that may wait waits for the user to answer it
+//!    in the tab (`trust_folder`); Kaava never does, and nothing is typed while it shows, "Send
+//!    now" included. If Claude exits there, the held message is cancelled;
+//! 5. **linked** to its conversation, running, and its first screen drawn (while it is still
 //!    starting a message waits, if it may; a tab that will never link is skipped);
-//! 5. its program has **bracketed paste** on (`?2004`, which Claude Code sets);
-//! 6. its state is **settled** (a change not yet held for 300 ms waits);
-//! 7. not **Needs you** (keys typed into a permission dialog can answer it);
-//! 8. **Working** only if the message may go now (Claude queues it); otherwise it waits;
-//! 9. **no draft:** nothing printable typed by the user since their last Enter, Esc or Ctrl+C
-//!    ([`Draft`]; Kaava's own writes are never counted);
-//! 10. no key from the user in the last [`RECENT_KEYS`] (a draft the tracker can't see, as one
-//!     recalled with Up, is still guarded).
+//! 6. its program has **bracketed paste** on (`?2004`, which Claude Code sets);
+//! 7. its state is **settled** (a change not yet held for 300 ms waits);
+//! 8. not **Needs you** (keys typed into a permission dialog can answer it). A tab that has not
+//!    reached its prompt yet (`prompt_seen`) is still starting: a dialog there (a first run's) holds
+//!    a message that may wait, as starting does, rather than skipping it;
+//! 9. **Working** only if the message may go now (Claude queues it); otherwise it waits;
+//! 10. **no draft:** nothing printable typed by the user since their last Enter, Esc or Ctrl+C
+//!     ([`Draft`]; Kaava's own writes are never counted);
+//! 11. no key from the user in the last [`RECENT_KEYS`] (a draft the tracker can't see, as one
+//!     recalled with Up, is still guarded). A message held for this is checked again when the
+//!     window ends ([`Draft::typing_until`]), as the user's key that answered a dialog changes
+//!     nothing on the screen after it.
 //!
 //! A message that **waits** is checked again at each change of the recipient's settled state (and
 //! of its link) and typed at the first that passes. While it waits, a Needs you, a draft or a key
@@ -66,6 +74,10 @@ pub struct Recipient {
     pub typing: bool,
     /// Kaava holds its messages (Hold; the radar plan, Task 6): none is typed until it's released.
     pub on_hold: bool,
+    /// Its screen shows Claude Code's folder trust dialog ([`crate::agents::claude::trust`]).
+    pub trust_dialog: bool,
+    /// Its settled state has been Idle (its prompt) at least once since it started.
+    pub prompt_seen: bool,
 }
 
 /// What may be done with one recipient's copy of a message, now.
@@ -107,6 +119,11 @@ pub fn check(r: &Recipient, rule: Rule) -> Verdict {
     if rule.many && rule.command {
         return Verdict::Skip(R::CommandToMany);
     }
+    // The folder trust dialog: never a key while it shows (one could answer it); a message that
+    // may wait waits for the user's answer, whatever the link says.
+    if r.trust_dialog {
+        return wait_or_skip(rule.wait || rule.held, R::TrustFolder);
+    }
     if r.link == Some(LinkState::NotLinked) {
         return Verdict::Skip(R::NotLinked);
     }
@@ -126,7 +143,9 @@ pub fn check(r: &Recipient, rule: Rule) -> Verdict {
         return Verdict::Hold(R::Settling);
     }
     match r.phase {
-        Some(Phase::NeedsYou) => return wait_or_skip(rule.held, R::NeedsYou),
+        // A dialog before its first prompt is part of its start (a first run's): a message that
+        // may wait waits for its prompt.
+        Some(Phase::NeedsYou) => return wait_or_skip(rule.held || (rule.wait && !r.prompt_seen), R::NeedsYou),
         Some(Phase::Working) if rule.wait => return Verdict::Hold(R::Working),
         _ => {}
     }
@@ -156,6 +175,9 @@ pub fn interrupt(r: &Recipient) -> Verdict {
     }
     if r.ended {
         return Verdict::Skip(R::Ended);
+    }
+    if r.trust_dialog {
+        return Verdict::Skip(R::TrustFolder);
     }
     if r.link == Some(LinkState::NotLinked) {
         return Verdict::Skip(R::NotLinked);
@@ -252,6 +274,11 @@ impl Draft {
     /// The user pressed a key within [`RECENT_KEYS`] before `now`.
     pub fn typing(&self, now: Instant) -> bool {
         self.last_key.is_some_and(|at| now.saturating_duration_since(at) < RECENT_KEYS)
+    }
+
+    /// When [`Self::typing`] turns false (`None`: no key yet).
+    pub fn typing_until(&self) -> Option<Instant> {
+        self.last_key.map(|at| at + RECENT_KEYS)
     }
 
     /// The user sent `bytes` to the session at `now`.
@@ -480,6 +507,8 @@ mod tests {
             draft: false,
             typing: false,
             on_hold: false,
+            trust_dialog: false,
+            prompt_seen: true,
         }
     }
 
@@ -532,6 +561,41 @@ mod tests {
     }
 
     const ONE: Rule = Rule { many: false, command: false, wait: true, held: false };
+
+    /// A new folder's tab at Claude Code's trust dialog: never typed into, "Send now" and a linked
+    /// tab included; a copy that may wait waits for the user's answer (`trust_folder`), and is typed
+    /// at the prompt after it. Interrupt (Esc) never: Esc there answers "No, exit".
+    #[test]
+    fn the_trust_dialog_holds_a_message_and_is_never_typed_into() {
+        // As it is at the dialog: no pid file yet (no link), its cursor hidden, no prompt seen.
+        let dialog = Recipient { trust_dialog: true, link: Some(LinkState::Pending), phase: Some(Phase::NeedsYou), prompt_seen: false, ..ready() };
+        let held = Rule { held: true, ..ONE };
+        assert_eq!(check(&dialog, ONE), Verdict::Hold(R::TrustFolder));
+        assert_eq!(check(&dialog, held), Verdict::Hold(R::TrustFolder));
+        assert_eq!(check(&dialog, Rule { wait: false, ..held }), Verdict::Hold(R::TrustFolder), "Send now on a waiting copy");
+        assert_eq!(check(&dialog, Rule { wait: false, ..ONE }), Verdict::Skip(R::TrustFolder), "a copy that may not wait");
+        assert_eq!(check(&Recipient { link: Some(LinkState::Linked), ..dialog.clone() }, ONE), Verdict::Hold(R::TrustFolder), "linked, still at the dialog");
+        assert_eq!(check(&Recipient { phase: Some(Phase::Idle), link: Some(LinkState::Linked), ..dialog.clone() }, ONE), Verdict::Hold(R::TrustFolder), "whatever its signals say");
+        assert_eq!(interrupt(&Recipient { phase: Some(Phase::Working), link: Some(LinkState::Linked), ..dialog.clone() }), Verdict::Skip(R::TrustFolder));
+        // What never changes still wins.
+        assert_eq!(check(&Recipient { ended: true, ..dialog.clone() }, held), Verdict::Skip(R::Ended));
+        assert_eq!(check(&Recipient { program: Program::Shell, ..dialog.clone() }, held), Verdict::Skip(R::NotClaude));
+        // Answered: the pid file links it; at its settled prompt the held copy is typed.
+        let after = Recipient { trust_dialog: false, link: Some(LinkState::Linked), phase: Some(Phase::Idle), prompt_seen: true, ..dialog };
+        assert_eq!(check(&after, held), Verdict::Type);
+    }
+
+    /// A dialog before a tab's first prompt (a first run's, after the trust question) holds a
+    /// message that may wait, as starting does; once it has been at its prompt, a dialog skips a
+    /// new message as before.
+    #[test]
+    fn a_dialog_before_the_first_prompt_holds_a_message_that_may_wait() {
+        let first = Recipient { phase: Some(Phase::NeedsYou), prompt_seen: false, ..ready() };
+        assert_eq!(check(&first, ONE), Verdict::Hold(R::NeedsYou));
+        assert_eq!(check(&first, Rule { wait: false, ..ONE }), Verdict::Skip(R::NeedsYou), "a copy that may not wait");
+        assert_eq!(check(&Recipient { prompt_seen: true, ..first.clone() }, ONE), Verdict::Skip(R::NeedsYou));
+        assert_eq!(check(&Recipient { phase: Some(Phase::Idle), prompt_seen: true, ..first }, Rule { held: true, ..ONE }), Verdict::Type);
+    }
 
     #[test]
     fn a_settled_idle_linked_claude_tab_is_typed_into() {

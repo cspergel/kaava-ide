@@ -96,4 +96,9 @@ pub enum ReceiptReason {
     OnHold,
     /// Interrupt only: it isn't Working (Esc at an idle prompt would clear the user's draft).
     NotWorking,
+    /// A new tab shows Claude Code's folder trust dialog: the message waits (keys could answer it)
+    /// until the user answers it in the tab, and is typed at its prompt. If Claude exits there
+    /// (the folder not trusted), the held message is `cancelled` with this reason. Kaava never
+    /// answers the dialog.
+    TrustFolder,
 }

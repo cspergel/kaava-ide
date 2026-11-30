@@ -48,6 +48,14 @@ export const PLACEHOLDER = /‹[^‹›\n]{1,40}›/;
 
 export const GROUP_LABEL: Record<Group, string> = { all: 'All Claude tabs', idle: 'All idle', working: 'All working' };
 
+/**
+ * A message held for a new folder's tab at Claude Code's trust dialog: the user answers it in the
+ * tab (Kaava never does), and the message is typed at the prompt after it.
+ */
+export const TRUST_WAIT = 'Waiting: trust this folder in the Claude tab first · sends once Claude is at its prompt';
+/** The same message when Claude exited at that question (the folder not trusted). */
+export const CANCELLED_UNTRUSTED = 'Cancelled: Claude ended at its trust question (the folder was not trusted) · nothing was sent';
+
 /** The receipt row's words for a state and reason ("Held: working · sends when idle"). */
 export function receiptWords(r: Receipt): string {
   const why: Record<ReceiptReason, string> = {
@@ -56,6 +64,7 @@ export function receiptWords(r: Receipt): string {
     settling: 'changing state', draft: 'you have a draft there', typing: 'you were typing there', command_to_many: 'a command goes to one tab only',
     already_holding: 'another message waits for it', watch_only: 'Watch only', client_gone: 'the window closed',
     on_hold: 'on hold · Release on its tab', not_working: 'not working',
+    trust_folder: 'Claude asks whether to trust this folder',
   };
   const reason = r.reason ? why[r.reason] : '';
   switch (r.state) {
@@ -63,8 +72,10 @@ export function receiptWords(r: Receipt): string {
     case 'delivered': return 'Delivered';
     case 'started': return 'Started';
     case 'not_seen': return 'Sent · not seen in the transcript';
-    case 'cancelled': return 'Cancelled';
-    case 'held': return r.reason === 'working' ? 'Held: working · sends when idle' : `Held: ${reason} · sends when it can`;
+    case 'cancelled': return r.reason === 'trust_folder' ? CANCELLED_UNTRUSTED : 'Cancelled';
+    case 'held':
+      if (r.reason === 'trust_folder') return TRUST_WAIT;
+      return r.reason === 'working' ? 'Held: working · sends when idle' : `Held: ${reason} · sends when it can`;
     case 'skipped': return `Skipped: ${reason}`;
   }
 }

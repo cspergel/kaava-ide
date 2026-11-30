@@ -11,7 +11,9 @@
 //   state words, then the groups). Mode: a visible template the user can edit (MC4). Nothing is
 //   sent but on the user's Enter or ➤.
 // - The receipt row: each recipient's chip, name and receipt; a held one can be cancelled or sent
-//   now. It stays, the field closed, until the field is summoned again or it is dismissed.
+//   now. It stays, the field closed, until the field is summoned again or it is dismissed. One
+//   held at Claude Code's trust dialog (a new folder's tab) says so and offers **Show that tab**
+//   (the dialog is the user's to answer; Kaava never does), not Send now, which couldn't send it.
 import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chipColour } from '../state/chips';
@@ -295,9 +297,15 @@ export function Composer({ store, actions }: Props): JSX.Element | null {
                     <button type="button" class="btn btn-ghost" onClick={() => c.cancelHeld(id)}>
                       Cancel
                     </button>
-                    <button type="button" class="btn" onClick={() => c.sendNow(id)}>
-                      Send now
-                    </button>
+                    {r.reason === 'trust_folder' ? (
+                      <button type="button" class="btn" onClick={() => actions.activate(id)}>
+                        Show that tab
+                      </button>
+                    ) : (
+                      <button type="button" class="btn" onClick={() => c.sendNow(id)}>
+                        Send now
+                      </button>
+                    )}
                   </>
                 )}
               </li>

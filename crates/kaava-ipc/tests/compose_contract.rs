@@ -56,7 +56,7 @@ fn a_compose_without_hold_or_a_receipt_with_an_unknown_word_is_refused() {
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": 1, "state": "skipped", "reason": "busy"})).is_err());
     assert!(serde_json::from_value::<ServerMsg>(json!({"type": "receipt", "id": "m", "session_id": -1, "state": "sent"})).is_err());
     // Every reason word round-trips.
-    for r in ["not_claude", "ended", "no_session", "not_linked", "starting", "no_bracketed_paste", "needs_you", "working", "settling", "draft", "typing", "command_to_many", "already_holding", "watch_only", "client_gone"] {
+    for r in ["not_claude", "ended", "no_session", "not_linked", "starting", "no_bracketed_paste", "needs_you", "working", "settling", "draft", "typing", "command_to_many", "already_holding", "watch_only", "client_gone", "trust_folder"] {
         let v: ReceiptReason = serde_json::from_value(json!(r)).unwrap_or_else(|e| panic!("{r}: {e}"));
         assert_eq!(serde_json::to_value(v).unwrap(), json!(r));
     }

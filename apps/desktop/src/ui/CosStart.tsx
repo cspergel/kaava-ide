@@ -22,6 +22,11 @@
 //   The sheet says so, offers a plain Claude tab in the project (the user accepts the trust there;
 //   Kaava never does) and **Try again**, and the composer is no longer addressed to the dead tab.
 // - **Its own steps** (B12): Interview, Team approved, Build, from what the sheet and its links saw.
+// - **A new folder's trust question** (2026-11-30): while the lead's tab shows Claude Code's "trust
+//   this folder?" dialog, the interview prompt the user sent is held by the supervisor
+//   (`trust_folder`); the sheet says so, with **Show that tab** (the answer is the user's; Kaava
+//   never gives it). It is typed once Claude is at its prompt; if Claude exits there it is
+//   cancelled, and the sheet says that too.
 //
 // Change requests and mockups (docs/plans/2026-11-29-change-requests-and-mockups.md, §2.1, §2.2):
 // with FEATURE_MOCKUPS, a **Mockups** row at the start stages files in Kaava's inbox (the
@@ -252,6 +257,11 @@ function Sheet({ store, actions }: Props): JSX.Element {
     link.team.value = { project, folder: open.folder, shaped: team, lead: id, keep: (s) => cosDrafts.has(project) && cosDrafts.set(project, { ...cosDrafts.get(project)!, team: s }) };
   };
   const exit = leadTab?.exitCode;
+  // The composer's receipt for the lead (the interview prompt the user sent): held at the trust
+  // dialog, or cancelled there.
+  const sentTo = id ? c.sent.value?.receipts.get(id) : undefined;
+  const atTrust = sentTo?.state === 'held' && sentTo.reason === 'trust_folder';
+  const untrusted = sentTo?.state === 'cancelled' && sentTo.reason === 'trust_folder';
   // The small-goal hint (the user's ask, 2026-11-28): after the spec, 2 tickets or fewer in one area.
   const [never, setNever] = useState(() => neverSmall().includes(project));
   const small = looksSmall(shape) && !d.big && !never && !d.team;
@@ -342,7 +352,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
         </section>
       ) : dead ? (
         <section class="st-step" aria-label="The lead ended" role="alert">
-          <p class="st-warn">{`${who} ended${exit != null ? ` (exit ${exit})` : ''} before the interview. Claude needs you to trust this folder first: open a plain Claude tab here and accept its question (Kaava never accepts it for you), then try again.`}</p>
+          <p class="st-warn">{`${who} ended${exit != null ? ` (exit ${exit})` : ''} before the interview.${untrusted ? ' The interview prompt was cancelled: nothing was sent.' : ''} Claude needs you to trust this folder first: open a plain Claude tab here and accept its question (Kaava never accepts it for you), then try again.`}</p>
           <p class="st-row">
             <button type="button" class="btn btn-quiet" onClick={() => actions.spawn('claude', false, open.folder)}>
               Open a plain Claude tab here
@@ -354,6 +364,14 @@ function Sheet({ store, actions }: Props): JSX.Element {
         </section>
       ) : (
         <>
+          {atTrust && (
+            <p class="st-row" role="status" aria-label="Waiting for the trust question" data-trust>
+              <span class="st-note">{`Waiting: trust this folder in the Claude tab first. ${who} is asking whether to trust it; answer there (Kaava never answers it for you). The interview prompt sends once Claude is at its prompt.`}</span>
+              <button type="button" class="btn btn-quiet" onClick={() => actions.activate(id)}>
+                Show that tab
+              </button>
+            </p>
+          )}
           <Questions who={who} reply={reply} fill={(t) => fill(t, id)} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
           {small && (
             <p class="st-row" aria-label="A small goal" data-small>
