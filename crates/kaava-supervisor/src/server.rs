@@ -351,6 +351,19 @@ fn os_toasts(manager: &Arc<SessionManager>, config: &ServerConfig) -> Option<Arc
 
 /// The binders' hub (their plan, Task 4), told by the manager when a session starts or is removed,
 /// weakly, so it goes with the server.
+/// One `project_creates` row (migration 0026): a New project create, its outcome's word.
+fn record_create(store: &Arc<crate::state::Store>, path: &str, git: bool, files: usize, outcome: &str) {
+    let (path, outcome) = (path.to_owned(), outcome.to_owned());
+    store.submit(move |db| {
+        let at = db.now_ms();
+        let r = db.conn().execute("INSERT INTO project_creates (at, path, git, files, outcome) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![at, path, git, files as i64, outcome]);
+        let r = r.and_then(|_| db.conn().execute("DELETE FROM project_creates WHERE id <= (SELECT max(id) FROM project_creates) - 500", []));
+        if let Err(e) = r {
+            eprintln!("state.db: could not record a New project create: {e}");
+        }
+    });
+}
+
 fn binders_hub(manager: &Arc<SessionManager>, repos: &Arc<crate::repo::watch::RepoHub>) -> Option<Arc<crate::binders::hub::Hub>> {
     let store = Arc::clone(manager.store()?);
     let m = Arc::downgrade(manager);
@@ -584,6 +597,11 @@ pub async fn serve_with(
     let binders = binders_hub(&manager, &repos);
     if let (Some(hook), Some(hub)) = (&config.binders_hub, &binders) {
         *hook.lock().unwrap() = Some(Arc::clone(hub));
+    }
+    // New project (docs/plans/2026-11-29-new-project.md): the new folder becomes a binder, so only
+    // with them (and `state.db`, where each create is recorded).
+    if binders.is_some() {
+        features.push(kaava_ipc::FEATURE_PROJECT_CREATE.into());
     }
     // Push channels (the phone companion plan, Part 1; the trigger feed is in `features`).
     let push = match manager.store() {
@@ -1721,6 +1739,10 @@ impl Conn {
                 self.binders_reply(move |b| Some(b.watch_worktrees(&backlog, &binder_id)))?;
             }
             ClientMsg::UnwatchWorktrees { binder_id } => self.binders()?.unwatch_worktrees(&self.backlog, &binder_id),
+            // New project (docs/plans/2026-11-29-new-project.md; FEATURE_PROJECT_CREATE): the folder,
+            // `git init` in it when asked (the one mutating git call, git.rs `init_new_project`),
+            // the files, then the binder, all off the runtime; recorded in `project_creates`.
+            ClientMsg::ProjectCreate { parent, name, init_git, files } => self.project_create(crate::project_new::Request { parent, name, init_git, files })?,
             ClientMsg::Flush => {
                 self.store()?;
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
@@ -1920,6 +1942,43 @@ impl Conn {
             for m in replies {
                 backlog.send(m);
             }
+        });
+        Ok(())
+    }
+
+    /// `project_create`: [`crate::project_new::create`] on a blocking thread, then the new folder
+    /// saved as a binder (the binders' own save), the create recorded, and the reply sent.
+    fn project_create(&self, req: crate::project_new::Request) -> Result<()> {
+        let (hub, backlog, store) = (Arc::clone(self.binders()?), Arc::clone(&self.backlog), Arc::clone(self.store()?));
+        tokio::task::spawn_blocking(move || {
+            let state_dir = store.exec(|db| Ok(db.path().parent().map(std::path::Path::to_path_buf))).ok().flatten();
+            let kaava = crate::project_new::kaava_data(state_dir.as_deref());
+            let today = crate::project_new::today(store.exec(|db| Ok(db.now_ms())).unwrap_or(0));
+            let asked = std::path::Path::new(&req.parent).join(&req.name).to_string_lossy().into_owned();
+            let reply = match crate::project_new::create(&req, &kaava, &today) {
+                Ok(made) => {
+                    let path = made.path.to_string_lossy().into_owned();
+                    let saved = hub.save(crate::binders::store::SaveRequest { id: None, name: Some(req.name.clone()), roots: vec![path.clone()], primary: None, take: false });
+                    let n = made.files.len();
+                    match saved {
+                        ServerMsg::BinderSaved { id } => {
+                            record_create(&store, &path, made.git, n, "created");
+                            ServerMsg::ProjectCreated { path, git: made.git, binder_id: Some(id), files: made.files }
+                        }
+                        other => {
+                            record_create(&store, &path, made.git, n, "incomplete");
+                            eprintln!("project_create: the new folder was not added as a project: {other:?}");
+                            ServerMsg::ProjectCreateRefused { reason: kaava_ipc::new_project::CreateRefusal::Incomplete, path: Some(path), detail: Some("the folder was made, but it couldn't be added as a project: add it from the projects menu".into()) }
+                        }
+                    }
+                }
+                Err(r) => {
+                    let word = serde_json::to_value(r.reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                    record_create(&store, r.path.as_deref().unwrap_or(&asked), false, 0, &word);
+                    ServerMsg::ProjectCreateRefused { reason: r.reason, path: r.path, detail: r.detail }
+                }
+            };
+            backlog.send(reply);
         });
         Ok(())
     }

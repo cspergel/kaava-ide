@@ -81,6 +81,7 @@ import { connectRuns, runsLink } from './runs';
 import { connectTeams, teamsLink } from './agentTeams';
 import { pushLink } from './push';
 import { FEATURE_PHONE_START, phoneStartLink } from './phoneStart';
+import { FEATURE_PROJECT_CREATE, newProjectLink } from './newProject';
 
 /** The radar's Hold (its plan, Task 6): the sessions Kaava holds (the supervisor's `held`, and the user's clicks since). */
 const heldTabs = signal<ReadonlySet<SessionId>>(new Set());
@@ -2054,6 +2055,7 @@ function onServer(m: ServerMsg): void {
       phoneStartLink.pairOn = features.includes('phone_pair');
       phoneStartLink.serveOn = features.includes('phone_serve');
       phoneStartLink.pushOn = features.includes('phone_push');
+      newProjectLink.on = features.includes(FEATURE_PROJECT_CREATE);
       store.isolation.value = features.includes(FEATURE_WORKTREE);
       store.conversationsOk.value = features.includes(FEATURE_CONVERSATIONS);
       reviewFeatures();
@@ -2374,7 +2376,7 @@ async function connect(via: Via): Promise<void> {
       const m = parseServerMsg(ev.data);
       if (m) onServer(m);
       // Project binders' messages are the chunk's (FEATURE_BINDERS; binders/proto.ts checks them).
-      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
+      else if (!bindersChunk?.take(ev.data) && !profilesLink.take?.(ev.data) && !modelLink.take?.(ev.data) && !pushLink.take?.(ev.data) && !runsLink.take?.(ev.data) && !teamsLink.take?.(ev.data) && !phoneStartLink.take?.(ev.data) && !newProjectLink.take?.(ev.data)) console.warn('ignoring a malformed control message');
       return;
     }
     // The payload is a view into the frame: no copy, no per-byte work. Frames for a session with

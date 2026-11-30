@@ -627,6 +627,8 @@ impl Bench {
                     | ServerMsg::InboxState { .. }
                     | ServerMsg::Image { .. }
                     | ServerMsg::Captured { .. }
+                    | ServerMsg::ProjectCreated { .. }
+                    | ServerMsg::ProjectCreateRefused { .. }
                     | ServerMsg::Agents { .. }
                     // Push channels and the trigger feed (the phone companion plan, Part 1).
                     | ServerMsg::Trigger { .. }

@@ -84,6 +84,9 @@ describe('K7: the built bundle', () => {
     ['src/state/mockupText.ts', 'the words a staged mockup brings into a prompt'],
     ['src/ui/briefTweak.ts', "a brief tweak's Accept (moved out of the Build Map's cards)"],
     ['src/ui/MockupCompare.tsx', "the compare overlay, Capture… and the review card's Look row"],
+    // New project (docs/plans/2026-11-29-new-project.md): the sheet and its model.
+    ['src/ui/NewProject.tsx', 'the New project sheet'],
+    ['src/state/newProject.ts', "New project's name check, files and message"],
   ];
   it.each(lazy)('keeps %s (%s) out of the main bundle', (id) => {
     expect(m.modules.index).not.toContain(id);

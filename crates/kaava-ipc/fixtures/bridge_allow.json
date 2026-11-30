@@ -139,6 +139,7 @@
     { "rule": "refused",  "json": {"type": "capture_allow", "project": "C:\\Work\\App", "origin": "http://localhost:5173"} },
     { "rule": "refused",  "json": {"type": "capture", "project": "C:\\Work\\App", "target": {"url": "http://localhost:5173/settings"}, "w": 1440, "h": 900} },
     { "rule": "refused",  "json": {"type": "capture_hand", "id": "cap-1"} },
-    { "rule": "refused",  "json": {"type": "client_features", "features": ["cos_changes"]} }
+    { "rule": "refused",  "json": {"type": "client_features", "features": ["cos_changes"]} },
+    { "rule": "refused",  "json": {"type": "project_create", "parent": "C:\\Work", "name": "new-app", "init_git": true, "files": [{"name": "plan.md", "from": {"path": "C:\\Drop\\plan.md"}, "kind": "plan"}]} }
   ]
 }

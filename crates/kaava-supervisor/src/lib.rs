@@ -46,6 +46,8 @@ pub mod shell_profiles;
 pub mod profiles;
 // A project's model and effort for its new Claude tabs (the adapters plan, "Decided 2026-11-27").
 pub mod project_model;
+// New project: the folder, its `git init` and its plans, made on the user's click (decided 2026-11-29).
+pub mod project_new;
 pub mod pty;
 pub mod radar;
 // The Remote Control link watcher (the phone companion plan, CP13).

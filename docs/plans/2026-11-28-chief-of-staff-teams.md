@@ -38,7 +38,7 @@ The pattern, as Kaava adapts it:
   - approved files in `.claude/agents/kaava/`.
 
   For each, the exact contents are previewed, there is one Approve, and there is Undo (`agent_files_write`, `write_files_approved`; the S5s allow-list is unchanged). **Everything else in the repo (the spec, tickets, plan, log, context pack, reports and reviews) is written by Claude agents in the user's sessions.** Kaava only reads it.
-- **R4. Kaava runs no mutating git.** Branches, merges and commits are done by Claude agents (the merger subagent), never by Kaava. Kaava's git reads go through `git.rs` and are plumbing only, under S1.
+- **R4. Kaava runs no mutating git.** Branches, merges and commits are done by Claude agents (the merger subagent), never by Kaava. Kaava's git reads go through `git.rs` and are plumbing only, under S1. The one exception (decided by the user, 2026-11-29; docs/plans/2026-11-29-new-project.md): Kaava may run `git init` itself, on the user's click, only in a new, empty folder it just made for a new project. No add, no commit, no config writes, no hooks, no remote, never in an existing folder or repo. The Chief of Staff itself still runs none.
 - **R5. No plugin is installed or relied on.** Skills already present are detected and offered, never required.
 - **R6.** Low CPU and **0 idle wakeups**. Estimates are given in **agent hours**.
 

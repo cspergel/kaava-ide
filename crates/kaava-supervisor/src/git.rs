@@ -1,6 +1,8 @@
-//! The one module that runs git (Phase 1 plan, Task 12; the repo-safety research, rec. 3), and in
-//! this plan only to read. A source test (`tests/parity_claude.rs`) fails on a git process started
-//! anywhere else.
+//! The one module that runs git (Phase 1 plan, Task 12; the repo-safety research, rec. 3), and
+//! only to read, but for one exception the user decided on 2026-11-29: New project's `git init`,
+//! on the user's click, only in the new, empty folder Kaava just made ([`init_new_project`], at
+//! the end; docs/plans/2026-11-29-new-project.md). A source test (`tests/parity_claude.rs`) fails
+//! on a git process started anywhere else, and `tests/project_create_source.rs` on any other write.
 //!
 //! Every call:
 //! - runs the real `git.exe`, found once from `git --exec-path`, never through a shell, with no
@@ -467,6 +469,119 @@ pub fn stash_count(common: &Path) -> u64 {
 /// The arguments of `command`, for tests.
 pub fn argv(c: &Command) -> Vec<OsString> {
     c.get_args().map(OsString::from).collect()
+}
+
+// ---- New project's `git init` (docs/plans/2026-11-29-new-project.md) ----
+//
+// The ONE mutating git call Kaava makes, and the user's one exception to "Kaava's own code never
+// runs mutating git" (decided 2026-11-29): `git init`, exactly, on the user's click in the New
+// project sheet, only in the new, empty folder Kaava has just made for that project
+// (`project_new::create`, which is its only caller: `tests/project_create_source.rs` holds that).
+// No `add`, no `commit`, no `config`, no hooks, no remote; never in a folder that existed before,
+// never inside another repository's folder. It is no [`Call`]: those are the reads, and
+// [`SUBCOMMANDS`] stays read-only.
+
+/// `git init`'s arguments, exactly (no `-C`, no `-c`, no template, no branch: what the user would
+/// type in the folder). It runs with the new folder as its working directory.
+pub const INIT_ARGS: [&str; 1] = ["init"];
+
+/// Whether `name` is one of git's own environment variables (`GIT_*`, in any case, as Windows reads
+/// names): `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+/// `GIT_TEMPLATE_DIR`, `GIT_CONFIG_*`, `GIT_CEILING_DIRECTORIES`… Any of them could point
+/// `git init` at another repository, or change what it writes; none reaches it.
+pub fn is_git_var(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| n.len() >= 4 && n[..4].eq_ignore_ascii_case("GIT_"))
+}
+
+/// The command for `git init` in `dir` (the seam the tests look at), with `git` the program to run
+/// and `env` the environment it would inherit: it gets that environment with every `GIT_*`
+/// variable removed ([`is_git_var`]) and `GIT_TERMINAL_PROMPT=0`; exactly [`INIT_ARGS`], never
+/// through a shell; a null stdin; no console window.
+pub fn init_command(git: &Path, dir: &Path, env: impl IntoIterator<Item = (OsString, OsString)>) -> Command {
+    let mut c = Command::new(git);
+    c.args(INIT_ARGS).current_dir(dir);
+    c.env_clear().envs(env.into_iter().filter(|(k, _)| !is_git_var(k))).env("GIT_TERMINAL_PROMPT", "0");
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// Why `git init` did not leave a repository and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitError {
+    /// No git on this PC.
+    NoGit,
+    /// `dir` is not an empty folder (nothing is run).
+    NotEmpty,
+    /// It could not start, failed (git's first line of stderr), or was killed after the timeout.
+    Failed(String),
+    /// It ran, but the folder holds something other than a `.git` folder, or no `.git` folder.
+    Unexpected(String),
+}
+
+/// Whether `dir` holds exactly one entry, a real `.git` folder (no link, no `gitdir:` file) with
+/// its `HEAD` file: what `git init` leaves in an empty folder.
+pub fn only_dot_git(dir: &Path) -> Result<(), String> {
+    let names: Vec<OsString> = std::fs::read_dir(dir).map_err(|e| format!("the folder can't be read: {e}"))?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    if names.len() != 1 || names[0] != ".git" {
+        return Err(format!("the folder holds {} entries, not just .git", names.len()));
+    }
+    let dot = dir.join(".git");
+    let meta = std::fs::symlink_metadata(&dot).map_err(|e| format!(".git can't be read: {e}"))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() || reparse(&meta) {
+        return Err(".git is not a plain folder".into());
+    }
+    if !dot.join("HEAD").is_file() {
+        return Err(".git has no HEAD".into());
+    }
+    Ok(())
+}
+
+fn reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Runs `git init` in `dir`, which must be an empty folder Kaava has just made, with this process's
+/// environment minus git's own variables ([`init_command`]), killed after `timeout`; then checks the
+/// folder holds a `.git` folder and nothing else ([`only_dot_git`]). Called only by
+/// `project_new::create`.
+pub fn init_new_project(dir: &Path, timeout: std::time::Duration) -> Result<(), InitError> {
+    let git = git_exe().ok_or(InitError::NoGit)?;
+    init_with(git, dir, std::env::vars_os(), timeout)
+}
+
+/// [`init_new_project`] with the program and the environment given (the tests' seam).
+pub fn init_with(git: &Path, dir: &Path, env: impl IntoIterator<Item = (OsString, OsString)>, timeout: std::time::Duration) -> Result<(), InitError> {
+    if std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_some()) {
+        return Err(InitError::NotEmpty);
+    }
+    let mut child = init_command(git, dir, env).spawn().map_err(|e| InitError::Failed(format!("git didn't start: {e}")))?;
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    let until = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(15)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(InitError::Failed("git init took too long and was stopped".into()));
+            }
+            Err(e) => return Err(InitError::Failed(format!("git init: {e}"))),
+        }
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut s) = child.stderr.take() {
+            use std::io::Read;
+            let _ = s.read_to_string(&mut err);
+        }
+        let first = err.lines().next().unwrap_or("").chars().take(200).collect::<String>();
+        return Err(InitError::Failed(if first.is_empty() { format!("git init failed ({status})") } else { first }));
+    }
+    only_dot_git(dir).map_err(InitError::Unexpected)
 }
 
 #[cfg(test)]

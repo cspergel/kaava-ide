@@ -247,7 +247,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::ImageRead { .. }
         | M::CaptureAllow { .. }
         | M::Capture { .. }
-        | M::CaptureHand { .. } => Rule::Refused,
+        | M::CaptureHand { .. }
+        // New project (docs/plans/2026-11-29-new-project.md): it makes a folder on the PC and runs
+        // `git init` there, on the user's click at the PC only; the phone never can.
+        | M::ProjectCreate { .. } => Rule::Refused,
     }
 }
 

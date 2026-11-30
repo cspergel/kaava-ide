@@ -2,7 +2,7 @@
 safety checks"; results and how to run: docs/plans/2026-11-26-repo-safety-harness.md).
 
     python -I scripts/repo-safety/harness.py list        every check and benchmark, with its pass criteria
-    python -I scripts/repo-safety/harness.py static      the static checks only (S3a, S7, S2s, S5s, S5t, S1w, S1c): no git, no fixtures
+    python -I scripts/repo-safety/harness.py static      the static checks only (S3a, S7, S2s, S5s, S5t, S1w, S1c, S1i): no git, no fixtures
     python -I scripts/repo-safety/harness.py selftest    the harness's own tests (scanners, junction-safe delete)
     python -I scripts/repo-safety/harness.py run         build the fixtures, run everything that runs today, delete the fixtures
     python -I scripts/repo-safety/harness.py clean       delete the fixtures, junction-safe (results are kept)
@@ -41,7 +41,7 @@ GB = 1e9
 
 def static_results(wrapper: str) -> list[Result]:
     return [rs_static.s3_grep(wrapper), rs_static.s7(), rs_static.s2_static(), rs_static.s5_static(), rs_static.s5_shortcut(),
-            rs_static.wrapper_flags(wrapper), rs_static.s1_coverage(wrapper)]
+            rs_static.wrapper_flags(wrapper), rs_static.s1_coverage(wrapper), rs_static.s1_init(wrapper)]
 
 
 def cmd_list(_args) -> int:
@@ -50,6 +50,7 @@ def cmd_list(_args) -> int:
         ("S1p", "PASS/FAIL", "porcelain `git --no-optional-locks diff --stat` leaves .git alone (it doesn't: use diff-index)"),
         ("S1w", "static", "the wrapper's flags and no porcelain diff, once git.rs exists"),
         ("S1c", "static", "every git.rs `Call` is an S1 read path with all its arguments (or exempt, with what covers it)"),
+        ("S1i", "static", "the wrapper's one write is New project's `git init` (INIT_ARGS, decided 2026-11-29), called only from project_new.rs"),
         ("S2", "PASS/FAIL", "hash bracket of the global/system/sandbox git config; S2s: static half"),
         ("S3a", "static", "git spawned only by the wrapper module"),
         ("S4d/S4f", "PASS/FAIL", "reparse-point detector; the junction fixture reproduces GfW #6545"),

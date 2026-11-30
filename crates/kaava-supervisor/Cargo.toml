@@ -82,6 +82,13 @@ path = "tests/helpers/fake_claude.rs"
 test = false
 doc = false
 
+# A git that misbehaves, for New project's `git init` step (tests/project_create.rs).
+[[bin]]
+name = "kaava-test-fake-git"
+path = "tests/helpers/fake_git.rs"
+test = false
+doc = false
+
 # Stands in for OpenAI's Codex CLI in the Codex tests (tests/codex_e2e.rs; the adapters plan, C1).
 [[bin]]
 name = "kaava-test-fake-codex"

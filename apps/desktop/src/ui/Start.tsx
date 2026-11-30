@@ -11,6 +11,7 @@ import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { fill, startRows } from '../state/playbooks';
 import { MODE_LABEL } from '../state/composeLogic';
+import { newProjectLink } from '../newProject';
 import type { Actions, Rect, Store } from '../state/store';
 import { Popover, type CloseReason } from './Popover';
 import { StartPresets } from './StartPresets';
@@ -69,6 +70,12 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
         <span class="lbl">Start a new Claude tab for this</span>
         <span class="hint">sends once it is ready</span>
       </button>
+      {newProjectLink.on && (
+        <button type="button" role="menuitem" class="menu-row" title="New project…: a new folder, its git repository and your plans, then the Chief of Staff" onClick={() => (onClose('done'), (store.overlay.value = { kind: 'newProject', anchor: null }))}>
+          <span class="lbl">New project…</span>
+          <span class="hint">folder, plans, Chief of Staff</span>
+        </button>
+      )}
     </Popover>
   );
 }

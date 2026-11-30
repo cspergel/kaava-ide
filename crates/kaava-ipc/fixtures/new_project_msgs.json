@@ -1,0 +1,16 @@
+{
+  "about": "New project (crates/kaava-ipc/src/new_project.rs; FEATURE_PROJECT_CREATE; docs/plans/2026-11-29-new-project.md): the create request with its dropped plans and mockups, and its two replies. tests/new_project_contract.rs holds each entry to its value both ways; apps/desktop reads the same file.",
+  "client": [
+    { "name": "project_create",       "json": { "type": "project_create", "parent": "C:\\Work", "name": "new-app", "init_git": true, "files": [
+      { "name": "plan.md", "from": { "path": "C:\\Drop\\plan.md" }, "kind": "plan" },
+      { "name": "home.png", "from": { "bytes": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }, "kind": "mockup", "screen": "home" }
+    ] } },
+    { "name": "project_create_plain", "json": { "type": "project_create", "parent": "D:\\Projects", "name": "Shop 2", "init_git": false } }
+  ],
+  "server": [
+    { "name": "project_created",       "json": { "type": "project_created", "path": "C:\\Work\\new-app", "git": true, "binder_id": "b-1", "files": ["docs/plans/plan.md", "docs/cos/mockups/2026-11-29-home.png", "docs/cos/mockups/index.md"] } },
+    { "name": "project_created_plain", "json": { "type": "project_created", "path": "D:\\Projects\\Shop 2", "git": false } },
+    { "name": "project_create_refused", "json": { "type": "project_create_refused", "reason": "exists", "path": "C:\\Work\\new-app" } },
+    { "name": "project_create_refused_git", "json": { "type": "project_create_refused", "reason": "git_failed", "path": "C:\\Work\\new-app", "detail": "the folder holds more than .git" } }
+  ]
+}

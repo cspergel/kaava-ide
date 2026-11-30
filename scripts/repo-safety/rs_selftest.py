@@ -124,6 +124,34 @@ class ScanATree(unittest.TestCase):
         self.assertEqual(rs_static.s1_coverage(root=self.root).status, "FAIL", "no enum: no teeth")
         self.assertEqual(rs_static.s1_coverage("crates/none/src/git.rs", root=self.root).status, "SKIP")
 
+    def test_s1_init_allows_only_init_args_and_its_one_caller(self):
+        """S1i over a planted wrapper: "init" as INIT_ARGS, called from project_new.rs `create`,
+        passes; "init" anywhere else, another write ("commit", "config --add"), another caller, or
+        no INIT_ARGS at all fail. A path part (`.join("stash")`) is no argument."""
+        wrapper = ('pub const INIT_ARGS: [&str; 1] = ["init"];\n'
+                   'pub fn init_new_project(d: &Path) { init_command(d); }\n'
+                   'pub fn stash_count(c: &Path) { c.join("logs").join("stash"); }\n'
+                   'fn args() { vec!["rev-parse".into(), "status".into()] }\n')
+        (self.src / "git.rs").write_text(wrapper, encoding="utf-8")
+        (self.src / "project_new.rs").write_text("pub fn create() { crate::git::init_new_project(&d); }\n", encoding="utf-8")
+        r = rs_static.s1_init(root=self.root)
+        self.assertEqual(r.status, "PASS", r.details)
+        for bad in ['fn x() { c.args(["init", "--bare"]); }\n', 'fn x() { c.arg("init"); }\n', 'fn x() { c.arg("commit"); }\n',
+                    'fn x() { c.arg("config --add x y"); }\n', 'fn x() { c.args(["remote", "add"]); }\n']:
+            (self.src / "git.rs").write_text(wrapper + bad, encoding="utf-8")
+            self.assertEqual(rs_static.s1_init(root=self.root).status, "FAIL", bad)
+        (self.src / "git.rs").write_text(wrapper, encoding="utf-8")
+        (self.src / "server.rs").write_text("fn handle() { crate::git::init_new_project(&p); }\n", encoding="utf-8")
+        r = rs_static.s1_init(root=self.root)
+        self.assertEqual(r.status, "FAIL")
+        self.assertIn("server.rs: init_new_project called from fn handle", " ".join(r.details))
+        (self.src / "server.rs").unlink()
+        (self.src / "git.rs").write_text(wrapper.replace('["init"]', '[]'), encoding="utf-8")
+        self.assertEqual(rs_static.s1_init(root=self.root).status, "FAIL", "no INIT_ARGS: no teeth")
+
+    def test_s1_init_of_the_real_wrapper(self):
+        self.assertEqual(rs_static.s1_init().status, "PASS", rs_static.s1_init().details)
+
     def test_s1_coverage_of_the_real_wrapper(self):
         self.assertEqual(rs_static.s1_coverage().status, "PASS", rs_static.s1_coverage().details)
 

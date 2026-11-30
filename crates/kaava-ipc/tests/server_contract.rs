@@ -321,6 +321,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in changes["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have New project's (tests/new_project_contract.rs).
+    let created: Value = serde_json::from_str(include_str!("../fixtures/new_project_msgs.json")).unwrap();
+    for e in created["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // So have shell profiles' (tests/shell_contract.rs).
     let shell: Value = serde_json::from_str(include_str!("../fixtures/shell_msgs.json")).unwrap();
     for e in shell["server"].as_array().unwrap() {

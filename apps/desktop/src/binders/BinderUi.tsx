@@ -24,6 +24,7 @@ import { adoptCss } from '../ui/adopt-css';
 import css from './binders.css?inline';
 import * as glue from './Binders';
 import { modelLink } from '../profiles';
+import { newProjectLink } from '../newProject';
 import { addDirLines, binderKey, binderLines } from './model';
 import type { BinderRecord } from './proto';
 
@@ -65,11 +66,13 @@ export function ProjectMenu({ store, actions, anchor, onClose }: Menu): JSX.Elem
           </button>
         );
       })}
-      {binders && (
-        <>
-          <div class="menu-sep" />
-          <AllProjectsRow store={store} anchor={anchor} closed={binders.closed} />
-        </>
+      {(binders || newProjectLink.on) && <div class="menu-sep" />}
+      {binders && <AllProjectsRow store={store} anchor={anchor} closed={binders.closed} />}
+      {newProjectLink.on && (
+        <button type="button" role="menuitem" class="menu-row" title="New project…: a new folder, its git repository and your plans, then the Chief of Staff" onClick={() => (store.overlay.value = { kind: 'newProject', anchor })}>
+          <span class="lbl">New project…</span>
+          <span class="hint">folder, plans, Chief of Staff</span>
+        </button>
       )}
     </Popover>
   );

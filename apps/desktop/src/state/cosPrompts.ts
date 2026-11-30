@@ -68,15 +68,37 @@ const sentence = (goal: string): string => {
   return /[.!?…]$/.test(g) ? g : `${g}.`;
 };
 
-/** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder. */
-export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT, mockups: readonly Attachment[] = []): string {
+/**
+ * A new project's brief (docs/plans/2026-11-29-new-project.md): the plans New project copied into
+ * `docs/plans/`, and whether it copied mockups into the Chief of Staff's `docs/cos/mockups/` (with
+ * their index). Paths relative to the project, `/`-separated.
+ */
+export interface Brief {
+  plans: readonly string[];
+  mockups: boolean;
+}
+
+/** Where New project copies the mockups (the default Chief of Staff folder's mockups folder). */
+export const NEW_PROJECT_MOCKUPS = `${DEFAULT_ROOT}/mockups`;
+
+/** The interview's Brief paragraph: read the plans first; the mockups are already in place. */
+export function briefParagraph(brief: Brief, root = DEFAULT_ROOT): string {
+  const plans = brief.plans.length ? `The brief: this new project's plans are in ${brief.plans.join(', ')}. Read them first; the interview settles what they leave open.` : '';
+  const look = brief.mockups ? `${MOCKUPS_RULE(root)} The mockups are already in ${NEW_PROJECT_MOCKUPS}/, listed in ${NEW_PROJECT_MOCKUPS}/index.md: read them now.` : '';
+  return [plans, look].filter(Boolean).join(' ');
+}
+
+/** §4.1: the lead's interview prompt. `skills`: the ones found and chosen (Use them); `root`: the Chief of Staff folder; `brief`: a new project's plans and mockups. */
+export function interviewPrompt(goal: string, skills: readonly string[] = [], root = DEFAULT_ROOT, mockups: readonly Attachment[] = [], brief?: Brief): string {
   const use = skills.includes('grilling') ? ' Use your grilling skill for the rounds, in the format below.' : '';
   const att = mockups.length > 0;
+  const told = brief ? briefParagraph(brief, root) : '';
   return [
     `You are the Chief of Staff for this goal: ${sentence(goal)} You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting.`,
     `First, interview me in rounds to settle the design.${use} Keep a design tree; each round ask only the questions whose prerequisites are settled, numbered, each with your recommended answer worded so that "yes" accepts it. Look facts up in this project yourself (start a read-only subagent if needed); ask me only for decisions.`,
     `End each round with one \`\`\`kaava-questions block in this shape: ${QUESTIONS_EXAMPLE}. When nothing is left to decide, send the block with "done": true and a short summary, and wait for my confirmation. Change no file until I confirm: my confirmation brings the file formats.`,
     `${att ? LOOK_NOWHERE_ATTACHED : LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
+    ...(told ? [told] : []),
     ...(att ? [mockupsParagraph(mockups, root)] : []),
   ].join('\n\n');
 }
