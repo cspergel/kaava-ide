@@ -2,13 +2,17 @@
 // workspace"), its own lazy chunk (`CosDock`), beside the terminal, only while the current project's
 // plan has a Chief of Staff goal (ui/mount.tsx `CosDockHost`). A status panel, reusing what the
 // Build Map's Chief of Staff part already reads and does (state/cosView.ts, ui/Offers.tsx,
-// ui/cosFill.ts); nothing of its own decides or sends:
+// ui/cosFill.ts, ui/Questions.tsx); nothing of its own decides, and only the user's answer clicks
+// send (ui/cosAnswer.ts):
 //
 // - **Header:** the goal, its tickets done of the live ones (a cancelled one counts in neither, as
 //   the Build Map's phases do), the lead tab's permission mode and the leeway.
-// - **Needs you:** the lead's open questions round (Answer… opens the Chief of Staff sheet, where
-//   the questions panel is), the look questions (on the Build Map), and the Acknowledge and offer
-//   cards, the Build Map's own (`CosFoot`), with their own actions.
+// - **Needs you:** the lead's questions round, answered here (the sheet's own questions panel,
+//   `Questions`, under the sheet's round key: Answer and Confirm send, once, anywhere; the user's
+//   decision, 2026-11-30), the look questions (on the Build Map), and the Acknowledge and offer
+//   cards, the Build Map's own (`CosFoot`), with their own actions. A Confirm whose text this
+//   window doesn't know (the goal begun before a reload) opens the sheet.
+// - Also Run plan's Watch view's panel (ui/WalkWatch.tsx, `walkLink.cosPanel`).
 // - **Leads:** each lead's newest report line, newest first. **Next:** the first Ready tickets (the
 //   supervisor's frontier).
 // - **Footer:** Tell the Chief of Staff… (fills the lead's composer; the user sends) and Map.
@@ -23,11 +27,14 @@ import { modeWord } from '../state/permissionMode';
 import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
+import { answerLead, answerOf, canAnswer, confirmOf, leadRun, roundKey } from './cosAnswer';
 import { cosStyles } from './cos-css';
 import css from './cosdock.css?inline';
 import { fill, leadTab, useCosWatch } from './cosFill';
 import { clockTime } from './names';
 import { CosFoot } from './Offers';
+import { Questions } from './Questions';
+import studioCss from './studio.css?inline';
 
 export interface DockProps {
   store: Store;
@@ -81,6 +88,8 @@ export function leadLines(g: CosGoal | undefined): { lead: string; text: string 
 
 export function CosDock(p: DockProps): JSX.Element {
   adoptCss('cosdock', css);
+  // The questions panel's own styles (the sheets' shared CSS, one module in the build).
+  adoptCss('studio', studioCss);
   cosStyles();
   const { store, actions, project, runs } = p;
   const folder = store.model.get(project)?.folder ?? null;
@@ -116,8 +125,15 @@ export function CosDock(p: DockProps): JSX.Element {
   const cards = cos ? acks(goal, level, tasks).cards.filter((c) => !isAnswered(c, out, lead)) : [];
   const looks = cards.filter((c) => c.kind === 'look_question');
   const q = runs?.questions.value;
-  const round = q && q.session_id === lead && q.block && !q.block.done ? q.block.questions : [];
-  const needs = cards.length + (cos?.offers.length ?? 0) + round.length;
+  // The lead's newest round, under the sheet's key (the goal's start): answered once, anywhere.
+  const reply = lead !== undefined && q?.session_id === lead ? q : null;
+  const block = reply?.block;
+  const run = leadRun(store, project, lead);
+  const keyOf = (round: number, done: boolean): string => roundKey(lead ?? 0, run, round, done);
+  const open = !!block && canAnswer(store, keyOf(block.round, !!block.done));
+  const confirm = lead !== undefined ? confirmOf(lead, run) : undefined;
+  // A Confirm counts once its text is known here (else it is the sheet's, as before).
+  const needs = cards.length + (cos?.offers.length ?? 0) + (open ? (!block.done ? block.questions.length : confirm !== undefined ? 1 : 0) : 0);
   const label = `Chief of Staff${needs ? `: ${needs} need${needs === 1 ? 's' : ''} you` : ''}`;
 
   if (collapsed) {
@@ -152,13 +168,24 @@ export function CosDock(p: DockProps): JSX.Element {
       <p class="cdock-sub">{`${mode ? `${mode} · ` : ''}leeway: ${cos?.settings.leeway ? LEEWAY_WORD[cos.settings.leeway] : 'Ask'}`}</p>
       <section aria-label="Needs you" data-sec="needs">
         <h3>{`Needs you (${needs})`}</h3>
-        {round.map((x) => (
-          <p class="cdock-q" key={x.n}>
-            <span>{`? ${x.q}`}</span>
+        {block && lead !== undefined && (block.done && confirm === undefined ? (
+          <p class="cdock-q">
+            <span>{`? ${block.summary ?? 'The interview is done: confirm the spec and the tickets.'}`}</span>
             <button type="button" class="btn btn-ghost" onClick={() => folder && runs && (runs.cos.value = { project, folder })}>
-              Answer…
+              Confirm…
             </button>
           </p>
+        ) : (
+          <div class="cdock-qs" data-round={block.round}>
+            <Questions
+              who={store.sessions.value.find((f) => f.id === lead)?.title.split(' · ')[0] ?? 'the lead'}
+              reply={reply}
+              answer={(text, round, done) => answerLead(store, { key: keyOf(round, done), text, lead })}
+              sent={(round, done) => answerOf(store, keyOf(round, done))}
+              confirm={confirm ?? ''}
+              read={() => runs?.send?.({ type: 'questions_reply', session_id: lead, after: run })}
+            />
+          </div>
         ))}
         {looks.map((c) => (
           <p class="cdock-q" key={`${c.lead}#${c.id}`}>

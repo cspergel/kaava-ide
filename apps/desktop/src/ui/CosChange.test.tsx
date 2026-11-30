@@ -32,6 +32,21 @@ const PLAN = msg('plan_changes') as unknown as PlanMsg;
 const COS = msg('cos_changes') as unknown as CosMsg;
 const until = <T,>(get: () => T | null | undefined | false, what: string): Promise<T> =>
   vi.waitFor(() => get() || Promise.reject(new Error(`no ${what} yet`)), { timeout: 5000, interval: 5 }) as Promise<T>;
+/**
+ * Waits for what a lazy chunk draws on its condition, not a clock: until every dynamic import has
+ * settled (the Build Map's, then the change sheet's `CosChange`, each loaded on the last one's draw)
+ * and the drawing they started has run. Under load a chunk can take longer than any fixed wait
+ * (this test's 5 s timed out in full runs); each round here waits for it however long it takes.
+ */
+async function loaded<T>(get: () => T | null | undefined | false, what: string): Promise<T> {
+  for (let round = 0; round < 20; round++) {
+    const v = get();
+    if (v) return v;
+    await vi.dynamicImportSettled();
+    await new Promise((r) => setTimeout(r, 0)); // the effects and redraws the loaded chunk set off
+  }
+  throw new Error(`no ${what}: every lazy chunk loaded, and it still isn't drawn`);
+}
 const button = (root: ParentNode, text: string): HTMLButtonElement | undefined => [...root.querySelectorAll('button')].find((b) => b.textContent === text);
 
 interface Setup {
@@ -56,7 +71,7 @@ async function open(features = ['plan', 'cos', 'compose', 'cos_changes', 'mockup
   unmounts.push(m.unmount);
   w.store.plans.take({ ...PLAN, path: 'C:\\Work\\App' });
   w.store.plans.openMap(w.key('App'));
-  await until(() => m.root.querySelector('[data-graph]'), 'graph');
+  await loaded(() => m.root.querySelector('[data-graph]'), 'graph');
   w.store.cos.take(COS);
   return { w, root: m.root, send, compose };
 }
@@ -66,12 +81,14 @@ const reply = (m: Record<string, unknown>) => runsLink.mockups!(m);
 describe('the Build Map with change requests', { timeout: 15_000 }, () => {
   it('shows the change chip, and nothing of it without the feature', async () => {
     const s = await open();
-    const chip = await until(() => s.root.querySelector('[data-change]'), 'chip');
+    const chip = await loaded(() => s.root.querySelector('[data-change]'), 'chip');
     expect(chip.textContent).toBe('C2 · re-planning');
     expect(button(s.root, 'Change or add…')).toBeDefined();
     unmounts.pop()!();
     const t = await open(['plan', 'cos', 'compose']);
-    await until(() => t.root.querySelector('[data-leeway]'), 'leeway chip');
+    await loaded(() => t.root.querySelector('[data-leeway]'), 'leeway chip');
+    // Every chunk loaded and drawn: without the feature, none of it.
+    await vi.dynamicImportSettled();
     expect(t.root.querySelector('[data-change]')).toBeNull();
     expect(button(t.root, 'Change or add…')).toBeUndefined();
   });

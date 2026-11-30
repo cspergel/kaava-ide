@@ -47,7 +47,7 @@ import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { clockTime } from './names';
-import { answerLead, answerOf, roundKey } from './cosAnswer';
+import { answerLead, answerOf, keepConfirm, leadRun, roundKey } from './cosAnswer';
 import { Icon } from './icons';
 import { Questions } from './Questions';
 import studioCss from './studio.css?inline';
@@ -115,6 +115,8 @@ const inTree = (f: string | null, root: string): boolean => !!f && (norm(f) === 
 
 /** Each project's draft, kept while this window lives (module state of the lazy chunk). */
 export const cosDrafts = new Map<ProjectKey, CosDraft>();
+/** Run plan… keeps its goal's Confirm text through this chunk (no chunk of its own for it: K7). */
+export { keepConfirm };
 
 /** What this PC runs comfortably: Team Builder's number (kept in this browser), else half its processors. */
 function cap(): number {
@@ -224,7 +226,9 @@ function Sheet({ store, actions }: Props): JSX.Element {
     set({ after: Date.now(), ...(text === confirm ? { confirmed: Date.now() } : {}) });
   };
   // A round's Answer or Confirm: sent to the lead on the click (not filled), so the next round is read after it.
-  const roundOf = (round: number, done: boolean): string => roundKey(id, d.started ?? 0, round, done);
+  // Its key is the dock's and Run plan's too (the goal's start, `leadRun`): answered once, anywhere.
+  const run = d.started ?? leadRun(store, project, id || undefined);
+  const roundOf = (round: number, done: boolean): string => roundKey(id, run, round, done);
   const answer = (text: string, round: number, done: boolean): string | null => {
     const why = answerLead(store, { key: roundOf(round, done), text, lead: id || undefined });
     if (why === null) set({ after: Date.now(), ...(done ? { confirmed: Date.now() } : {}) });
@@ -254,6 +258,8 @@ function Sheet({ store, actions }: Props): JSX.Element {
   const shape = id ? shapeFromGraph({ plan, slug, root: r, integration: leadTab?.worktree, live, cap: cap(), leeway, ...(saved?.settings?.heartbeat_min ? { heartbeat: saved.settings.heartbeat_min } : {}) }) : null;
   const who = id ? tabWord(store, id) : 'the new tab';
   const confirm = confirmText(folder, use, leeway, !d.team || [d.team.lead, ...d.team.teams].some((n) => n.picks?.some((p) => p.role === 'scout')), att);
+  // The dock's Confirm sends the same text.
+  if (id) keepConfirm(id, run, confirm);
   const since = store.cos.leads(project).find((l) => l.lead === LEAD_NAME)?.since;
   const running = Array.isArray(plan?.tasks) && (plan.tasks as Array<{ state?: unknown }>).some((t) => t.state === 'working');
   const steps = `Interview ${d.confirmed || reply?.block?.done ? '✓' : '…'} · Team approved ${d.approved ? '✓' : '…'} · Build ${running ? 'running' : since ? `prompt filled ${clockTime(since)}` : '…'}`;

@@ -31,8 +31,9 @@ export const walkLink = {
   /** The folders (state/projects.ts `folderKey`) with a plan running: their row's "Plan running" chip. */
   running: signal<ReadonlySet<string>>(new Set()),
   /**
-   * The Chief of Staff right panel (lane b), shown in the Watch view. Null until the coordinator
-   * wires it: the Watch view then shows its own placeholder (the lead's questions, Open Chief of Staff).
+   * The Chief of Staff right panel, shown in the Watch view: the dock's (ui/CosDock.tsx), set as
+   * the Watch view's chunk loads (ui/WalkWatch.tsx `CosPanel`), before that view draws. Null (only
+   * a test): the Watch view shows Open Chief of Staff instead.
    */
   cosPanel: null as ComponentType<CosPanelProps> | null,
 };

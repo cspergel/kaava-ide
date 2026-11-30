@@ -1,13 +1,19 @@
 // Run plan…'s Watch view (the walkthrough's end; ui/Walkthrough.tsx), the `WalkWatch` chunk: the
 // project's agents (a click opens the tab), the live previews (the Peek grid, on once per run), the
 // lead's line (what it waits for and what to do), the Build Map line, the Chief of Staff panel
-// (lane b's `walkLink.cosPanel`, else Open Chief of Staff), and the phone line.
-import type { JSX } from 'preact';
-import { useEffect } from 'preact/hooks';
+// (the dock's, ui/CosDock.tsx, wired into `walkLink.cosPanel` as this chunk loads, before the view
+// first draws: no redraw race, `ready`), and the phone line. The lead's questions are answered in one click here
+// (Answer: the recommended answers, ui/cosAnswer.ts `answerLead`, the user's decision 2026-11-30),
+// or one by one in the panel, under one key: a round goes once.
+import type { ComponentType, JSX } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import { runsLink } from '../runs';
+import { answerText } from '../state/cosPrompts';
 import { folderKey } from '../state/projects';
 import type { Actions, SessionFacts, Store } from '../state/store';
-import { walkLink } from '../walkthrough';
+import { walkLink, type CosPanelProps } from '../walkthrough';
+import { answerLead, answerOf, answerView, leadRun, roundKey } from './cosAnswer';
+import type { DockProps } from './CosDock';
 import { rectOf } from './Popover';
 import { Screen, type Run } from './Walkthrough';
 
@@ -15,6 +21,20 @@ interface Props {
   store: Store;
   actions: Actions;
 }
+
+/** The dock's component, once its chunk is here (`ready`). */
+let Dock: ComponentType<DockProps> | null = null;
+/** The Chief of Staff's panel in the Watch view: the dock's, on the run's project. */
+export const CosPanel = ({ store, actions, project }: CosPanelProps): JSX.Element | null => (Dock ? <Dock store={store} actions={actions} project={project} runs={runsLink} /> : null);
+/**
+ * The dock's chunk loaded and the panel wired: the walkthrough shows this view only after it (its
+ * own chunk, the dock's, shared with the workspace's dock; a static import split Preact's hooks out
+ * of the main bundle, K7).
+ */
+export const ready: Promise<void> = import('./CosDock').then((m) => {
+  Dock = m.CosDock;
+  walkLink.cosPanel ??= CosPanel;
+});
 
 export function Running({ store, actions, run: r, lead: t, away }: Props & { run: Run; lead?: SessionFacts; away: JSX.Element | false }): JSX.Element {
   const ui = actions.peek;
@@ -28,9 +48,17 @@ export function Running({ store, actions, run: r, lead: t, away }: Props & { run
   const views = store.status.value.sessions;
   const state = t ? views.get(t.id)?.state : undefined;
   const q = runsLink.questions.value;
-  const asked = t && q?.session_id === t.id && q.block && !q.block.done ? q.block.questions.length : 0;
-  const answer = (): void => void (runsLink.cos.value = { project, folder: r.c.folder });
-  const receipt = store.composer.sent.value?.id === r.id ? store.composer.sent.value?.receipts.get(t?.id ?? -1) : undefined;
+  const block = t && q?.session_id === t.id && q.block && !q.block.done ? q.block : undefined;
+  const asked = block ? block.questions.length : 0;
+  // Answer: the round's recommended answers, sent to the lead on this click (held while it works),
+  // under the sheet's and the panel's key: once, wherever it is answered.
+  const key = block && t ? roundKey(t.id, leadRun(store, project, t.id), block.round, false) : '';
+  const out = key ? answerOf(store, key) : null;
+  const [refused, setRefused] = useState<string | null>(null);
+  const answer = (): void => void (block && t && setRefused(answerLead(store, { key, text: answerText(block, []), lead: t.id })));
+  const sheet = (): void => void (runsLink.cos.value = { project, folder: r.c.folder });
+  // The brief's own delivery (the run's key), whatever else the composer sent since.
+  const brief = r.id ? answerView(store.composer.delivered.value.get(r.id)) : null;
   const btn = (label: string, on: () => void): JSX.Element => (
     <button type="button" class="btn btn-quiet" onClick={on}>
       {label}
@@ -38,10 +66,14 @@ export function Running({ store, actions, run: r, lead: t, away }: Props & { run
   );
   const line: [string, JSX.Element | false] = !t?.alive
     ? [`The lead ended${t?.exitCode != null ? ` (exit ${t.exitCode})` : ''}. Resume its conversation to go on.`, !!t && btn('Resume the lead', () => actions.resume(t.id, false))]
-    : asked
-      ? [`The lead asked ${asked} question${asked > 1 ? 's' : ''}: they need you.`, btn('Answer', answer)]
-      : receipt?.state === 'held'
-        ? [`Your brief is waiting to be typed (${receipt.reason ?? 'the tab is busy'}): it goes by itself.`, false]
+    : asked && !(out && out.at !== 'failed')
+      ? [`The lead asked ${asked} question${asked > 1 ? 's' : ''}: they need you. Answer sends the recommended answers; or change them in the panel below.${refused ? ` (${refused})` : out ? ` (${out.words})` : ''}`, btn('Answer', answer)]
+      : asked
+        ? [`Your answers: ${out!.words}.`, false]
+      : brief?.at === 'waiting'
+        ? [`Your brief is ${brief.words}: nothing to do.`, false]
+        : brief?.at === 'failed'
+          ? [`Your brief was not sent (${brief.words}).`, btn('Send it again', () => t && r.id && store.composer.deliver(r.id, t.id, brief.text))]
         : state === 'needsYou'
           ? ['The lead needs you in its tab: a permission or a question.', btn('Show that tab', () => actions.activate(t.id))]
           : state === 'working'
@@ -79,7 +111,7 @@ export function Running({ store, actions, run: r, lead: t, away }: Props & { run
         <span>{tasks.length ? `Build Map: ${tasks.filter((x) => x.state === 'done').length} of ${tasks.length} tasks done${Array.isArray(plan?.phases) ? ` · ${plan.phases.length} phases` : ''}` : 'The Build Map fills in once the lead writes the tickets.'}</span>
         {project && store.plans.on.value && btn('Open Build Map', () => store.plans.openMap(project))}
       </p>
-      <div data-hook="cos-panel">{Panel ? <Panel store={store} actions={actions} project={project} folder={r.c.folder} /> : r.c.team !== 'solo' && <p class="st-row">{btn('Open Chief of Staff', answer)}</p>}</div>
+      <div data-hook="cos-panel">{r.c.team !== 'solo' && (Panel && project ? <Panel store={store} actions={actions} project={project} folder={r.c.folder} /> : <p class="st-row">{btn('Open Chief of Staff', sheet)}</p>)}</div>
       <p class="st-row">
         <span class="st-note">Your phone shows this too. Pair it in Phone if you haven't.</span>
         <button type="button" class="btn" onClick={(e) => (store.overlay.value = { kind: 'phone', anchor: rectOf(e.currentTarget) })}>

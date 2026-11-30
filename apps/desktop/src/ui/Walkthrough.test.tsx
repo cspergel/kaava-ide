@@ -2,13 +2,16 @@
 // Run plan… (the walkthrough, ui/Walkthrough.tsx): the four steps' defaults and navigation, plan
 // discovery (the contract's plan_found, and none found), Start opening the lead's tab and sending
 // the brief exactly once and only once the tab is ready, the trust-question wait, Claude ending or
-// missing, the Watch view (agents, the Chief of Staff panel hook, the phone line), and the "Plan
-// running" chip that reopens it. Kaava answers none of Claude's dialogs: before Ready, nothing is sent.
+// missing, the supervisor's trust hold (`trust_folder`) on the brief, the Watch view (agents, the
+// Chief of Staff panel: the dock's; Answer sends, "Approve/Answer sends", 2026-11-30; the phone
+// line), and the "Plan running" chip that reopens it. Kaava answers none of Claude's dialogs:
+// before Ready, nothing is sent, and a brief is never sent twice.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_find_msgs.json';
 import { profilesLink } from '../profiles';
 import { connectRuns, runsLink } from '../runs';
 import { walkLink, type CosPanelProps } from '../walkthrough';
+import { CosPanel } from './WalkWatch';
 import { byRole, mount } from '../testing/render';
 import { waiting, working, world, type World } from '../testing/status-world';
 import { Overlays } from './mount';
@@ -30,7 +33,8 @@ beforeEach(() => {
   walkLink.on = true;
   connectRuns((m) => runs.push(m), ['playbooks', 'cos']);
   w = world({ App: [1] });
-  w.store.composer.connect(() => undefined, ['compose']);
+  // The brief goes as the composer's own `compose` (its `deliver`), on the one socket.
+  w.store.composer.connect((m) => void sent.push(m as unknown as Record<string, unknown>), ['compose']);
   unmounts.push(mount(<Overlays store={w.store} actions={w.actions} />).unmount, mount(<Sidebar store={w.store} actions={w.actions} />).unmount);
 });
 afterEach(async () => {
@@ -41,7 +45,7 @@ afterEach(async () => {
   foundPlans.clear();
   walkLink.open.value = null;
   walkLink.running.value = new Set();
-  walkLink.cosPanel = null;
+  walkLink.cosPanel = CosPanel;
   walkLink.on = false;
   runsLink.questions.value = runsLink.cos.value = runsLink.team.value = null;
   profilesLink.send = null;
@@ -185,14 +189,24 @@ describe('Start', () => {
     tiles[0].click();
     expect(w.actions.activate).toHaveBeenLastCalledWith(1);
     expect(sheet().textContent).toContain('Your phone shows this too. Pair it in Phone if you haven');
+    // The Chief of Staff's panel: the dock's own, wired as the Watch view loads (no placeholder).
     const hook = sheet().querySelector('[data-hook="cos-panel"]')!;
-    expect(hook.textContent).toContain('Open Chief of Staff');
-    // A question for you: its Answer opens the Chief of Staff (lane c's Answer sends it).
+    expect(hook.querySelector('aside.cdock[aria-label="Chief of Staff"]')).not.toBeNull();
+    expect(hook.textContent).not.toContain('Open Chief of Staff');
+    // A question for you: Answer sends the recommended answers to the lead at once (held while it
+    // works), never the sheet; the panel shows the same round under the same key.
     runsLink.questions.value = { type: 'questions_reply', session_id: 7, block: { round: 1, questions: [{ n: 1, q: 'Postgres?', recommended: 'yes' }] } };
     await vi.waitFor(() => expect(sheet().textContent).toContain('The lead asked 1 question: they need you.'));
+    await vi.waitFor(() => expect(hook.querySelector('.cdock-qs .st-text')?.textContent).toBe('1. Postgres?'));
     button('Answer').click();
-    expect(runsLink.cos.value).toEqual({ project: w.key('App'), folder: APP });
-    // Lane (b)'s panel, once wired, takes the hook's place.
+    expect(runsLink.cos.value, 'never the sheet').toBeNull();
+    expect(composes()).toHaveLength(2);
+    expect(composes()[1]).toMatchObject({ to: [7], text: '1. yes', hold: true });
+    await vi.waitFor(() => expect(sheet().textContent).toContain('Your answers: sending…'));
+    // Answered once, anywhere: the panel's own Answer for the round is off.
+    await vi.waitFor(() => expect((byRole(hook as HTMLElement, 'button', 'Answer')[0] as HTMLButtonElement).disabled).toBe(true));
+    expect(composes()).toHaveLength(2);
+    // Another panel, wired instead, takes its place.
     walkLink.cosPanel = ({ folder }: CosPanelProps) => <p data-lane-b="">{`panel for ${folder}`}</p>;
     w.feed(working(7));
     await vi.waitFor(() => expect(sheet().querySelector('[data-hook="cos-panel"] [data-lane-b]')!.textContent).toBe(`panel for ${APP}`));
@@ -216,6 +230,65 @@ describe('Start', () => {
     button('Retry').click();
     expect(w.actions.spawn).toHaveBeenCalledTimes(3);
     await titled('Starting Claude…');
+  });
+});
+
+describe('the trust hold', () => {
+  // The trust-prompt hold (compose.rs `trust_folder`): Claude at its prompt, but its trust dialog
+  // still on the screen. The supervisor holds the brief; the walkthrough says so as the composer
+  // does, with Show that tab; it is typed by the supervisor once, never sent again by Kaava.
+  it('says Approve this folder in Claude while the supervisor holds the brief at the trust dialog, with Show that tab; typed by the supervisor once, never sent again', async () => {
+    await toStart();
+    button('Start ▶').click();
+    leadAppears(7);
+    w.feed(idle(7));
+    await vi.waitFor(() => expect(composes()).toHaveLength(1));
+    const id = composes()[0].id as string;
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 7, state: 'held', reason: 'trust_folder' });
+    await titled('Approve this folder in Claude');
+    expect(sheet().textContent).toContain('Waiting: trust this folder in the Claude tab first');
+    expect(sheet().textContent).toContain('Kaava never answers it for you');
+    button('Show that tab').click();
+    expect(w.actions.activate).toHaveBeenCalledWith(7);
+    // The composer's receipt row says the same (its note, its Show that tab).
+    expect(w.store.composer.sent.value?.receipts.get(7)).toEqual({ state: 'held', reason: 'trust_folder' });
+    // Answered in the tab: the supervisor types it. Nothing more is sent, whatever the tab does.
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 7, state: 'sent' });
+    await titled('Watching App');
+    w.feed(working(7));
+    w.feed(idle(7));
+    expect(composes(), 'never again').toHaveLength(1);
+
+  });
+
+  it('Start again cancels a brief still held at the trust dialog; cancelled there (Claude exited), it says so and Retry starts afresh', async () => {
+    await toStart();
+    button('Start ▶').click();
+    leadAppears(7);
+    w.feed(idle(7));
+    await vi.waitFor(() => expect(composes()).toHaveLength(1));
+    const id = composes()[0].id as string;
+    w.store.composer.receipt({ type: 'receipt', id, session_id: 7, state: 'held', reason: 'trust_folder' });
+    await titled('Approve this folder in Claude');
+    // Start again on the folder: the held brief is cancelled before the new lead gets its own.
+    walkLink.open.value = { folder: APP, step: 3 };
+    await titled('How much should it ask you?');
+    button('Start ▶').click();
+    expect(sent.filter((m) => m.type === 'cancel_held')).toEqual([{ type: 'cancel_held', id, session_id: 7 }]);
+    // Claude exits at the trust question: the brief was cancelled, nothing sent; Retry.
+    leadAppears(8);
+    w.feed(idle(8));
+    await vi.waitFor(() => expect(composes()).toHaveLength(2));
+    const id2 = composes()[1].id as string;
+    expect(composes()[1].to).toEqual([8]);
+    w.store.composer.receipt({ type: 'receipt', id: id2, session_id: 8, state: 'held', reason: 'trust_folder' });
+    w.store.composer.receipt({ type: 'receipt', id: id2, session_id: 8, state: 'cancelled', reason: 'trust_folder' });
+    await titled('Claude stopped');
+    expect(sheet().textContent).toContain('your brief was cancelled: nothing was sent');
+    button('Retry').click();
+    expect(w.actions.spawn).toHaveBeenCalledTimes(3);
+    expect(sent.filter((m) => m.type === 'cancel_held'), 'a cancelled brief needs no cancel').toHaveLength(1);
+    expect(composes()).toHaveLength(2);
   });
 });
 

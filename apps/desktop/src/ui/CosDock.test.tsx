@@ -2,8 +2,9 @@
 // The Chief of Staff's dock (ui/CosDock.tsx, its host ui/mount.tsx `CosDockHost`) from a real store
 // with the shared fixtures (cos_msgs.json's `plan_v2`, `cos` and `questions_reply`): shown only for
 // a project whose plan has a Chief of Staff goal; its header, Needs you, Leads and Next from the
-// fixture; its Answer and Tell fill (or open) and send nothing; collapsed per project, kept; the
-// terminals refit once as it opens, collapses, opens again and goes.
+// fixture; its Acknowledge and the round's Answer send, once, in the panel ("Approve/Answer sends",
+// the user's decision, 2026-11-30), and Tell only fills; collapsed per project, kept; the terminals
+// refit once as it opens, collapses, opens again and goes.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/cos_msgs.json';
 import type { PlanMsg } from '../plan';
@@ -102,7 +103,9 @@ describe('the Chief of Staff dock', () => {
     expect(dock.querySelector('.cdock-sub')?.textContent).toBe('leeway: Plan, then go');
     // Needs you: R12 (scope waits at Plan, then go), the two offers, the round's two questions.
     expect(dock.querySelector('[data-sec="needs"] h3')?.textContent).toBe('Needs you (5)');
-    expect([...dock.querySelectorAll('.cdock-q span')].map((q) => q.textContent)).toEqual(['? Keep the cache on disk?', '? Resume a half-read page?']);
+    // The round, answerable here: the sheet's own questions panel.
+    expect([...dock.querySelectorAll('.cdock-qs .st-text')].map((q) => q.textContent)).toEqual(['1. Keep the cache on disk?', '2. Resume a half-read page?']);
+    expect(dock.querySelector('.cdock-qs')?.textContent).toContain("Recommended: Yes, under the app's data folder.");
     expect(dock.querySelector('.cos-card[data-ack]')?.textContent).toContain('scope R12');
     expect(dock.querySelector('.cos-card[data-offer]')?.textContent).toContain('1 of 2');
     expect(text(dock, 'leads')).toEqual([
@@ -122,20 +125,35 @@ describe('the Chief of Staff dock', () => {
     expect(dockPlan({ tasks }, undefined).next.map((t) => t.id)).toEqual(['T03']);
   });
 
-  it("answers through the cards' own actions and Tell fills the lead's composer: nothing is sent", async () => {
+  // The user's decision, 2026-11-30 ("Approve/Answer sends"; ui/cosAnswer.ts): Acknowledge and the
+  // round's Answer are the user's send, each once, to the lead's tab, held while it works. The round
+  // is answered in the panel itself (never the sheet). Tell the Chief of Staff… still only fills.
+  it("sends Acknowledge and the round's Answer from the panel, once each; Tell only fills the lead's composer", async () => {
     const s = setup();
-    runsLink.questions.value = QS;
     connectRuns(vi.fn(), ['playbooks']);
     runsLink.questions.value = QS;
     const dock = await show(s);
     const sent = s.send.mock.calls.length;
     button(dock, 'Acknowledge')!.click();
-    expect(s.w.store.composer.text.value).toBe('ack R12');
-    expect(s.w.store.composer.to.value).toEqual([1]);
-    // The round's Answer… opens the Chief of Staff sheet, where its questions panel is.
+    expect(s.compose).toHaveBeenCalledTimes(1);
+    expect(s.compose.mock.calls[0][0]).toMatchObject({ type: 'compose', to: [1], text: 'ack R12', hold: true });
+    expect(s.w.store.composer.text.value, 'not filled').toBe('');
+    // The round's Answer, in the panel: the recommendations (Yes), the user's own words kept.
     const d2 = await until(() => s.root.querySelector<HTMLElement>('.cdock'), 'dock');
-    button(d2, 'Answer…')!.click();
-    expect(runsLink.cos.value).toEqual({ project: s.w.key('App'), folder: 'C:\\Work\\App' });
+    const words = d2.querySelector<HTMLInputElement>('input[aria-label="Answer 2"]')!;
+    words.value = 'from the last line read';
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+    button(d2, 'Answer')!.click();
+    expect(s.compose).toHaveBeenCalledTimes(2);
+    expect(s.compose.mock.calls[1][0]).toMatchObject({ type: 'compose', to: [1], text: '1. yes\n2. yes: from the last line read', hold: true });
+    expect(runsLink.cos.value, 'never the sheet').toBeNull();
+    // Once: the button is off and says it is sending; the round no longer counts as Needs you.
+    await vi.waitFor(() => expect(button(d2, 'Answer')!.disabled).toBe(true));
+    expect(d2.querySelector('[data-answer]')?.getAttribute('data-answer')).toBe('sending');
+    button(d2, 'Answer')!.click();
+    expect(s.compose).toHaveBeenCalledTimes(2);
+    // Its two questions no longer count (the Ack card waits for the lead's word, as on the Build Map).
+    expect(d2.querySelector('[data-sec="needs"] h3')?.textContent).toBe('Needs you (3)');
     s.w.store.composer.text.value = 'something';
     button(d2, 'Tell the Chief of Staff…')!.click();
     expect(s.w.store.composer.open.value).toBe(true);
@@ -143,7 +161,7 @@ describe('the Chief of Staff dock', () => {
     expect(s.w.store.composer.to.value).toEqual([1]);
     button(d2, 'Map')!.click();
     expect(s.w.store.plans.open.value).toEqual({ view: 'map', project: s.w.key('App') });
-    expect(s.compose).not.toHaveBeenCalled();
+    expect(s.compose, 'Tell and Map send nothing').toHaveBeenCalledTimes(2);
     expect(s.send.mock.calls.slice(sent).map((c) => c[0].type).filter((t) => t !== 'watch_cos' && t !== 'unwatch_cos')).toEqual([]);
   });
 

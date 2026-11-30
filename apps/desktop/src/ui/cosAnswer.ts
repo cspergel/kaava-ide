@@ -13,6 +13,7 @@
 // The Chief of Staff status panel calls `answerLead` (and shows `answerOf`) for its cards too.
 import type { ReceiptReason } from '../compose';
 import type { Delivery } from '../state/compose';
+import { LEAD_NAME } from '../state/cosPrompts';
 import { say, type Offer } from '../state/cosView';
 import type { Store } from '../state/store';
 import { fill } from './cosFill';
@@ -100,6 +101,21 @@ export const ackKey = (c: { lead: string; id: string; at?: number }): string => 
 export const offerKey = (id: string): string => `offer:${id}`;
 /** A questions round's key: its Answer, or its Confirm (`done`), for the lead's tab in the goal begun at `run`. */
 export const roundKey = (lead: number, run: number, round: number, done: boolean): string => `q:${lead}#${run}#${round}${done ? ':confirm' : ''}`;
+
+/**
+ * The goal's start for the lead's tab `lead`: its Chief of Staff lead record's `picked`, which the
+ * sheet and Run plan… set to the goal's start. The `run` of its `roundKey`: the sheet, the dock and
+ * the walkthrough's Watch view answer a round under one key, so a second click anywhere is refused.
+ */
+export const leadRun = (store: Store, project: string, lead: number | undefined): number =>
+  (lead !== undefined ? store.cos.leads(project).find((l) => l.lead === LEAD_NAME && l.session_id === lead)?.picked : undefined) ?? 0;
+
+/** Each goal's Confirm text (the spec and the tickets as agreed), by `lead#run`: kept where the goal began. */
+const confirms = new Map<string, string>();
+/** Keeps goal `run`'s Confirm text for the lead's tab `lead` (the sheet, Run plan…). */
+export const keepConfirm = (lead: number, run: number, text: string): void => void confirms.set(`${lead}#${run}`, text);
+/** The Confirm text kept for the lead's goal (undefined: not begun in this window). */
+export const confirmOf = (lead: number, run: number): string | undefined => confirms.get(`${lead}#${run}`);
 
 /** An Ack card (state/cosView.ts `AckCard`), as these need it. */
 interface Ack {

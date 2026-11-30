@@ -8,11 +8,16 @@
 //   walkthrough says "Approve this folder in Claude" with a button that shows that tab, and waits:
 //   Kaava never answers Claude's own dialogs. Once the tab is Idle at its prompt, the brief built
 //   from the four choices (state/walkthrough.ts, with the Chief of Staff's prompts) is sent to it
-//   **once** (`compose`, held by the supervisor until it can be typed). If Claude exits, or isn't
-//   installed, it says so and offers Retry.
+//   **once** (the composer's `deliver`, keyed by the run: a second send of one run is refused; held
+//   by the supervisor until it can be typed). If the supervisor holds it at Claude's trust dialog
+//   (`trust_folder`, the composer's guard), the walkthrough says "Approve this folder in Claude"
+//   again, with Show that tab, and the brief goes by itself after; if Claude exits there, the brief
+//   was cancelled (nothing sent) and Retry starts afresh. A new Start on the folder cancels the old
+//   run's brief still held, so no brief is ever typed twice. If Claude exits, or isn't installed, it
+//   says so and offers Retry.
 // - **Then the Watch view:** the project's agents (a click opens the tab), the live previews (the
-//   Peek grid), the Build Map line, the Chief of Staff panel (lane b's, `walkLink.cosPanel`, or a
-//   placeholder), and the phone line. A "Plan running" chip on the project row reopens it.
+//   Peek grid), the Build Map line, the Chief of Staff panel (the dock's, `walkLink.cosPanel`, where
+//   the lead's questions are answered), and the phone line. A "Plan running" chip on the project row reopens it.
 // - **Never stuck:** each wait says what it waits for and what to do (the trust question, the lead
 //   busy, a question for you, the supervisor reconnecting, no plan found, no Claude).
 //
@@ -20,10 +25,11 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { composeMsg } from '../compose';
+import type { Receipt } from '../state/compose';
 import { newProjectLink } from '../newProject';
 import { profilesLink } from '../profiles';
 import { runsLink, type Leeway } from '../runs';
-import { DEFAULT_ROOT, LEAD_NAME } from '../state/cosPrompts';
+import { confirmText, DEFAULT_ROOT, LEAD_NAME, rootOf, slugOf } from '../state/cosPrompts';
 import { folderKey, folderName } from '../state/projects';
 import type { Actions, SessionFacts, Store } from '../state/store';
 import { ASKS, briefFor, countPlan, DEFAULTS, fromSurvey, goalOf, parseFound, preselect, suggestTeam, summary, TEAMS, type Architect, type Choices, type Found, type Suggestion, type TeamChoice } from '../state/walkthrough';
@@ -78,10 +84,17 @@ export const leadOf = (r: Run, store: Store): SessionFacts | undefined =>
   store.sessions.value.find((f) => (r.lead !== undefined ? f.id === r.lead : f.program === 'claude' && !r.before.has(f.id) && folderKey(f.folder) === r.key));
 export const offline = (conn: string): boolean => /reconnect|disconnect|starting kaava|connecting/i.test(conn);
 
-export type Phase = 'starting' | 'trust' | 'exited' | 'noclaude' | 'sent';
+export type Phase = 'starting' | 'trust' | 'exited' | 'untrusted' | 'noclaude' | 'sent';
+/** The run's brief's newest receipt (none: not sent, or no word yet). */
+export const briefReceipt = (r: Run, store: Store): Receipt | undefined => (r.id ? store.composer.delivered.value.get(r.id)?.receipt : undefined);
 /** Where a run is, from the store alone. */
 export function phaseOf(r: Run, store: Store): Phase {
-  if (r.sentAt) return 'sent';
+  if (r.sentAt) {
+    // The supervisor's trust guard (the composer's note): held at Claude's trust dialog, or cancelled there.
+    const b = briefReceipt(r, store);
+    if (b?.reason === 'trust_folder') return b.state === 'held' ? 'trust' : b.state === 'cancelled' ? 'untrusted' : 'sent';
+    return 'sent';
+  }
   const t = leadOf(r, store);
   const conn = store.connection.value;
   if (!t) return conn !== r.conn && /claude/i.test(conn) && /not found/i.test(conn) ? 'noclaude' : 'starting';
@@ -100,25 +113,39 @@ function advance(r: Run, store: Store): void {
     r.was = state;
     return;
   }
-  if (!t.alive || state !== 'idle' || t.link === 'not_linked' || !profilesLink.send || !store.composer.ready.peek()) return;
-  const at = (r.sentAt = Date.now());
-  const id = (r.id = `walk-${at.toString(36)}`);
+  if (!t.alive || state !== 'idle' || t.link === 'not_linked' || !store.composer.ready.peek()) return;
+  const at = Date.now();
+  const key = `walk-${at.toString(36)}`;
   const text = briefFor(r.c, r.s);
-  // The receipt row shows it as a composer send would; the supervisor holds it until it can type.
-  store.composer.sent.value = { id, receipts: new Map([[t.id, { state: 'sent' }]]), text };
-  profilesLink.send(composeMsg.compose(id, [t.id], text, true));
+  // Once per run (`deliver` refuses a second): the supervisor holds it until it can type, at a
+  // trust dialog too (`trust_folder`). Its receipt is the run's (`briefReceipt`), whatever else the
+  // composer sends; the receipt row shows it as a composer send would (Show that tab at the trust).
+  if (!store.composer.deliver(key, t.id, text)) return;
+  r.sentAt = at;
+  r.id = key;
+  const id = store.composer.delivered.peek().get(key)?.id;
+  if (id) store.composer.sent.value = { id, receipts: new Map([[t.id, { state: 'sent' }]]), text };
   if (r.c.team === 'solo') return;
   // The Chief of Staff's own links: the leeway setting, the lead's tab, and its sheet's draft at the interview.
   runsLink.send?.({ type: 'set_cos_folder', project: r.c.folder, folder: DEFAULT_ROOT, leeway: r.c.leeway });
   store.cos.setLeads(t.project, [{ lead: LEAD_NAME, session_id: t.id, ...(t.key ? { key: t.key } : {}), picked: at }, ...store.cos.leads(t.project).filter((l) => l.lead !== LEAD_NAME)]);
   const brief = { plans: r.c.plan.kind === 'found' ? [r.c.plan.path] : [], mockups: !!r.c.mockups };
-  void import('./CosStart').then((m) => m.cosDrafts.set(t.project, { goal: goalOf(r.c), typed: null, pick: t.id, skills: false, chosen: r.c.leeway, lead: t.id, ...(t.key ? { leadKey: t.key } : {}), after: at, started: at, brief }));
+  void import('./CosStart').then((m) => {
+    m.cosDrafts.set(t.project, { goal: goalOf(r.c), typed: null, pick: t.id, skills: false, chosen: r.c.leeway, lead: t.id, ...(t.key ? { leadKey: t.key } : {}), after: at, started: at, brief });
+    // The interview's Confirm, as the sheet builds it for this draft: the dock (the Watch view's panel) sends it.
+    m.keepConfirm(t.id, at, confirmText(`${rootOf(DEFAULT_ROOT)}/${slugOf(goalOf(r.c))}`, [], r.c.leeway));
+  });
 }
 
 /** Start ▶ (and Retry): the lead's Claude tab in the folder, on this click; the brief follows once it is ready. */
 function start(store: Store, actions: Actions, c: Choices, s: Suggestion): void {
   const key = folderKey(c.folder);
-  runs.get(key)?.stop?.();
+  const old = runs.get(key);
+  old?.stop?.();
+  // The old run's brief, still held for its tab (at the trust dialog, say): cancelled, so that tab
+  // never types it once this run's lead has it too.
+  const b = old?.lead !== undefined && old.id ? store.composer.delivered.peek().get(old.id) : undefined;
+  if (old?.lead !== undefined && b?.id && b.receipt?.state === 'held') profilesLink.send?.(composeMsg.cancelHeld(b.id, old.lead));
   const r: Run = { c, s, key, before: new Set(store.sessions.peek().map((f) => f.id)), conn: store.connection.peek() };
   runs.set(key, r);
   walkLink.running.value = new Set(runs.keys());
@@ -341,7 +368,8 @@ let W: typeof import('./WalkWatch') | null = null;
 
 function Watch({ store, actions, run: r }: Props & { run: Run }): JSX.Element {
   const [, loaded] = useState(0);
-  useEffect(() => void (W || import('./WalkWatch').then((m) => loaded(+!!(W = m)))), []);
+  // Shown once its panel (the dock's chunk) is wired too: drawn whole, no redraw race.
+  useEffect(() => void (W || import('./WalkWatch').then((m) => m.ready.then(() => loaded(+!!(W = m))))), []);
   const phase = phaseOf(r, store);
   const t = leadOf(r, store);
   const show = t && (
@@ -356,7 +384,9 @@ function Watch({ store, actions, run: r }: Props & { run: Run }): JSX.Element {
   );
   const conn = store.connection.value;
   const away = offline(conn) && <p class="st-warn" role="status">{`Reconnecting to Kaava's supervisor… Your agents keep running; this goes on by itself once it is back.`}</p>;
-  if (phase === 'trust') return <Screen actions={actions} title="Approve this folder in Claude" help="Claude is asking you something first, usually whether you trust this folder. Answer it in its tab: Kaava never answers it for you. Your brief goes as soon as Claude is ready." foot={[show]} />;
+  // The composer's note (state/composeLogic.ts TRUST_WAIT), in the walkthrough's words.
+  if (phase === 'trust') return <Screen actions={actions} title="Approve this folder in Claude" help="Waiting: trust this folder in the Claude tab first. Claude is asking you something first, usually whether you trust this folder. Answer it in its tab: Kaava never answers it for you. Your brief goes by itself, once, as soon as Claude is at its prompt." foot={[show]} />;
+  if (phase === 'untrusted') return <Screen actions={actions} title="Claude stopped" help="Claude ended at its trust question (the folder was not trusted), so your brief was cancelled: nothing was sent. Retry opens Claude again; approve the folder there." foot={[retry]} />;
   if (phase === 'exited') return <Screen actions={actions} title="Claude stopped" help={`Claude exited${t?.exitCode != null ? ` (exit ${t.exitCode})` : ''} before it was ready, so nothing was sent. If it asked about trusting the folder, approve it next time. Retry opens it again.`} foot={[retry]} />;
   if (phase === 'noclaude') return <Screen actions={actions} title="Claude isn't installed here" help="Kaava couldn't find Claude Code (claude.exe) on PATH. Install it (npm install -g @anthropic-ai/claude-code) and open a new Kaava window, or set KAAVA_CLAUDE_PATH to claude.exe; then Retry." foot={[retry]} />;
   if (phase === 'starting')
