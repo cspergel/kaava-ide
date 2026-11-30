@@ -28,8 +28,8 @@ fn server(name: &str) -> ServerMsg {
     match name {
         "agents" => ServerMsg::Agents {
             list: vec![
-                AgentInfo { id: "claude".into(), label: "Claude Code".into(), caps: caps(true), installed: true },
-                AgentInfo { id: "codex".into(), label: "Codex CLI".into(), caps: caps(false), installed: false },
+                AgentInfo { id: "claude".into(), label: "Claude Code".into(), caps: caps(true), installed: true, kind: None, found: None },
+                AgentInfo { id: "codex".into(), label: "Codex CLI".into(), caps: caps(false), installed: false, kind: None, found: None },
             ],
         },
         "spawned_codex" => ServerMsg::Spawned { session: codex_tab() },

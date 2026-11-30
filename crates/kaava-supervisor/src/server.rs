@@ -1316,6 +1316,19 @@ impl Conn {
             ClientMsg::WatchSpy | ClientMsg::WatchSpyBatched => {}
             // What this client reads (the change-request plan, CM-A1): the plans it watches are
             // sent again as it reads them.
+            // ACP agents (the ACP plan, §4): not served until `acp` is in `welcome`'s features.
+            ClientMsg::AcpSessions
+            | ClientMsg::AcpStart { .. }
+            | ClientMsg::AcpWatch { .. }
+            | ClientMsg::AcpUnwatch { .. }
+            | ClientMsg::AcpPrompt { .. }
+            | ClientMsg::AcpCancel { .. }
+            | ClientMsg::AcpClose { .. }
+            | ClientMsg::AcpSetMode { .. }
+            | ClientMsg::AcpAuthenticate { .. }
+            | ClientMsg::AcpAnswer { .. }
+            | ClientMsg::AcpResume { .. }
+            | ClientMsg::AcpList { .. } => bail!("this supervisor does not serve ACP agents yet"),
             ClientMsg::ClientFeatures { features } => {
                 let on = features.iter().any(|f| f == kaava_ipc::FEATURE_COS_CHANGES);
                 if on != self.backlog.reads_plan_changes() {

@@ -24,6 +24,14 @@ pub struct AgentInfo {
     pub caps: AgentCaps,
     /// Whether its program is found for a new tab now (a file check: no process is started).
     pub installed: bool,
+    /// What kind of tab it gets ([`crate::acp::AgentKind`]; [`crate::FEATURE_ACP`]): absent for a
+    /// terminal agent, so a row is as it was. An ACP agent's row is sent only to a client that said
+    /// it reads them (`client_features` with `acp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::acp::AgentKind>,
+    /// For an ACP agent: how its program was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<crate::acp::AcpFound>,
 }
 
 /// What an agent's tabs can do in Kaava (the supervisor's `agents::Caps`, AP4): every surface asks

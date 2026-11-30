@@ -1045,6 +1045,61 @@ pub enum ClientMsg {
     /// Optional: Hand to the lead: capture `id`, unsealed into the inbox. Answered by
     /// [`ServerMsg::InboxStaged`].
     CaptureHand { id: String },
+    // ---- ACP agents (docs/plans/2026-11-29-acp-adapter.md, §4; FEATURE_ACP; acp.rs) ----
+    /// Optional ([`crate::FEATURE_ACP`]): the live ACP sessions and the ended ones kept in
+    /// `state.db`, answered by [`ServerMsg::AcpSessions`]; from then on this connection is sent
+    /// [`ServerMsg::AcpSession`] at each session's change.
+    AcpSessions,
+    /// Optional: start ACP agent `agent` (`acp:opencode`, or [`crate::acp::ACP_CUSTOM`] with
+    /// `command`, an exe the user picked and literal arguments, named `label`) in folder `cwd`, with
+    /// launch profile `profile`. Answered by [`ServerMsg::AcpSession`] (state `starting`) or
+    /// [`ServerMsg::AcpRefused`]. Kaava sends the agent `initialize` (v1, no file system, no
+    /// terminal) and `session/new` with no MCP servers, and picks no mode.
+    AcpStart {
+        agent: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<Box<crate::ShellCommand>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Optional: session `id`'s events from sequence number `from_seq` (0: all it still holds), then
+    /// each new one, as [`ServerMsg::AcpEvents`] (coalesced per 100 ms while it streams).
+    AcpWatch { id: SessionId, from_seq: u64 },
+    /// Optional: no more events of session `id` to this connection.
+    AcpUnwatch { id: SessionId },
+    /// Optional: the user's text, sent as one `session/prompt` text block, or held while a turn runs
+    /// (MC3). Answered by [`ServerMsg::AcpReceipt`] with `prompt_id` (the client's own id), again
+    /// when a held one is sent.
+    AcpPrompt { id: SessionId, prompt_id: String, text: String },
+    /// Optional: the user's Stop: `session/cancel`, then `cancelled` for every open permission
+    /// request. Nothing else is answered.
+    AcpCancel { id: SessionId },
+    /// Optional: the user closed the tab (the client asked first if a request was open): as
+    /// [`ClientMsg::AcpCancel`], then `session/close` if advertised, and the agent stopped.
+    AcpClose { id: SessionId },
+    /// Optional: the user's click on mode `mode_id` in the tab's mode menu; a mode that asks less
+    /// needs `confirmed` (the sheet seen). Kaava never sets a mode by itself.
+    AcpSetMode {
+        id: SessionId,
+        mode_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirmed: bool,
+    },
+    /// Optional: the user's click on an agent-handled sign-in method; then `session/new` again.
+    AcpAuthenticate { id: SessionId, method_id: String },
+    /// Optional: the user's click on option `option_id` of permission request `request_id`: the
+    /// only `selected` answer Kaava ever sends. Answered by [`ServerMsg::AcpAnswered`] or
+    /// [`ServerMsg::AcpAnswerRefused`].
+    AcpAnswer { id: SessionId, request_id: String, option_id: String },
+    /// Optional: resume ended session `row` (from `state.db`) by its id: `session/load` if its agent
+    /// advertises it, else `session/resume`, else refused. Never the most recent one by itself.
+    AcpResume { row: i64 },
+    /// Optional: Choose conversation…: agent `agent`'s conversations for folder `cwd`
+    /// (`session/list`, when advertised), answered by [`ServerMsg::AcpConversations`].
+    AcpList { agent: String, cwd: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1800,5 +1855,48 @@ pub enum ServerMsg {
         screen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<crate::mockups::CaptureRefusal>,
+    },
+    // ---- ACP agents (FEATURE_ACP; acp.rs) ----
+    /// The reply to [`ClientMsg::AcpSessions`]: the live ACP sessions, and the ended ones kept.
+    AcpSessions { list: Vec<crate::acp::AcpInfo>, ended: Vec<crate::acp::AcpEnded> },
+    /// One ACP session now: the reply to [`ClientMsg::AcpStart`] and [`ClientMsg::AcpResume`], and
+    /// each change, to every connection that sent [`ClientMsg::AcpSessions`].
+    AcpSession { info: crate::acp::AcpInfo },
+    /// The reply to an [`ClientMsg::AcpStart`] (or [`ClientMsg::AcpResume`]) that started nothing.
+    AcpRefused {
+        agent: String,
+        reason: crate::acp::AcpStartRefusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Session `id`'s events from `seq` on (the first one's number). `truncated_before`: the ring
+    /// no longer holds those before it (a client starts from it).
+    AcpEvents {
+        id: SessionId,
+        seq: u64,
+        events: Vec<crate::acp::AcpEvent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        truncated_before: Option<u64>,
+    },
+    /// What prompt `prompt_id` became.
+    AcpReceipt {
+        id: SessionId,
+        prompt_id: String,
+        state: crate::acp::AcpReceiptState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::acp::AcpActRefusal>,
+    },
+    /// The reply to [`ClientMsg::AcpAnswer`]: the user's answer is on its way to the agent.
+    AcpAnswered { id: SessionId, request_id: String },
+    AcpAnswerRefused { id: SessionId, request_id: String, reason: crate::acp::AcpAnswerRefusal },
+    /// An act on session `id` (`op`: the message's type) was refused, and nothing was sent.
+    AcpActRefused { id: SessionId, op: String, reason: crate::acp::AcpActRefusal },
+    /// The reply to [`ClientMsg::AcpList`] (`refused`: not offered, or the agent failed).
+    AcpConversations {
+        agent: String,
+        cwd: String,
+        list: Vec<crate::acp::AcpConversation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::acp::AcpActRefusal>,
     },
 }

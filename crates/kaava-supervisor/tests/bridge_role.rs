@@ -112,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 139, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 151, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -147,7 +147,8 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // The Spy's batched states (SM1): `watch_spy_batched`, refused (the bridge watches as `watch_spy`).
     // Change requests and mockups (their plan, §5): six more (the inbox, image reads, Capture),
     // every one refused. Shell profiles' suggestions (the PC's Windows Terminal settings): refused.
-    assert_eq!((taken, refused), (26, 113));
+    // ACP agents (the ACP plan, §4): twelve more, every one refused until Task X8.
+    assert_eq!((taken, refused), (26, 125));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;
