@@ -65,6 +65,12 @@ let seen = { binders: false, membership: false };
 export const expanded = new Set<ProjectKey>();
 /** Each closed binder's own layout, kept while it is closed (PB10). */
 export const closedLayouts = new Map<string, BinderLayout>();
+/**
+ * The folders opened with the + that are not an explicit binder yet (asked for, or refused: too
+ * many, missing), by their folder's key: rows meanwhile, so none is replaced by the next.
+ */
+const adopting = new Set<ProjectKey>();
+
 /** Every message taken, by type (the test hook: W2's counters). */
 export const counts: Record<string, number> = {};
 
@@ -72,6 +78,7 @@ export const counts: Record<string, number> = {};
 export function start(h: Host): Promise<void> {
   host = h;
   model.clear();
+  adopting.clear();
   seen = { binders: false, membership: false };
   h.send(bindersMsg.watch());
   return new Promise((resolve) => {
@@ -91,6 +98,7 @@ export function stop(): void {
   host?.store.binders.value && (host.store.binders.value = null);
   host = null;
   model.clear();
+  adopting.clear();
 }
 
 /**
@@ -129,6 +137,7 @@ function apply(h: Host, m: BindersServerMsg): void {
   switch (m.type) {
     case 'binders': {
       for (const [from, to] of model.setBinders(m.binders)) rekeyed = rekey(h, from, to) || rekeyed;
+      rekeyed = adopted(h) || rekeyed;
       bindAll(h);
       seen.binders = true;
       break;
@@ -217,7 +226,7 @@ function publish(h: Host): void {
   // when drawn, of the tabs as they are then (the chrome draws on each change of the sessions).
   const tabs = (): Set<SessionId> => new Set(h.order.filter((t) => !t.orphan).map((t) => t.view.info.session_id));
   h.store.binders.value = {
-    open: model.open().filter((b) => b.explicit).map(binderKey),
+    open: [...model.open().filter((b) => b.explicit).map(binderKey), ...adopting],
     closed: model.closed().length,
     expanded: new Set(expanded),
     nested: (key) => model.nested(tabs()).has(key),
@@ -404,6 +413,47 @@ export function takeAnyway(): void {
 export function forget(id: string): void {
   refusal.value = null;
   host?.send(bindersMsg.forget(id));
+}
+
+// ---- The Workspaces + (the user's report: each + replaced the project shown). ----
+
+/**
+ * A folder opened with the Workspaces + (or a recent one): a project of its own, listed with the
+ * others until the user closes it, and kept in state.db across launches (an explicit binder, PB1).
+ * - Already a project's folder: that project (a closed one is opened again, as All projects… does).
+ * - An implicit binder's (a tab runs there): that binder made explicit, its key moving once (`rekey`).
+ * - Else a new binder of that folder alone.
+ * Returns the project to show now (the folder's own key until the binder is listed), null when the
+ * supervisor's answer shows it (a reopen), or undefined without binders (the folder's key then).
+ */
+export function adopt(folder: string): ProjectKey | null | undefined {
+  const h = host;
+  if (!h) return undefined;
+  const k = folderKey(folder);
+  if (adopting.has(k)) return k;
+  const b = [...model.binders.values()].find((x) => x.roots.some((r) => folderKey(r.path) === k));
+  if (b?.explicit) {
+    if (b.open) return binderKey(b);
+    reopen(b.id);
+    return null;
+  }
+  adopting.add(k);
+  h.send(bindersMsg.save(b ? { id: b.id, roots: b.roots.map((r) => r.path) } : { roots: [folder] }));
+  publish(h);
+  return k;
+}
+
+/** Each folder being adopted whose explicit binder is now listed: what main.ts keeps by its folder moves to it. Whether a tab moved. */
+function adopted(h: Host): boolean {
+  let moved = false;
+  for (const k of adopting) {
+    const b = model.open().find((x) => x.explicit && x.roots.some((r) => folderKey(r.path) === k));
+    if (!b) continue;
+    adopting.delete(k);
+    const to = binderKey(b);
+    if (to !== k) moved = rekey(h, k, to) || moved;
+  }
+  return moved;
 }
 
 // ---- Close and reopen (Task 7; §2.6, PB7, PB8). ----

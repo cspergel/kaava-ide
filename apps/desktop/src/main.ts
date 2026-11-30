@@ -2475,7 +2475,10 @@ const actions: Actions = {
     if (!f) return;
     const project = store.model.add(f);
     store.recent.value = pushRecent(storage, f);
-    openProject(project);
+    // With binders, a project of its own that stays listed (binders/Binders.ts `adopt`): the next
+    // + adds another rather than replacing this one.
+    const to = bindersChunk?.adopt(f);
+    if (to !== null) openProject(to ?? project);
   },
   pickFolder: () => invoke<string | null>('pick_folder', { start: store.recent.peek()[0] ?? null }).catch((err: unknown) => (warnWindow(err), null)),
   focusTerminal: () => focusTyping(),
