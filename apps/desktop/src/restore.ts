@@ -8,7 +8,7 @@
 // - *Nothing:* as before, a fresh Claude tab when nothing runs; the restored sessions are removed.
 // - *Tabs* and *Tabs and screens:* every saved tab comes back, in its saved order, before any tab
 //   of a session started since. A restored shell's tab gets a fresh shell in its saved folder
-//   (`fresh`); a restored Claude tab comes back ended. A saved tab whose session is not listed is
+//   (`fresh`); a restored Claude tab, or another agent's (Codex), comes back ended. A saved tab whose session is not listed is
 //   dropped; a restored session no saved tab names is removed. No default Claude on top of them.
 import type { Program, RestoreMode, SessionId, SessionInfo, TabRecord } from './protocol';
 
@@ -59,7 +59,10 @@ export function planRestore({ first, tabIds, sessions, pending, saved = null }: 
   const kept = sessions.filter((s) => !dropped.has(s.session_id));
   const ordered = [...savedOrder, ...kept.filter((s) => !inSaved.has(s.session_id))];
   const listed = new Set(kept.map((s) => s.session_id));
-  const fresh = savedOrder.filter((s) => s.restored !== undefined && s.program === 'shell' && !have.has(s.session_id)).map((s) => ({ replaces: s.session_id, cwd: s.cwd ?? null }));
+  // Only a plain shell is continued. A non-Claude agent's tab (Codex: `program` shell, `agent` set,
+  // AP14) comes back ended as a Claude tab does, its Resume its adapter's on the user's click: a
+  // `reopen` would put PowerShell where the agent was.
+  const fresh = savedOrder.filter((s) => s.restored !== undefined && s.program === 'shell' && s.agent === undefined && !have.has(s.session_id)).map((s) => ({ replaces: s.session_id, cwd: s.cwd ?? null }));
   const spawn: Program[] = pending.length > 0 ? [...pending] : first && ordered.length === 0 ? ['claude'] : [];
   return {
     create: ordered.filter((s) => !have.has(s.session_id)),
