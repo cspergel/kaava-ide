@@ -2,7 +2,7 @@
 // actions; it never renders into #panes or #tabs (main.ts's), so it can never re-create an
 // xterm.js host, take focus from a terminal's textarea, or reflow a terminal.
 import { render, type ComponentType, type JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { signal, useComputed } from '@preact/signals';
 import { runsLink } from '../runs';
 import { newProjectLink } from '../newProject';
@@ -269,6 +269,28 @@ function LazyCos(props: Props): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+type DockComponent = typeof import('./CosDock').CosDock;
+let dock: DockComponent | null = null;
+
+/**
+ * The Chief of Staff's dock (ui/CosDock.tsx, its chunk), beside the terminal: only while the
+ * current project's plan has a Chief of Staff goal (its `cos` block) and the supervisor lists
+ * FEATURE_COS. Loaded the first time one shows. Its coming and going refits the terminals once.
+ */
+export function CosDockHost({ store, actions }: Props): JSX.Element | null {
+  const key = store.current.value;
+  const on = key !== null && store.cos.on.value && store.plans.byProject.value.get(key)?.plan?.cos !== undefined;
+  const [C, setC] = useState<DockComponent | null>(() => dock);
+  useEffect(() => void (on && !C && import('./CosDock').then((m) => setC(() => (dock = m.CosDock)))), [on]);
+  const shown = on && !!C;
+  const was = useRef(false);
+  useLayoutEffect(() => {
+    if (was.current !== shown) actions.refit?.();
+    was.current = shown;
+  }, [shown]);
+  return on && C ? <C store={store} actions={actions} project={key!} runs={runsLink} /> : null;
+}
+
 /**
  * The quota forecaster's popover or its Customize → Usage sheet, from the `usage` chunk (with its
  * CSS), loaded the first time either opens (then kept).
@@ -459,6 +481,7 @@ export function mountChrome(store: Store, actions: Actions, doc: Document = docu
   at('#paneheads', <PaneHeads {...props} />);
   at('#acp-tabs', <AcpPart n="Tabs" {...props} />);
   at('#acp', <AcpPart n="View" {...props} />);
+  at('#cos-dock', <CosDockHost {...props} />);
   at('#strip', <TerminalStrip {...props} />);
   at('#statusbar', <StatusBar {...props} />);
   at(

@@ -53,7 +53,7 @@ export function world(projects: Record<string, number[]>): World {
       store.shown.value = id;
       feed({ type: 'shown', session: id });
     }),
-    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), resume: vi.fn(), listConversations: vi.fn(), resumeConversation: vi.fn(), openBrief: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
+    spawn: vi.fn(), kill: vi.fn(), close: vi.fn(), openFolder: vi.fn(), pickFolder: vi.fn(async () => null), focusTerminal: vi.fn(), refit: vi.fn(), setLayout: vi.fn(), setTheme: vi.fn(), setAmbient: vi.fn(), setRestoreMode: vi.fn(), setSaveScreen: vi.fn(), clearSaved: vi.fn(), setTerminalColors: vi.fn(), resume: vi.fn(), listConversations: vi.fn(), resumeConversation: vi.fn(), openBrief: vi.fn(), dismissClaudeHint: vi.fn(), minimize: vi.fn(), toggleMaximize: vi.fn(), closeWindow: vi.fn(),
     // The Windows notification's (the messages sent are main.ts's).
     setOsNotify: vi.fn((on: boolean) => void (store.osNotify.value = on)), osNotifyStatus: vi.fn(), osNotifyShortcut: vi.fn(),
     setSplit: vi.fn(), showIn: vi.fn(), typeIn: vi.fn(), lockPane: vi.fn(), removePane: vi.fn(), spyDetail: vi.fn(), showTour: vi.fn(), quit: vi.fn(),

@@ -149,6 +149,8 @@ export interface Actions {
   pickFolder(): Promise<string | null>;
   /** Gives the keyboard back to the shown terminal. */
   focusTerminal(): void;
+  /** The stage's columns changed (the Chief of Staff dock opened, collapsed or went): each terminal on screen is fitted once. */
+  refit?(): void;
   setLayout(layout: Layout): void;
   /** Dark, light or auto (stored under `kaava.theme`, on `<html data-theme>`). */
   setTheme(theme: Theme): void;

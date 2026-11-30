@@ -2492,6 +2492,10 @@ const actions: Actions = {
   },
   pickFolder: () => invoke<string | null>('pick_folder', { start: store.recent.peek()[0] ?? null }).catch((err: unknown) => (warnWindow(err), null)),
   focusTerminal: () => focusTyping(),
+  refit: () => {
+    for (const t of shownTabs()) fitTab(t);
+    scheduleHiddenRefit();
+  },
   setLayout: (layout) => {
     // The current project's own preset from now on (DESIGN §4).
     const project = store.current.peek();

@@ -1,0 +1,32 @@
+/* The Chief of Staff's dock (ui/CosDock.tsx, its lazy chunk, added once through adopt-css): a
+   panel beside the terminal, or a thin strip with the Needs-you count. Tokens only (K11); nothing
+   moves. Its column and the frame around the terminal are the stage's (ui/shell.css). */
+.cdock { display: flex; flex-direction: column; gap: var(--k-space-3); width: 100%; min-height: 0; overflow-y: auto; padding: var(--k-space-5); background: var(--k-surface-2); border: 1px solid var(--k-border-subtle); border-radius: var(--k-radius-xl); font-size: var(--k-fs-xs); color: var(--k-text-secondary); }
+.cdock[data-collapsed] { padding: 0; overflow: hidden; }
+.cdock-strip { flex: 1; display: flex; flex-direction: column; align-items: center; gap: var(--k-space-3); padding: var(--k-space-5) 0; border: 0; background: transparent; color: var(--k-text-secondary); font: inherit; cursor: pointer; }
+.cdock-strip:hover { background: var(--k-surface-hover); }
+.cdock-vert { writing-mode: vertical-rl; white-space: nowrap; }
+.cdock-badge { min-width: 18px; padding: 0 var(--k-space-1); border-radius: var(--k-radius-pill); background: var(--k-status-attention); color: var(--k-surface-1); font-weight: var(--k-fw-semibold); text-align: center; }
+.cdock-head { display: flex; align-items: center; gap: var(--k-space-3); }
+.cdock h2 { flex: 1; margin: 0; font-size: var(--k-fs-sm); color: var(--k-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cdock h3 { margin: var(--k-space-3) 0 var(--k-space-2); padding-bottom: var(--k-space-1); border-bottom: 1px solid var(--k-border-subtle); font-size: var(--k-fs-xs); font-weight: var(--k-fw-semibold); color: var(--k-text-muted); }
+.cdock p { margin: 0; }
+.cdock-prog { display: flex; align-items: center; gap: var(--k-space-3); }
+.cdock-bar { flex: 1; height: 6px; border-radius: var(--k-radius-pill); background: var(--k-surface-3); overflow: hidden; }
+.cdock-bar > span { display: block; height: 100%; background: var(--k-accent-base); }
+.cdock ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--k-space-1); }
+.cdock b { color: var(--k-text-primary); font-weight: var(--k-fw-medium); }
+.cdock-q { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2); }
+.cdock-q span { flex: 1 1 140px; color: var(--k-text-primary); }
+.cdock .cos-card p { flex-basis: 100%; }
+.cdock-none { color: var(--k-text-muted); }
+.cdock-foot { display: flex; gap: var(--k-space-3); margin-top: auto; padding-top: var(--k-space-3); }
+.cdock-foot .btn-quiet { flex: 1; }
+/* The stage's second column while the dock shows; the gold frame (and an ACP view) stay the
+   terminal's. A fixed width: the terminals refit once. */
+.stage { --dock-w: 296px; }
+#cos-dock { display: flex; min-height: 0; width: var(--dock-w); }
+.stage:has(> #cos-dock [data-collapsed]) { --dock-w: 30px; }
+.stage:has(> #cos-dock > *) { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--k-space-5); }
+.stage:has(> #cos-dock > *)::before { right: calc(var(--dock-w) + var(--k-space-5)); }
+.stage:has(> #cos-dock > *) > .acp-host { right: calc(var(--dock-w) + var(--k-space-5) + 2px); }
