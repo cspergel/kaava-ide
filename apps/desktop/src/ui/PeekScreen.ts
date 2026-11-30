@@ -1,16 +1,17 @@
 // The picture of a screen (the Spy plan, Task 6; D5): a PeekScreen (peek.ts: rows of style runs,
-// the supervisor's engine's visible screen) drawn as DOM, in the terminal palette's colours. No
-// xterm.js, no canvas, no WebGL context: a row is a div, a run a span its cells wide. Used by
+// the supervisor's engine's visible screen) drawn on a 2D canvas, in the terminal palette's colours.
+// No xterm.js, no WebGL context: a canvas the box's size, its runs drawn with `fillText`. Used by
 // Peek, the preview grid's tiles, and the timeline's stored frames (the same shape on the wire).
 //
-// - `drawScreen(host, screen, palette)` draws into `host`, again on each frame: only the rows that
-//   changed are rebuilt (a quiet status line costs one row), and a screen that scrolled has its
-//   rows moved up, not rebuilt (`scrolledBy`: a working session's frame costs its new lines and
-//   its status line). Text goes in as text, never as HTML.
+// - `drawScreen(canvas, screen, palette, view)` draws into `canvas`, again on each frame: only the
+//   rows that changed are drawn again (a quiet status line costs one row), and a screen that
+//   scrolled has its picture moved up, not drawn again (`scrolledBy`: a working session's frame
+//   costs its new lines and its status line). A canvas is one paint layer with no style or layout
+//   of its own, so a tile's frame costs the page no style, layout or DOM paint (A8).
 // - `paletteOf(theme)`: the 256 colours, the foreground and background from xterm.js's theme
 //   (the one the terminals are drawn with: Customize's Terminal colours).
 // - `screenRows(screen)`: each row's text, blank-filled to its width (tests, accessible names).
-// Its styles (`.pk-screen`, `.pk-row`) are ui/peek.css's: a chunk that draws with it and not through
+// Its styles (`.pk-screen`) are ui/peek.css's: a chunk that draws with it and not through
 // ui/Peek.tsx (which adds them) adds them itself, `import css from './peek.css?inline'` and
 // `adoptCss('peek', css)` (ui/adopt-css.ts: a plain CSS import is dropped from a lazy chunk's build).
 import type { ITheme } from '@xterm/xterm';
@@ -69,155 +70,191 @@ export function screenRows(s: PeekScreen): string[] {
   });
 }
 
-interface Drawn {
-  palette: ScreenPalette;
-  /** The rows, in screen order (top first). Never moved in the DOM: a row scrolled off the top is
-   *  placed again at the bottom (`top`), so no row is added or taken away while the size holds. */
-  rows: HTMLElement[];
-  /** Each row's key as drawn (`undefined`: to build). */
-  keys: (string | undefined)[];
-  /** One for the screen, over the rows, placed as it moves (hidden while the screen has none). */
-  cursor: HTMLElement;
-  /** The cursor as placed: `col,row` (row counted from `base`), or '' while hidden. */
-  at: string;
-  cols: number;
-  /** How many rows the screen scrolled since its rows were last placed (each row's `top` counts from there). */
-  base: number;
+/** The mini screen's font size (DESIGN §12a: a picture, not UI text), its line 1.2 of it. */
+export const SCREEN_PX = 11.5;
+const LINE = SCREEN_PX * 1.2;
+/** `--k-font-mono` (tokens.css) when the page has none to read (tests). */
+const MONO = '"Cascadia Mono", "Cascadia Code", Consolas, monospace';
+
+/** Where a screen is shown: its box (CSS pixels) and the scale it is drawn at (`fitScale`). */
+export interface ScreenView {
+  width: number;
+  height: number;
+  scale: number;
 }
-const drawn = new WeakMap<HTMLElement, Drawn>();
+
+/** The font's cell, measured once a page: its family, `ch` (the advance of "0") and the baseline in its 1.2 line. */
+interface Cell {
+  family: string;
+  cw: number;
+  baseline: number;
+}
+let cell: Cell | null = null;
+
+function cellOf(ctx: CanvasRenderingContext2D, el: Element): Cell {
+  if (cell) return cell;
+  // Once a page, never on a frame: the token, so the canvas draws in the DOM's mono font.
+  const doc = el.ownerDocument;
+  const family = doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue('--k-font-mono').trim() || MONO;
+  ctx.font = `${SCREEN_PX}px ${family}`;
+  const m = ctx.measureText('0');
+  // As a line box: the font's ascent and descent rounded (Blink's), the leading split above and below.
+  const a = Math.round(m.fontBoundingBoxAscent || SCREEN_PX * 0.8);
+  const d = Math.round(m.fontBoundingBoxDescent || SCREEN_PX * 0.2);
+  cell = { family, cw: m.width || SCREEN_PX * 0.6, baseline: (LINE - a - d) / 2 + a };
+  return cell;
+}
+
+interface Drawn {
+  ctx: CanvasRenderingContext2D | null;
+  palette: ScreenPalette;
+  /** What the canvas was set up for (its size, scale and the screen's): a change draws it all again. */
+  setup: string;
+  /** Each row's key as drawn (`undefined`: to draw), top first. */
+  keys: (string | undefined)[];
+  /** Rows scrolled since set up: screen row `y` is row `base + y` of the picture (its place, `top`). */
+  base: number;
+  /** The cursor as drawn (`col,row`), or ''. */
+  at: string;
+  /** The screen last drawn (its text: `drawnTextOf`). */
+  screen: PeekScreen;
+}
+const drawn = new WeakMap<HTMLCanvasElement, Drawn>();
 
 /** Text that may draw wider than its cells: anything but printable ASCII (1ch each in a mono font). */
 const OVERFLOWS = /[^ -~]/;
 
-/** Past this many rows scrolled, the rows are placed again from 0 (a `top` stays a small number). */
-const REBASE = 10_000;
-
-/** Counters (tests): rows built since the start. */
-export const screenCounters = { rows: 0 };
-
-/** Puts `el` at row `at` (from the top of the host: `base + y` rows down, the host moved up by `base` rows). */
-function place(el: HTMLElement, at: number): void {
-  el.style.top = `calc(${at} * 1.2em)`;
-}
-
-/** A row's runs, in order: each a span its cells wide after the blank cells before it. */
-function buildRow(row: HTMLElement, line: PeekScreen['lines'][number], s: PeekScreen, p: ScreenPalette): void {
-  const doc = row.ownerDocument;
-  const spans: HTMLElement[] = [];
-  let at = 0;
-  for (const [col, cells, st, text] of line) {
-    const span = doc.createElement('span');
-    span.textContent = text;
-    // In the row's flow, not placed (an absolute span is a paint layer of its own: ~100 a tile).
-    if (col > at) span.style.marginLeft = `${col - at}ch`;
-    span.style.width = `${cells}ch`;
-    at = col + cells;
-    const style = s.styles[st];
-    const { fg, bg } = runColours(style, p);
-    const attrs = style[2];
-    if (fg !== p.fg) span.style.color = fg;
-    if (bg !== null) span.style.background = bg;
-    if (attrs & BOLD) span.style.fontWeight = '700';
-    if (attrs & ITALIC) span.style.fontStyle = 'italic';
-    if (attrs & DIM) span.style.opacity = '0.6';
-    const lines = [attrs & UNDERLINE ? 'underline' : '', attrs & STRIKE ? 'line-through' : ''].filter(Boolean).join(' ');
-    if (lines) span.style.textDecoration = lines;
-    if (attrs & HIDDEN) span.style.visibility = 'hidden';
-    // Cut to its cells only a run that can draw past them (a glyph not in the mono font's ASCII,
-    // italic's overhang): a clip each is a paint chunk of its own on every frame (A8).
-    if (attrs & ITALIC || OVERFLOWS.test(text)) span.className = 'pk-clip';
-    spans.push(span);
-  }
-  row.replaceChildren(...spans);
-}
+/** Counters (tests): rows drawn, and frames whose picture was moved up (a scroll), since the start. */
+export const screenCounters = { rows: 0, shifts: 0 };
 
 /**
- * Draws `s` into `host` (a `.pk-screen`): one `.pk-row` per row, one span per run in the row's
- * flow, and one `.pk-cursor` over them. Rows that did not change since the last draw into this
- * host, in the same palette, are left as they are, and a frame with nothing new writes nothing. A
- * screen that scrolled keeps its rows still on screen where they are and moves the host up
- * (`transform`; its scale is the caller's, `style.scale`); the rows that scrolled off are placed
- * again at the bottom for the new lines. No element is added, taken away or moved in the DOM
- * while the size holds, so a working session's frame lays out and paints its new lines, its
- * status line and the cursor, and makes no paint layer (A8).
+ * Draws `s` into `canvas` (a `.pk-screen` the size of its box, `view`): scaled by `view.scale`,
+ * its bottom rows at the bottom (a taller or wider screen is cut off at the top and the right).
+ * - Only the rows that changed since the last draw are drawn again, in the same palette, and a
+ *   frame with nothing new draws nothing. A screen that scrolled has its picture copied up onto
+ *   itself and draws its new lines, its status line and the cursor's rows: rows sit at whole
+ *   device pixels (`top`), so a row moved up is the same pixels as the row drawn there.
+ * - Text is drawn as text (`fillText`), never read as markup.
+ * - No layout is read: the box comes from the caller, the font's cell is measured once a page.
+ * Without a 2D context (tests) it draws nothing, and keeps what it would have drawn.
  */
-export function drawScreen(host: HTMLElement, s: PeekScreen, p: ScreenPalette): void {
-  const doc = host.ownerDocument;
-  let d = drawn.get(host);
-  if (!d || d.palette !== p || d.cursor.parentElement !== host) {
-    const cursor = doc.createElement('span');
-    cursor.className = 'pk-cursor';
-    cursor.style.background = p.cursor;
-    cursor.style.visibility = 'hidden';
-    host.replaceChildren(cursor);
-    host.style.transform = '';
-    host.classList.add('pk-screen');
-    host.style.color = p.fg;
-    host.style.background = p.bg;
-    d = { palette: p, rows: [], keys: [], cursor, at: '', cols: -1, base: 0 };
-    drawn.set(host, d);
+export function drawScreen(canvas: HTMLCanvasElement, s: PeekScreen, p: ScreenPalette, view: ScreenView): void {
+  const dpr = canvas.ownerDocument.defaultView?.devicePixelRatio || 1;
+  const W = Math.round(view.width * dpr);
+  const H = Math.round(view.height * dpr);
+  const k = view.scale * dpr;
+  const setup = `${W}x${H}@${k} ${s.cols}x${s.rows}`;
+  let d = drawn.get(canvas);
+  if (!d || d.palette !== p || d.setup !== setup) {
+    if (canvas.width !== W) canvas.width = W;
+    if (canvas.height !== H) canvas.height = H;
+    const ctx = d ? d.ctx : canvas.getContext('2d');
+    ctx?.clearRect(0, 0, W, H);
+    d = { ctx, palette: p, setup, keys: [], base: 0, at: '', screen: s };
+    drawn.set(canvas, d);
   }
-  if (d.cols !== s.cols) {
-    d.cols = s.cols;
-    host.style.setProperty('--pk-cols', String(s.cols));
-  }
-  const { rows, keys } = d;
-  if (rows.length !== s.rows) {
-    host.style.setProperty('--pk-rows', String(s.rows));
-    for (const row of rows.splice(s.rows)) row.remove();
-    keys.length = Math.min(keys.length, s.rows);
-    while (rows.length < s.rows) {
-      const row = doc.createElement('div');
-      row.className = 'pk-row';
-      place(row, d.base + rows.length);
-      host.insertBefore(row, d.cursor);
-      rows.push(row);
+  const it = d;
+  it.screen = s;
+  const { ctx, keys } = it;
+  const P = LINE * k;
+  // Row `a` of the picture starts at `top(a)`, whole device pixels; the screen's last row ends at the bottom.
+  const top = (a: number): number => H - Math.round((it.base + s.rows) * P) + Math.round(a * P);
+  const next = s.lines.map((line) => JSON.stringify(line.map(([c, n, st, t]) => [c, n, s.styles[st], t])));
+  const cur = it.at ? Number(it.at.split(',')[1]) : -1;
+  const n = scrolledBy(keys, next);
+  if (n > 0) {
+    const by = Math.round((it.base + n + s.rows) * P) - Math.round((it.base + s.rows) * P);
+    keys.splice(0, n);
+    it.base += n;
+    screenCounters.shifts++;
+    if (ctx) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(canvas, 0, by, W, H - by, 0, 0, W, H - by);
+      ctx.restore();
+      const first = top(it.base);
+      if (first > 0) ctx.clearRect(0, 0, W, first);
     }
   }
-  const next = s.lines.map((line) => JSON.stringify(line.map(([c, n, st, t]) => [c, n, s.styles[st], t])));
-  // Scrolled (a working session's output): the rows still on screen stay as they are and the
-  // host moves up; the rows gone off the top are placed again at the bottom, for the new lines.
-  const k = scrolledBy(keys, next);
-  const base = d.base;
-  if (k > 0) {
-    const off = rows.splice(0, k);
-    rows.push(...off);
-    keys.splice(0, k);
-    d.base += k;
-    off.forEach((row, i) => place(row, d!.base + s.rows - k + i));
-  }
-  if (d.base > REBASE) {
-    d.base = 0;
-    rows.forEach((row, y) => place(row, y));
-  }
-  if (d.base !== base) host.style.transform = d.base === 0 ? '' : `translateY(calc(${-d.base} * 1.2em))`;
+  const at = s.cursor ? `${s.cursor[0]},${s.cursor[1]}` : '';
+  // The cursor's rows, where it was (moved up with the picture) and where it is, when either moved.
+  const was = at !== it.at || n > 0 ? cur - n : -1;
+  const now = at !== it.at || n > 0 ? (s.cursor?.[1] ?? -1) : -1;
+  const g = ctx ? cellOf(ctx, canvas) : null;
   for (let y = 0; y < s.rows; y++) {
-    if (keys[y] === next[y]) continue;
+    if (keys[y] === next[y] && y !== was && y !== now) continue;
     keys[y] = next[y];
+    const y1 = top(it.base + y + 1);
+    if (y1 <= 0) continue; // above the box
     screenCounters.rows++;
-    buildRow(rows[y], s.lines[y], s, p);
+    if (ctx && g) drawRow(ctx, g, s, p, y, top(it.base + y), y1, k, W);
   }
   keys.length = s.rows;
-  const at = s.cursor ? `${s.cursor[0]},${d.base + s.cursor[1]}` : '';
-  if (at !== d.at) {
-    if (s.cursor) {
-      d.cursor.style.left = `${s.cursor[0]}ch`;
-      place(d.cursor, d.base + s.cursor[1]);
-    }
-    if ((at === '') !== (d.at === '')) d.cursor.style.visibility = at === '' ? 'hidden' : '';
-    d.at = at;
-  }
+  it.at = at;
 }
 
-/** The rows of a drawn host, top first (tests): in the order they are placed, not the DOM's. */
-export function drawnRowsOf(host: HTMLElement): HTMLElement[] {
-  return drawn.get(host)?.rows.slice() ?? [];
+/** Row `y` of `s` into its band `y0..y1` (device pixels): the screen's background, the runs, the cursor over them. */
+function drawRow(ctx: CanvasRenderingContext2D, g: Cell, s: PeekScreen, p: ScreenPalette, y: number, y0: number, y1: number, k: number, W: number): void {
+  const t = y0 / k;
+  const h = (y1 - y0) / k;
+  const { cw } = g;
+  // The baseline on a whole device pixel, down from the line's (as the DOM's text lands: A8's pixels).
+  const base = (y0 + Math.floor(g.baseline * k)) / k;
+  ctx.save();
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.beginPath();
+  ctx.rect(0, t, W / k, h);
+  ctx.clip();
+  ctx.clearRect(0, t, W / k, h);
+  ctx.fillStyle = p.bg;
+  ctx.fillRect(0, t, s.cols * cw, h);
+  let font = '';
+  for (const [col, cells, st, text] of s.lines[y]) {
+    const style = s.styles[st];
+    const attrs = style[2];
+    if (attrs & HIDDEN) continue;
+    const { fg, bg } = runColours(style, p);
+    const x = col * cw;
+    const w = cells * cw;
+    ctx.globalAlpha = attrs & DIM ? 0.6 : 1;
+    if (bg !== null) {
+      ctx.fillStyle = bg;
+      ctx.fillRect(x, t, w, LINE);
+    }
+    const f = `${attrs & ITALIC ? 'italic ' : ''}${attrs & BOLD ? '700 ' : ''}${SCREEN_PX}px ${g.family}`;
+    if (f !== font) ctx.font = font = f;
+    ctx.fillStyle = fg;
+    // Cut to its cells only a run that can draw past them (a glyph not in the mono font's ASCII, italic's overhang).
+    const cut = (attrs & ITALIC) !== 0 || OVERFLOWS.test(text);
+    if (cut) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, t, w, h);
+      ctx.clip();
+    }
+    ctx.fillText(text, x, base);
+    if (cut) ctx.restore();
+    if (attrs & UNDERLINE) ctx.fillRect(x, base + 1, w, 1);
+    if (attrs & STRIKE) ctx.fillRect(x, base - SCREEN_PX * 0.3, w, 1);
+  }
+  if (s.cursor?.[1] === y) {
+    ctx.globalAlpha = 0.7;
+    ctx.fillStyle = p.cursor;
+    ctx.fillRect(s.cursor[0] * cw, t, cw, LINE);
+  }
+  ctx.restore();
+}
+
+/** The text last drawn into `canvas`, its runs in order (tests: the picture's accessible name is its box's). */
+export function drawnTextOf(canvas: HTMLCanvasElement): string {
+  return drawn.get(canvas)?.screen.lines.flatMap((line) => line.map((r) => r[3])).join('') ?? '';
 }
 
 /**
  * How many rows the screen scrolled up since `drawn` (each drawn row's key, top first): the shift
  * `k` that lines up the most rows (`next[y]` drawn at `y + k`), if it lines up more than staying put
- * does; else 0. Only a choice of what to build: the rows that still differ are built either way.
+ * does; else 0. Only a choice of what to draw: the rows that still differ are drawn either way.
  */
 export function scrolledBy(drawn: readonly (string | undefined)[], next: readonly string[]): number {
   if (drawn.length < 2) return 0;

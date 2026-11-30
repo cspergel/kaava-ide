@@ -18,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/timeline_msgs.json';
 import reviews from '../../../../crates/kaava-ipc/fixtures/review_msgs.json';
 import { takeReview, type ReviewServerMsg } from '../review';
+import { fakeCanvas } from '../testing/canvas2d';
 import { mount } from '../testing/render';
 import { working, world, type World } from '../testing/status-world';
 import { timelineLink, type TimelineClientMsg, type TimelineServerMsg } from '../timeline';
+import { drawnTextOf } from './PeekScreen';
 import { Rail } from './Rail';
 import { SLOTS, timelineCounters } from './Timeline';
 
@@ -36,12 +38,14 @@ beforeEach(() => {
   timelineLink.on = true;
   timelineLink.send = (m) => void sent.push(m);
   timelineLink.avoid = () => needsYouBox;
+  fakeCanvas();
 });
 afterEach(() => {
   unmount?.();
   unmount = null;
   timelineLink.on = false;
   timelineLink.sink = null;
+  vi.restoreAllMocks();
 });
 
 function rail(w: World): HTMLElement {
@@ -153,9 +157,9 @@ describe('the timeline strip on the review card', () => {
     key(s, 'End'); // the exit: its frame (ref 5) and the commit's point (ref 2)
     const at = server('timeline_at') as unknown as { frame: Record<string, unknown>; git: Record<string, unknown> };
     give({ type: 'timeline_at', session_id: 2, frame: { ...at.frame, ref: 5 }, git: at.git } as TimelineServerMsg);
-    await vi.waitFor(() => (pop()?.querySelector('.pk-row') ? true : Promise.reject(new Error('no frame drawn'))), { timeout: 5000, interval: 5 });
+    await vi.waitFor(() => (drawnTextOf(pop()?.querySelector<HTMLCanvasElement>('canvas.pk-screen') ?? document.createElement('canvas')) ? true : Promise.reject(new Error('no frame drawn'))), { timeout: 5000, interval: 5 });
     const p = pop()!;
-    expect(p.querySelector('.pk-screen')!.textContent).toContain('done');
+    expect(drawnTextOf(p.querySelector<HTMLCanvasElement>('canvas.pk-screen')!)).toContain('done');
     expect(p.querySelector('.tl-line')!.textContent).toBe('HEAD a1b2c3d · main · 2 commits since start · 4 files changed');
     expect([...p.querySelectorAll('.tl-file')].map((f) => f.textContent)).toEqual(['src/reader/progress.ts  +88 −20', 'src/a.ts → src/b.ts  +0 −0', 'img/logo.png  binary', '+17 more']);
     expect(p.closest('.rail'), 'inside the rail, whose paint is contained').toBeNull();
