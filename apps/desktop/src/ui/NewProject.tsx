@@ -9,10 +9,9 @@
 //   "Kaava never runs mutating git", decided 2026-11-29), copies the plans into `docs/plans/` and
 //   the mockups into the Chief of Staff's `docs/cos/mockups/`, and adds it as a project. Nothing is
 //   committed.
-// - **Then:** a Claude tab in the folder, started as the + menu starts one (`claude`, exactly as
-//   typed today); once it is there, the Chief of Staff sheet opens on the new project with the
-//   plans attached as the goal's brief. That is a draft in the sheet only: the user fills the
-//   composer and sends everything. Kaava never types into the tab.
+// - **Then:** Run plan… (the walkthrough, ui/Walkthrough.tsx) opens on the new project at its Plan
+//   step, the plans copied in already chosen; its Start opens the Claude tab there and sends the
+//   brief once Claude is ready (the user's click). Kaava types nothing here.
 //
 // No timer: a drop, a click or a reply moves it on.
 import type { JSX } from 'preact';
@@ -20,9 +19,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { listen } from '@tauri-apps/api/event';
 import { newProjectLink } from '../newProject';
 import { profilesLink } from '../profiles';
-import { runsLink } from '../runs';
-import { folderKey } from '../state/projects';
-import { createMsg, fileRefusal, goalFor, hasMockups, joinPath, kindOf, nameProblem, parentOf, parseReply, PICKED_MAX_BYTES, plansOf, REFUSED, type CreateReply, type Dropped } from '../state/newProject';
+import { openWalk } from '../walkthrough';
+import { createMsg, fileRefusal, hasMockups, joinPath, kindOf, nameProblem, parentOf, parseReply, PICKED_MAX_BYTES, plansOf, REFUSED, type CreateReply, type Dropped } from '../state/newProject';
 import type { Actions, Store } from '../state/store';
 import type { CloseReason } from './Popover';
 import { adoptCss } from './adopt-css';
@@ -61,33 +59,6 @@ function base64(buf: ArrayBuffer): string {
 }
 
 const sizeWords = (b: number): string => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
-
-/** Stops waiting for the last create's Claude tab. */
-let unwatch: (() => void) | null = null;
-
-/**
- * After a create: once the Claude tab started in `path` is there, the Chief of Staff sheet opens on
- * its project, the tab as the lead, with `brief` attached (a draft: nothing is filled or sent).
- */
-export function cosOnceTheTabIsThere(store: Store, path: string, name: string, files: readonly string[]): void {
-  unwatch?.();
-  const key = folderKey(path);
-  const plans = plansOf(files);
-  const brief = { plans, mockups: hasMockups(files) };
-  let done = false;
-  const look = (): void => {
-    const tab = store.sessions.peek().find((f) => f.alive && f.program === 'claude' && f.folder !== null && folderKey(f.folder) === key);
-    if (!tab || done) return;
-    done = true;
-    queueMicrotask(() => unwatch?.());
-    void import('./CosStart').then((m) => {
-      m.cosDrafts.set(tab.project, { goal: goalFor(name, plans), typed: null, pick: tab.id, skills: false, chosen: null, lead: null, after: 0, brief });
-      runsLink.studio.value = runsLink.team.value = null;
-      runsLink.cos.value = { project: tab.project, folder: path };
-    });
-  };
-  unwatch = store.sessions.subscribe(look);
-}
 
 export function NewProject({ store, actions, onClose }: Props): JSX.Element {
   adoptCss('studio', studioCss);
@@ -156,9 +127,8 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
       waiting = null;
       setBusy(false);
       if (r.type === 'project_create_refused') return setRefused(`${REFUSED[r.reason] ?? r.reason}${r.detail ? `: ${r.detail}` : ''}.`);
-      // A Claude tab in the folder, exactly as the + menu starts one; then the Chief of Staff sheet.
-      cosOnceTheTabIsThere(store, r.path, name, r.files);
-      actions.spawn('claude', false, r.path);
+      // Then Run plan… on the new project, its plans chosen: its Start opens the Claude tab.
+      openWalk({ folder: r.path, plans: plansOf(r.files), mockups: hasMockups(r.files), step: 1 });
       onClose('done');
     };
     profilesLink.send(createMsg(parent, name, git, files));
@@ -215,7 +185,7 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
         </p>
       )}
       <footer class="st-foot">
-        <span class="st-note">Then a Claude tab opens there, and the Chief of Staff with your plans as the brief. Nothing is sent until your Enter.</span>
+        <span class="st-note">Then Run plan… opens with your plans: pick the team and Start.</span>
         <button type="button" class="btn" onClick={() => onClose('escape')}>
           Cancel
         </button>

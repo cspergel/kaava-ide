@@ -139,6 +139,10 @@
 .model-chip { height: 22px; padding: 0 var(--k-space-3); font-size: var(--k-fs-xs); }
 .projects .model-chip { position: absolute; right: 6px; bottom: 4px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .projects .model-chip:has(+ .proj-chev) { right: 32px; }
+/* Run plan… and "Plan running" under a project row (the walkthrough). */
+.projects [data-run-plan], .projects [data-plan-running] { height: 22px; margin: 2px 0 4px var(--k-space-5); padding: 0 var(--k-space-3); font-size: var(--k-fs-xs); }
+.projects [data-plan-running] { color: var(--k-text-accent); }
+.projects li:has(> [data-run-plan], > [data-plan-running]) .model-chip { bottom: 32px; }
 
 /* ============ project states (DESIGN §7a) ============ */
 /* The glyphs: each state a shape of its own, so colour is never the only cue. */

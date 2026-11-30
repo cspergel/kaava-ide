@@ -6,6 +6,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { signal, useComputed } from '@preact/signals';
 import { runsLink } from '../runs';
 import { newProjectLink } from '../newProject';
+import { openWalk, walkLink } from '../walkthrough';
 import { folderKey } from '../state/projects';
 import type { Actions, Rect, Store } from '../state/store';
 import { launchers } from '../state/agents';
@@ -59,6 +60,12 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
   return (
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
+      {/* Run plan… (the walkthrough): open a project, set up the team, go. */}
+      <span class="row">
+        <button type="button" class="btn btn-quiet" data-run-plan="" onClick={() => openWalk({ folder, step: 0 })}>
+          Run plan…
+        </button>
+      </span>
       <span class="row">
         {launchers().map((l, i) => (
           <button type="button" class={i === 0 ? 'btn btn-quiet' : 'btn'} key={l.program} onClick={() => actions.spawn(l.program)}>
@@ -94,6 +101,9 @@ function NoProjects({ store }: { store: Store }): JSX.Element {
             New project…
           </button>
         )}
+        <button type="button" class="btn" data-run-plan="" onClick={() => openWalk({ folder: null, step: 0 })}>
+          Run plan…
+        </button>
       </span>
     </div>
   );
@@ -318,6 +328,15 @@ function LazyProfiles(props: ProfilesProps): JSX.Element | null {
   return C ? <C {...props} /> : null;
 }
 
+type WalkComponent = typeof import('./Walkthrough').Walkthrough;
+let walk: WalkComponent | null = null;
+/** Run plan… (the walkthrough), the `Walkthrough` chunk, loaded the first time it opens (then kept). */
+function LazyWalk(props: Props): JSX.Element | null {
+  const [C, setC] = useState<WalkComponent | null>(() => walk);
+  useEffect(() => void (C || import('./Walkthrough').then((m) => setC(() => (walk = m.Walkthrough)))), []);
+  return C ? <C {...props} /> : null;
+}
+
 /** New project… (docs/plans/2026-11-29-new-project.md), from its chunk the first time it opens. */
 function LazyNewProject(props: Props & { onClose: (r: CloseReason) => void }): JSX.Element | null {
   const [C, setC] = useState<ComponentType<Props & { onClose: (r: CloseReason) => void }> | null>(null);
@@ -397,6 +416,7 @@ export function Overlays({ store, actions }: Props): JSX.Element {
       {runsLink.studio.value && <LazyStudio store={store} actions={actions} />}
       {runsLink.team.value && <LazyTeam store={store} actions={actions} />}
       {runsLink.cos.value && <LazyCos store={store} actions={actions} />}
+      {walkLink.open.value && <LazyWalk store={store} actions={actions} />}
       {o?.kind === 'queue' && <AttentionQueue store={store} actions={actions} overlay={o} onClose={close} key="queue" />}
       {o?.kind === 'projects' && <Part n="ProjectMenu" store={store} actions={actions} anchor={o.anchor} onClose={close} key="projects" />}
       {o?.kind === 'part' && <Part n={o.part} store={store} actions={actions} anchor={o.anchor} project={o.project} PathBox={PathBox} onClose={close} key={o.part} />}

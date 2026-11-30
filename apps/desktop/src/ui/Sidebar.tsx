@@ -13,6 +13,8 @@ import { ProjectRow } from './ProjectRow';
 import { ModelChip } from './ModelChip';
 import { Part, bindersChunk } from '../binders/lazy';
 import { newProjectLink } from '../newProject';
+import { folderKey } from '../state/projects';
+import { openWalk, walkLink } from '../walkthrough';
 
 
 export function Sidebar({ store, actions }: { store: Store; actions: Actions }): JSX.Element {
@@ -21,6 +23,7 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
   const rows = new Map(store.status.value.rows.map((r) => [r.project, r]));
   const open = store.overlay.value?.kind === 'pathbox';
   const b = store.binders.value;
+  const running = walkLink.running.value;
   return (
     <>
       <div class="side-head">
@@ -46,6 +49,18 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
             <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} folders={b?.folders.get(p.key)} />
             {/* Its model and effort, beside the row (never inside its button): a click opens the picker. */}
             {!collapsed && <ModelChip store={store} folder={p.folder} at="row" />}
+            {/* Run plan… (the walkthrough) beside the current row; "Plan running" on a row whose plan runs reopens it. */}
+            {!collapsed && p.folder && (running.has(folderKey(p.folder)) ? (
+              <button type="button" class="btn btn-ghost" data-plan-running="" aria-label={`${p.name}: plan running, show it`} onClick={() => openWalk({ folder: p.folder })}>
+                Plan running
+              </button>
+            ) : (
+              p.key === current && (
+                <button type="button" class="btn btn-ghost" data-run-plan="" aria-label={`Run plan in ${p.name}…`} onClick={() => openWalk({ folder: p.folder, step: 0 })}>
+                  Run plan…
+                </button>
+              )
+            ))}
             {/* The chevron only when something is under the row (PB9); its lines when expanded. */}
             {b?.nested(p.key) && !collapsed && (
               <>

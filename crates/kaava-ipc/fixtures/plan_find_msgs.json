@@ -1,0 +1,17 @@
+{
+  "client": [
+    { "name": "plan_find", "json": { "type": "plan_find", "path": "C:\\Work\\App" } }
+  ],
+  "server": [
+    { "name": "plan_found", "json": {
+      "type": "plan_found", "path": "C:\\Work\\App",
+      "files": [
+        { "path": "docs/plans/2026-11-29-offline.md", "bytes": 18000, "modified": 1764460800000, "title": "Offline reading", "lines": ["Readers keep articles for the train.", "Goal: read without a network."], "phases": 3, "tasks": 14 },
+        { "path": "PLAN.md", "bytes": 900, "modified": 1764374400000, "phases": 0, "tasks": 2 }
+      ],
+      "more": 2,
+      "repo": { "files": 412, "exts": [{ "ext": "ts", "files": 180 }, { "ext": "tsx", "files": 60 }, { "ext": "rs", "files": 40 }], "top": ["apps", "crates", "docs"], "mockups": true }
+    } },
+    { "name": "plan_found_none", "json": { "type": "plan_found", "path": "C:\\Work\\New", "files": [], "repo": { "files": 0 } } }
+  ]
+}

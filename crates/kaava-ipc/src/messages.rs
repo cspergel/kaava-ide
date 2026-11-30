@@ -1114,6 +1114,11 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<crate::new_project::NewFile>,
     },
+    // ---- Run plan… (the walkthrough; FEATURE_PLAN_FIND; plan_find.rs) ----
+    /// Optional ([`crate::FEATURE_PLAN_FIND`]): the plan files project folder `path` (absolute)
+    /// holds and its shape, read-only and capped. Answered by [`ServerMsg::PlanFound`]. Never from
+    /// the phone.
+    PlanFind { path: String },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1935,5 +1940,15 @@ pub enum ServerMsg {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    // ---- Run plan… (FEATURE_PLAN_FIND; crates/kaava-ipc/src/plan_find.rs) ----
+    /// The reply to [`ClientMsg::PlanFind`]: folder `path`'s plan files, newest first (at most
+    /// [`crate::plan_find::FOUND_MAX`], `more` past that), and its shape from its file list.
+    PlanFound {
+        path: String,
+        files: Vec<crate::plan_find::FoundPlan>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+        repo: crate::plan_find::RepoShape,
     },
 }

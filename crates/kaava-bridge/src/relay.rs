@@ -167,6 +167,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // New project's replies (FEATURE_PROJECT_CREATE): the PC's alone, as the request is.
         | M::ProjectCreated { .. }
         | M::ProjectCreateRefused { .. }
+        // Run plan…'s read (FEATURE_PLAN_FIND): the PC's alone, as the request is.
+        | M::PlanFound { .. }
         | M::IsolatePlan { .. }
         | M::IsolateRefused { .. }
         | M::Isolated { .. }
@@ -585,6 +587,15 @@ mod tests {
         assert_eq!(r.from_phone(r#"{"type":"project_create","parent":"C:\\Work","name":"x","init_git":true}"#, true), not_allowed());
         assert!(!forwarded(&ServerMsg::ProjectCreated { path: r"C:\Work\x".into(), git: true, binder_id: None, files: vec![] }));
         assert!(!forwarded(&ServerMsg::ProjectCreateRefused { reason: kaava_ipc::new_project::CreateRefusal::Exists, path: None, detail: None }));
+    }
+
+    /// Run plan… (the walkthrough): the phone never reads a PC folder's plan files, and the reply
+    /// never goes on to it.
+    #[test]
+    fn plan_find_never_goes_on_from_the_phone() {
+        let mut r = relay();
+        assert_eq!(r.from_phone(r#"{"type":"plan_find","path":"C:\\Work\\App"}"#, true), not_allowed());
+        assert!(!forwarded(&ServerMsg::PlanFound { path: r"C:\Work\App".into(), files: vec![], more: 0, repo: kaava_ipc::plan_find::RepoShape::default() }));
     }
 
     #[test]

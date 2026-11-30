@@ -35,6 +35,7 @@ pub mod phone_pair;
 pub mod phone_push;
 // The planning files a project already has (planning presets for an existing project).
 pub mod plan_survey;
+pub mod plan_find;
 // The Build Map's plan files watched (the controller plan, M1.5).
 pub mod plan_watch;
 pub mod programs;
