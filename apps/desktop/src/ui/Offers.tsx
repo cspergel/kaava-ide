@@ -4,17 +4,21 @@
 // `"ack": true`, CS13), the lines that went ahead without one (shown, never hidden), **one offer card
 // at a time** (Accept, Not now, Never for this) and the **Effect** line (only from 2 runs per level).
 //
-// Every button fills the composer (R2, CS1), except two: an offer's dismissal (a row in Kaava's
-// `state.db`), and a brief tweak's Accept, which saves the note into the saved team's nodes (its
-// `notes`, Team Builder's own save: `playbook_save` of that team) and opens the agent-files preview
-// with that role body's addendum (lane CS-B's flow: one Approve, and Undo). Nothing is accepted on
-// its own. No timer.
+// Every button fills the composer (R2, CS1), except these: **Acknowledge and an offer's Accept send**
+// (the user's decision, 2026-11-30: "Approve/Answer sends"; the click is the user's send, to the
+// lead's tab, held while it works, once per card: ui/cosAnswer.ts), and the card then says sending,
+// waiting, sent or failed; an offer's dismissal (a row in Kaava's `state.db`); and a brief tweak's
+// Accept, which saves the note into the saved team's nodes (its `notes`, Team Builder's own save:
+// `playbook_save` of that team) and opens the agent-files preview with that role body's addendum
+// (lane CS-B's flow: one Approve, and Undo). Decline… and Let it run… still only fill (they wait
+// for the user's words). Nothing is accepted on its own. No timer.
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import type { RunsLink, TeamSpec } from '../runs';
 import { acks, cosOf, effectWords, goalOf, isAnswered, LEEWAY_WORD, say, type CosState, type Offer, type WaitTask } from '../state/cosView';
 import type { ProjectKey } from '../state/projects';
 import type { Store } from '../state/store';
+import { ackState, answerOf, offerKey, sendAck, sendOffer } from './cosAnswer';
 import { cosStyles } from './cos-css';
 import { fill, leadTab, teamOf, useCosWatch } from './cosFill';
 import { clockTime } from './names';
@@ -81,10 +85,12 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   const out = store.composer.sent.value;
   const offers = cos.offers.filter((o) => !gone.has(o.id));
   const offer = offers[0];
+  const sentOffer = offer ? answerOf(store, offerKey(offer.id)) : null;
   const effect = cos.effect.map(effectWords).filter((w): w is string => w !== null);
   const hide = (id: string): void => setGone(new Set(gone).add(id));
   const accept = (o: Offer): void => {
-    if (o.kind !== 'brief_tweak') return fill(store, say.offer(o.text), lead);
+    // Sent to the lead on the click (ui/cosAnswer.ts; refused: said why).
+    if (o.kind !== 'brief_tweak') return setNote(sendOffer(store, o, cos.offers, lead));
     const team = teamOf(runs, folder);
     // Its note and save (ui/briefTweak.ts) load with the agent files' chunk, on this click.
     void import('./briefTweak').then(({ withNote, saveTeam }) => {
@@ -100,9 +106,11 @@ export function CosFoot(p: CosProps): JSX.Element | null {
   if (cards.length + mismatches.length === 0 && !offer && effect.length === 0 && !Files && !note) return null;
   return (
     <div class="cos-foot" aria-label="Chief of Staff">
-      {cards.map((c) =>
-        isAnswered(c, out, lead) ? (
-          <p class="bm-sub" data-answered key={`${c.lead}#${c.id}`}>{`${c.lead} · ${c.kind} ${c.id}: answered · waiting for the lead`}</p>
+      {cards.map((c) => {
+        const done = isAnswered(c, out, lead);
+        const { a, line } = ackState(store, c, done);
+        return line ? (
+          <p class="bm-sub" data-answered key={`${c.lead}#${c.id}`}>{line}</p>
         ) : (
           <div class="cos-card" data-ack key={`${c.lead}#${c.id}`}>
             <p>
@@ -110,15 +118,16 @@ export function CosFoot(p: CosProps): JSX.Element | null {
               {c.at !== undefined ? ` · ${clockTime(c.at)}` : ''}: {c.outcome}
             </p>
             {/* A denied tool (E2E run 3): the lead may run it if you say so; Kaava never changes Claude's permission mode. */}
-            <button type="button" class="btn" onClick={() => fill(store, c.kind === 'blocked' ? say.allow(c.id) : say.ack(c.id), lead)}>
+            <button type="button" class="btn" onClick={() => (c.kind === 'blocked' ? fill(store, say.allow(c.id), lead) : setNote(sendAck(store, c, lead, done)))}>
               {c.kind === 'blocked' ? 'Let it run…' : 'Acknowledge'}
             </button>
             <button type="button" class="btn btn-ghost" onClick={() => fill(store, say.decline(c.id), lead)}>
               Decline…
             </button>
+            {a && <span class="bm-sub" data-answer={a.at}>{a.words}</span>}
           </div>
-        ),
-      )}
+        );
+      })}
       {mismatches.map((c) => (
         <p class="bm-stale" key={`m${c.lead}#${c.id}`}>
           {`${c.kind} ${c.id} went ahead without your Acknowledge at ${LEEWAY_WORD[level]} (${c.lead})`}
@@ -130,7 +139,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
             {offer.text}
             <span class="bm-sub">{` · ${offer.source === 'retro' ? `from a retro${offer.at ? `, ${offer.at}` : ''}` : offer.source === 'ledger' ? 'from the routing ledger' : 'from the evidence'}${offers.length > 1 ? ` · 1 of ${offers.length}` : ''}`}</span>
           </p>
-          <button type="button" class="btn" onClick={() => accept(offer)}>
+          <button type="button" class="btn" disabled={sentOffer !== null && sentOffer.at !== 'failed'} onClick={() => accept(offer)}>
             Accept
           </button>
           <button type="button" class="btn btn-ghost" onClick={() => (store.cos.dismiss(project, offer.id, false), hide(offer.id))}>
@@ -139,6 +148,7 @@ export function CosFoot(p: CosProps): JSX.Element | null {
           <button type="button" class="btn btn-ghost" onClick={() => (store.cos.dismiss(project, offer.id, true), hide(offer.id))}>
             Never for this
           </button>
+          {sentOffer && <span class="bm-sub" data-answer={sentOffer.at}>{sentOffer.words}</span>}
         </div>
       )}
       {note && <p class="bm-sub">{note}</p>}

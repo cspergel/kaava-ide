@@ -7,6 +7,8 @@
 //   them rewrites the prompts only). **Fill the composer** puts the interview prompt there,
 //   addressed to the lead; nothing is sent until the user's Enter (R2).
 // - **The interview:** the questions panel (ui/Questions.tsx), read after each of the lead's turns.
+//   Its Answer and Confirm send to the lead at once (the user's decision, 2026-11-30: the click is
+//   the user's send; ui/cosAnswer.ts), held while it works; every other button here only fills.
 // - **Shape the team:** once the plan has the spec's tickets, Team Builder opens with the team
 //   shaped from the graph (state/teamShape.ts), for the user to edit, preview and approve.
 // - **The project's saved settings** (its `cos` message, watched while the sheet is open): the
@@ -40,6 +42,7 @@ import type { ProjectKey } from '../state/projects';
 import type { Actions, Store } from '../state/store';
 import { adoptCss } from './adopt-css';
 import { clockTime } from './names';
+import { answerLead, answerOf, roundKey } from './cosAnswer';
 import { Icon } from './icons';
 import { Questions } from './Questions';
 import studioCss from './studio.css?inline';
@@ -215,6 +218,13 @@ function Sheet({ store, actions }: Props): JSX.Element {
     c.summon();
     set({ after: Date.now(), ...(text === confirm ? { confirmed: Date.now() } : {}) });
   };
+  // A round's Answer or Confirm: sent to the lead on the click (not filled), so the next round is read after it.
+  const roundOf = (round: number, done: boolean): string => roundKey(id, d.started ?? 0, round, done);
+  const answer = (text: string, round: number, done: boolean): string | null => {
+    const why = answerLead(store, { key: roundOf(round, done), text, lead: id || undefined });
+    if (why === null) set({ after: Date.now(), ...(done ? { confirmed: Date.now() } : {}) });
+    return why;
+  };
   const start = (): void => {
     // Kaava's settings (state.db): the folder, and the level once the user raised it past Ask.
     if (r !== baseRoot || leeway !== baseLeeway) link.send?.({ type: 'set_cos_folder', project: open.folder, folder: r, leeway });
@@ -354,7 +364,7 @@ function Sheet({ store, actions }: Props): JSX.Element {
         </section>
       ) : (
         <>
-          <Questions who={who} reply={reply} fill={(t) => fill(t, id)} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
+          <Questions who={who} reply={reply} answer={answer} sent={(round, done) => answerOf(store, roundOf(round, done))} confirm={confirm} read={() => id && askQuestions(id, d.after)} />
           {small && (
             <p class="st-row" aria-label="A small goal" data-small>
               <span class="st-note">{'This looks small: a single tab with /goal <finish condition> may be cheaper.'}</span>
