@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-// Run plan… (the walkthrough, ui/Walkthrough.tsx): the four steps' defaults and navigation, plan
-// discovery (the contract's plan_found, and none found), Start opening the lead's tab and sending
-// the brief exactly once and only once the tab is ready, the trust-question wait, Claude ending or
-// missing, the supervisor's trust hold (`trust_folder`) on the brief, the Watch view (agents, the
-// Chief of Staff panel: the dock's; Answer sends, "Approve/Answer sends", 2026-11-30; the phone
-// line), and the "Plan running" chip that reopens it. Kaava answers none of Claude's dialogs:
-// before Ready, nothing is sent, and a brief is never sent twice.
+// The two doors (ui/Walkthrough.tsx; the user's ask 2026-11-30: "2 entryways with customization
+// after"): Start shows both doors first; door 2 (a project row's Run…) reaches Go with the defaults
+// (Smart, architect Opus, leeway Goal) in one line and no question; Customize… changes them; Map
+// it, Resume and Use this plan… each brief the lead autonomously; Go opens the lead's tab and sends
+// the brief exactly once and only once the tab is ready (the trust-question wait, the supervisor's
+// trust hold, Claude ending or missing); the Watch view shows the lead's tile, its subagents' tiles
+// with their Spy rows, the Chief of Staff panel (Answer sends, one question at a time; Change how
+// it runs… after the start), and the "Plan running" chip reopens it. Kaava answers none of Claude's
+// dialogs: before Ready nothing is sent, and a brief is never sent twice.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_find_msgs.json';
+import { newProjectLink } from '../newProject';
 import { profilesLink } from '../profiles';
 import { connectRuns, runsLink } from '../runs';
 import { walkLink, type CosPanelProps } from '../walkthrough';
@@ -47,30 +50,26 @@ afterEach(async () => {
   walkLink.running.value = new Set();
   walkLink.cosPanel = CosPanel;
   walkLink.on = false;
+  newProjectLink.on = false;
   runsLink.questions.value = runsLink.cos.value = runsLink.team.value = null;
   profilesLink.send = null;
   connectRuns(null, []);
 });
 
-const title = (): Promise<HTMLElement> => vi.waitFor(() => document.querySelector<HTMLElement>('#wk-title') ?? Promise.reject(new Error('no walkthrough yet')), { timeout: 5000, interval: 5 });
+const title = (): Promise<HTMLElement> => vi.waitFor(() => document.querySelector<HTMLElement>('#wk-title') ?? Promise.reject(new Error('no sheet yet')), { timeout: 5000, interval: 5 });
 const titled = async (t: string): Promise<HTMLElement> => vi.waitFor(async () => expect((await title()).textContent).toBe(t), { timeout: 5000, interval: 5 }).then(title);
 const sheet = (): HTMLElement => document.querySelector<HTMLElement>('section.walk')!;
 const button = (name: string | RegExp): HTMLButtonElement => byRole(sheet(), 'button', name)[0] as HTMLButtonElement;
-const checked = (): string => sheet().querySelector('input[type="radio"]:checked')!.closest('label')!.textContent!;
+const checked = (group: string): string => sheet().querySelector(`input[name="${group}"]:checked`)!.closest('label')!.textContent!;
+const radio = (group: string, label: string): HTMLInputElement => [...sheet().querySelectorAll<HTMLInputElement>(`input[name="${group}"]`)].find((i) => i.closest('label')!.textContent!.startsWith(label))!;
+const defaults = (): string => sheet().querySelector('[data-defaults]')!.textContent!;
 const composes = (): Array<Record<string, unknown>> => sent.filter((m) => m.type === 'compose');
 
-/** Run plan… from the project row, through the four steps with their defaults, to Start ▶. */
-async function toStart(): Promise<void> {
+/** Door 2 from the project row: Run… on App, its plans found. */
+async function toGo(): Promise<void> {
   document.querySelector<HTMLButtonElement>('#sidebar [data-run-plan], [data-run-plan]')!.click();
-  await titled('Which project?');
-  button('Next').click();
-  await titled('Which plan?');
+  await titled('Run an existing project');
   expect(walkLink.take!(found('plan_found'))).toBe(true);
-  await vi.waitFor(() => expect(button('Next').disabled).toBe(false));
-  button('Next').click();
-  await titled('Who does the work?');
-  button('Next').click();
-  await titled('How much should it ask you?');
 }
 
 /** The lead's tab appears in the folder (the supervisor's `spawned`), with its first signals. */
@@ -81,80 +80,89 @@ function leadAppears(id = 7): void {
 }
 const idle = (id: number) => ({ type: 'signals' as const, session: id, signals: { title: '✳ Claude Code', cursorHidden: false } });
 
-describe('the four steps', () => {
-  it('start at the current project, then the newest plan, the suggested team with Opus, and Goal; Back and Next move, focus goes to each title', async () => {
+describe('the two doors', () => {
+  it('the doors screen offers New project and Existing project; New project opens its sheet', async () => {
+    newProjectLink.on = true;
+    walkLink.open.value = { folder: APP, view: 'doors' };
+    await titled('What are we building?');
+    expect([...sheet().querySelectorAll('[data-door] b')].map((b) => b.textContent)).toEqual(['New project', 'Existing project']);
+    sheet().querySelector<HTMLButtonElement>('[data-door="existing"]')!.click();
+    await titled('Run an existing project');
+    button('Back').click();
+    await titled('What are we building?');
+    sheet().querySelector<HTMLButtonElement>('[data-door="new"]')!.click();
+    expect(walkLink.open.value).toBeNull();
+    expect(w.store.overlay.value).toEqual({ kind: 'newProject', anchor: null });
+  });
+
+  it('door 2 reaches Go at once with Smart, Opus and Goal in one line, and no question; Map it for a project without a plan', async () => {
     document.querySelector<HTMLButtonElement>('[data-run-plan]')!.click();
-    expect(walkLink.open.value).toEqual({ folder: APP, step: 0 });
-    const t = await titled('Which project?');
-    expect(document.activeElement, 'focus on the step title').toBe(t);
-    expect(sheet().textContent).toContain('Step 1 of 4');
-    expect(sheet().getAttribute('aria-labelledby')).toBe('wk-title');
-    expect(checked()).toContain('App');
-    button('Next').click();
-    await titled('Which plan?');
+    expect(walkLink.open.value).toEqual({ folder: APP, view: 'existing' });
+    const t = await titled('Run an existing project');
+    expect(document.activeElement, 'focus on the title').toBe(t);
+    expect(checked('wk-project')).toContain('App');
     expect(sent).toContainEqual({ type: 'plan_find', path: APP });
-    expect(sheet().textContent).toContain('Looking for plans');
-    expect(button('Next').disabled, 'no plan chosen yet').toBe(true);
-    walkLink.take!(found('plan_found'));
-    await vi.waitFor(() => expect(checked()).toContain('Offline reading · docs/plans/2026-11-29-offline.md'));
-    expect(sheet().textContent).toContain('Readers keep articles for the train.');
-    button('Next').click();
-    await titled('Who does the work?');
-    expect(sheet().textContent).toContain('Step 3 of 4');
-    expect(checked()).toContain('Recommended for this project: 3 leads (backend, UI, tests) + architect · Recommended');
-    expect(sheet().querySelector<HTMLSelectElement>('select[aria-label="Architect"]')!.value).toBe('opus');
-    expect([...sheet().querySelectorAll('.wk-opt b')].map((b) => b.textContent!.split(':')[0].replace(' · Recommended', ''))).toEqual(['Recommended for this project', 'Smart', 'Pick it myself', 'Solo']);
-    button('Back').click();
-    await titled('Which plan?');
-    button('Next').click();
-    await titled('Who does the work?');
-    button('Next').click();
-    await titled('How much should it ask you?');
-    expect(checked()).toContain('Goal');
-    expect(checked()).toContain('stops only for real blockers');
-    expect(sheet().querySelector('[aria-label="Summary"]')!.textContent).toContain('Project: App');
-    expect(sheet().querySelector('[aria-label="Summary"]')!.textContent).toContain('Asks: Goal');
-    expect(button('Start ▶')).toBeTruthy();
-    // Solo hides the architect.
-    button('Back').click();
-    await titled('Who does the work?');
-    sheet().querySelectorAll<HTMLInputElement>('input[name="wk-team"]')[3].click();
-    await vi.waitFor(() => expect(sheet().querySelector('select[aria-label="Architect"]')).toBeNull());
+    expect(checked('wk-how')).toContain('Map it');
+    expect([...sheet().querySelectorAll('input[name="wk-how"]')].map((i) => i.closest('label')!.querySelector('b')!.textContent)).toEqual(['Map it', 'Resume', 'Use this plan…']);
+    expect(defaults()).toBe('Smart mode · architect Opus · leeway Goal');
+    expect(sheet().querySelector('input[name="wk-team"]'), 'the options stay shut until Customize…').toBeNull();
+    expect(button('Go ▶').disabled).toBe(false);
     sheet().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(walkLink.open.value).toBeNull();
     expect(composes()).toEqual([]);
   });
 
-  it('none found: says so, and offers pick a file or type the goal (never a dead end)', async () => {
-    document.querySelector<HTMLButtonElement>('[data-run-plan]')!.click();
-    await titled('Which project?');
-    button('Next').click();
-    await titled('Which plan?');
-    walkLink.take!(found('plan_found_none'));
-    await vi.waitFor(() => expect(sheet().textContent).toContain('No plan files found in App'));
-    expect(checked()).toContain('Type the goal');
-    expect(checked() + sheet().textContent).toContain('Pick a file…');
-    expect(button('Next').disabled).toBe(true);
-    const goal = sheet().querySelector<HTMLTextAreaElement>('textarea[aria-label="Goal"]')!;
-    goal.value = 'add offline reading';
-    goal.dispatchEvent(new Event('input', { bubbles: true }));
-    await vi.waitFor(() => expect(button('Next').disabled).toBe(false));
-    button('Next').click();
-    await titled('Who does the work?');
-    expect(checked(), 'a typed goal in an unknown folder: Solo').toContain('Solo: one Claude');
+  it('Customize… changes the defaults, and the brief and the leeway setting follow', async () => {
+    await toGo();
+    sheet().querySelector<HTMLButtonElement>('[data-customize]')!.click();
+    await vi.waitFor(() => expect(sheet().querySelector('input[name="wk-team"]')).not.toBeNull());
+    expect(checked('wk-team')).toContain('Smart');
+    expect(checked('wk-leeway')).toContain('Goal');
+    expect(sheet().querySelector<HTMLSelectElement>('select[aria-label="Architect"]')!.value).toBe('opus');
+    radio('wk-leeway', 'Plan').click();
+    const arch = sheet().querySelector<HTMLSelectElement>('select[aria-label="Architect"]')!;
+    arch.value = 'fable';
+    arch.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(defaults()).toBe('Smart mode · architect Fable · leeway Plan'));
+    radio('wk-team', 'Solo').click();
+    await vi.waitFor(() => expect(sheet().querySelector('select[aria-label="Architect"]')).toBeNull());
+    expect(defaults()).toBe('Solo · leeway Plan');
+    radio('wk-team', 'Smart').click();
+    await vi.waitFor(() => expect(defaults()).toBe('Smart mode · architect Fable · leeway Plan'));
+    button('Go ▶').click();
+    leadAppears(7);
+    w.feed(idle(7));
+    await vi.waitFor(() => expect(composes()).toHaveLength(1));
+    expect(composes()[0].text).toContain('The architect runs on Fable');
+    expect(composes()[0].text).toContain('Stop once, when the plan and the tickets are written, for my review');
+    expect(runs).toContainEqual({ type: 'set_cos_folder', project: APP, folder: 'docs/cos', leeway: 'plan' });
+  });
+
+  it('Resume and Use this plan… brief their own first step', async () => {
+    await toGo();
+    radio('wk-how', 'Use this plan…').click();
+    await vi.waitFor(() => expect(checked('wk-plan')).toContain('Offline reading · docs/plans/2026-11-29-offline.md'));
+    radio('wk-how', 'Resume').click();
+    await vi.waitFor(() => expect(sheet().querySelector('input[name="wk-plan"]')).toBeNull());
+    button('Go ▶').click();
+    leadAppears(7);
+    w.feed(idle(7));
+    await vi.waitFor(() => expect(composes()).toHaveLength(1));
+    expect(composes()[0].text).toContain('First: Pick up where we left off.');
+    expect(composes()[0].text).toContain("go on: don't stop for my review");
   });
 });
 
-describe('Start', () => {
-  it('opens the lead’s tab, waits at Claude’s trust question, and sends the brief exactly once, only once it is ready', async () => {
-    await toStart();
+describe('Go', () => {
+  it('opens the lead’s tab, waits at Claude’s trust question, sends the autonomous brief once; the Watch view shows the lead, its subagents and the panel', async () => {
+    await toGo();
     expect(composes()).toEqual([]);
-    button('Start ▶').click();
+    button('Go ▶').click();
     expect(w.actions.spawn).toHaveBeenCalledWith('claude', false, APP);
     await titled('Starting Claude…');
     expect(walkLink.running.value.has('c:\\work\\app')).toBe(true);
 
-    // Claude's first-run trust question (its cursor hidden): the walkthrough waits and says so.
+    // Claude's first-run trust question (its cursor hidden): the sheet waits and says so.
     leadAppears(7);
     w.feed(waiting(7));
     await titled('Approve this folder in Claude');
@@ -163,14 +171,16 @@ describe('Start', () => {
     expect(w.actions.activate).toHaveBeenCalledWith(7);
     expect(composes(), 'nothing typed at the trust question').toEqual([]);
 
-    // Ready at its prompt: the brief, once.
+    // Ready at its prompt: the brief, once: Map it, then on into building, no interview.
     w.feed(idle(7));
     await vi.waitFor(() => expect(composes()).toHaveLength(1));
     const m = composes()[0];
     expect([m.to, m.hold]).toEqual([[7], true]);
-    expect(m.text).toContain('You are the Chief of Staff for this goal: build App as docs/plans/2026-11-29-offline.md describes.');
-    expect(m.text).toContain('Team: Kaava suggests 3 leads (backend, UI, tests) + architect');
-    expect(m.text).toContain('How much to ask me: Goal-level.');
+    expect(m.text).toContain('You are the Chief of Staff for this goal: map App into its plan, then build what is left.');
+    expect(m.text).toContain('First: Map this project as it stands');
+    expect(m.text).toContain('Team: Smart.');
+    expect(m.text).not.toMatch(/interview me|in rounds/);
+    expect(m.text).toContain('Ask one question at a time');
     expect(runs).toContainEqual({ type: 'set_cos_folder', project: APP, folder: 'docs/cos', leeway: 'goal' });
     expect(w.store.cos.leads(w.key('App'))[0]).toMatchObject({ lead: 'kaava-lead', session_id: 7 });
     w.feed(working(7));
@@ -178,32 +188,36 @@ describe('Start', () => {
     w.feed(waiting(7));
     w.feed(idle(7));
     expect(composes(), 'never again').toHaveLength(1);
-    // A turn's end reads its questions.
+    // A turn's end reads its question.
     expect(runs.filter((r) => r.type === 'questions_reply')[0]).toMatchObject({ session_id: 7 });
 
-    // The Watch view: the agents, the lead's line, the panel hook, the phone line.
+    // The Watch view: the lead's tile first, then its subagents and teammates (their Spy rows), the panel.
     await titled('Watching App');
-    await vi.waitFor(() => expect(sheet().querySelector('[aria-label="Agents"]')).not.toBeNull());
-    const tiles = [...sheet().querySelectorAll<HTMLButtonElement>('[aria-label="Agents"] button')];
-    expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual(['Open S01 · Claude', 'Open S07 · Claude']);
-    tiles[0].click();
-    expect(w.actions.activate).toHaveBeenLastCalledWith(1);
-    expect(sheet().textContent).toContain('Your phone shows this too. Pair it in Phone if you haven');
+    w.store.children.value = new Map([[7, [{ id: 'a1', name: 'T01 schema', role: 'subagent' as const, state: 'working' as const, detail: 'Editing `src/db.ts`', depth: 1 }, { id: 'b1', name: 'ui-lead', role: 'teammate' as const, word: 'Working', depth: 1 }]]]);
+    await vi.waitFor(() => expect(sheet().querySelectorAll('[aria-label="Agents"] li')).toHaveLength(4));
+    const tiles = [...sheet().querySelectorAll<HTMLLIElement>('[aria-label="Agents"] li')];
+    expect(tiles.map((li) => [li.dataset.kind, li.querySelector('b')!.textContent])).toEqual([
+      ['Lead', 'S07 · Claude'],
+      ['Subagent', 'T01 schema'],
+      ['Teammate', 'ui-lead'],
+      ['Tab', 'S01 · Claude'],
+    ]);
+    expect(tiles[1].querySelector('[data-spy]')!.textContent).toBe('Subagent · Working · Editing `src/db.ts`');
+    tiles[1].querySelector('button')!.click();
+    expect(w.actions.activate, "a subagent opens its lead's tab").toHaveBeenLastCalledWith(7);
+    expect(sheet().querySelector('[aria-label="Build Map"]')!.textContent).toContain('The Build Map fills in once the lead writes the plan.');
     // The Chief of Staff's panel: the dock's own, wired as the Watch view loads (no placeholder).
     const hook = sheet().querySelector('[data-hook="cos-panel"]')!;
     expect(hook.querySelector('aside.cdock[aria-label="Chief of Staff"]')).not.toBeNull();
     expect(hook.textContent).not.toContain('Open Chief of Staff');
-    // A question for you: Answer sends the recommended answers to the lead at once (held while it
-    // works), never the sheet; the panel shows the same round under the same key.
-    runsLink.questions.value = { type: 'questions_reply', session_id: 7, block: { round: 1, questions: [{ n: 1, q: 'Postgres?', recommended: 'yes' }] } };
-    await vi.waitFor(() => expect(sheet().textContent).toContain('The lead asked 1 question: they need you.'));
-    await vi.waitFor(() => expect(hook.querySelector('.cdock-qs .st-text')?.textContent).toBe('1. Postgres?'));
+    // A blocker: one question, in plain words; Answer sends the recommended answer at once.
+    runsLink.questions.value = { type: 'questions_reply', session_id: 7, block: { round: 1, questions: [{ n: 1, q: 'Blocked: may the team work in the ArcMinute repo?', recommended: 'yes, branch-only' }] } };
+    await vi.waitFor(() => expect(sheet().querySelector('[aria-label="The lead"]')!.textContent).toContain('Blocked: may the team work in the ArcMinute repo? (recommended: yes, branch-only)'));
     button('Answer').click();
     expect(runsLink.cos.value, 'never the sheet').toBeNull();
     expect(composes()).toHaveLength(2);
     expect(composes()[1]).toMatchObject({ to: [7], text: '1. yes', hold: true });
-    await vi.waitFor(() => expect(sheet().textContent).toContain('Your answers: sending…'));
-    // Answered once, anywhere: the panel's own Answer for the round is off.
+    await vi.waitFor(() => expect(sheet().textContent).toContain('Your answer: sending…'));
     await vi.waitFor(() => expect((byRole(hook as HTMLElement, 'button', 'Answer')[0] as HTMLButtonElement).disabled).toBe(true));
     expect(composes()).toHaveLength(2);
     // Another panel, wired instead, takes its place.
@@ -212,9 +226,28 @@ describe('Start', () => {
     await vi.waitFor(() => expect(sheet().querySelector('[data-hook="cos-panel"] [data-lane-b]')!.textContent).toBe(`panel for ${APP}`));
   });
 
+  it('Change how it runs… after the start: the leeway setting changes and the lead’s composer is filled (its next turn)', async () => {
+    await toGo();
+    button('Go ▶').click();
+    leadAppears(7);
+    w.feed(idle(7));
+    await vi.waitFor(() => expect(composes()).toHaveLength(1));
+    await titled('Watching App');
+    const hook = await vi.waitFor(() => sheet().querySelector<HTMLElement>('[data-hook="cos-panel"] aside.cdock') ?? Promise.reject(new Error('no panel')));
+    hook.querySelector<HTMLButtonElement>('[data-change-run]')!.click();
+    const change = await vi.waitFor(() => hook.querySelector<HTMLElement>('[aria-label="Change how it runs"]') ?? Promise.reject(new Error('no change form')));
+    [...change.querySelectorAll<HTMLInputElement>('input[name="wk-leeway"]')].find((i) => i.closest('label')!.textContent!.startsWith('Plan'))!.click();
+    await vi.waitFor(() => expect(change.querySelector('[data-defaults]')!.textContent).toContain('leeway Plan'));
+    runs = [];
+    byRole(change, 'button', 'Apply')[0].click();
+    expect(runs).toContainEqual({ type: 'set_cos_folder', project: APP, folder: 'docs/cos', leeway: 'plan' });
+    expect(w.store.composer.text.value).toContain('Change of how you run, from your next turn: leeway is now Plan');
+    expect(composes(), 'filled, not sent').toHaveLength(1);
+  });
+
   it('says when Claude ended before it was ready (Retry starts it again), when it isn’t installed, and when the supervisor reconnects', async () => {
-    await toStart();
-    button('Start ▶').click();
+    await toGo();
+    button('Go ▶').click();
     w.store.connection.value = 'Disconnected from the supervisor; reconnecting… Typing is not sent until it is back.';
     await vi.waitFor(() => expect(sheet().textContent).toContain("Reconnecting to Kaava's supervisor"));
     w.store.connection.value = 'Error: Claude Code CLI not found on PATH (set KAAVA_CLAUDE_PATH to claude.exe)';
@@ -235,11 +268,11 @@ describe('Start', () => {
 
 describe('the trust hold', () => {
   // The trust-prompt hold (compose.rs `trust_folder`): Claude at its prompt, but its trust dialog
-  // still on the screen. The supervisor holds the brief; the walkthrough says so as the composer
-  // does, with Show that tab; it is typed by the supervisor once, never sent again by Kaava.
+  // still on the screen. The supervisor holds the brief; the sheet says so as the composer does,
+  // with Show that tab; it is typed by the supervisor once, never sent again by Kaava.
   it('says Approve this folder in Claude while the supervisor holds the brief at the trust dialog, with Show that tab; typed by the supervisor once, never sent again', async () => {
-    await toStart();
-    button('Start ▶').click();
+    await toGo();
+    button('Go ▶').click();
     leadAppears(7);
     w.feed(idle(7));
     await vi.waitFor(() => expect(composes()).toHaveLength(1));
@@ -258,22 +291,21 @@ describe('the trust hold', () => {
     w.feed(working(7));
     w.feed(idle(7));
     expect(composes(), 'never again').toHaveLength(1);
-
   });
 
-  it('Start again cancels a brief still held at the trust dialog; cancelled there (Claude exited), it says so and Retry starts afresh', async () => {
-    await toStart();
-    button('Start ▶').click();
+  it('Go again cancels a brief still held at the trust dialog; cancelled there (Claude exited), it says so and Retry starts afresh', async () => {
+    await toGo();
+    button('Go ▶').click();
     leadAppears(7);
     w.feed(idle(7));
     await vi.waitFor(() => expect(composes()).toHaveLength(1));
     const id = composes()[0].id as string;
     w.store.composer.receipt({ type: 'receipt', id, session_id: 7, state: 'held', reason: 'trust_folder' });
     await titled('Approve this folder in Claude');
-    // Start again on the folder: the held brief is cancelled before the new lead gets its own.
-    walkLink.open.value = { folder: APP, step: 3 };
-    await titled('How much should it ask you?');
-    button('Start ▶').click();
+    // Go again on the folder: the held brief is cancelled before the new lead gets its own.
+    walkLink.open.value = { folder: APP, view: 'existing' };
+    await titled('Run an existing project');
+    button('Go ▶').click();
     expect(sent.filter((m) => m.type === 'cancel_held')).toEqual([{ type: 'cancel_held', id, session_id: 7 }]);
     // Claude exits at the trust question: the brief was cancelled, nothing sent; Retry.
     leadAppears(8);
@@ -293,11 +325,11 @@ describe('the trust hold', () => {
 });
 
 describe('the "Plan running" chip', () => {
-  it('replaces Run plan… on the project row once a plan runs, and reopens the walkthrough where it is', async () => {
-    await toStart();
-    button('Start ▶').click();
+  it('replaces Run… on the project row once a plan runs, and reopens the sheet where it is', async () => {
+    await toGo();
+    button('Go ▶').click();
     await titled('Starting Claude…');
-    button('Close Run plan').click();
+    button('Close').click();
     expect(walkLink.open.value).toBeNull();
     const chip = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('[data-plan-running]') ?? Promise.reject(new Error('no chip')));
     expect(document.querySelector('#sidebar [data-run-plan]')).toBeNull();

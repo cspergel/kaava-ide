@@ -1,11 +1,13 @@
-// Run plan…'s model (state/walkthrough.ts): `plan_found` read as the contract's fixture says
+// The two doors' model (state/walkthrough.ts): `plan_found` read as the contract's fixture says
 // (crates/kaava-ipc/fixtures/plan_find_msgs.json), the survey's fallback, the plan preselected, the
-// Team step's suggestion on a few fixtures (pure local rules: no tokens), and the brief each choice
-// builds with the Chief of Staff's own prompts.
+// team suggestion on a few fixtures (pure local rules: no tokens; a hint in the Smart brief), and
+// the brief each start builds: autonomous, no interview, blockers only, one at a time.
 import { describe, expect, it } from 'vitest';
 import fixtures from '../../../../crates/kaava-ipc/fixtures/plan_find_msgs.json';
-import { interviewPrompt, LEEWAY } from './cosPrompts';
-import { briefFor, countPlan, DEFAULTS, fromSurvey, parseFound, preselect, suggestTeam, summary, type Choices, type RepoShape } from './walkthrough';
+import { LEEWAY } from './cosPrompts';
+import { presetOf } from './playbooks';
+import { changeText, defaultsLine } from './runDefaults';
+import { BLOCKER_EXAMPLE, briefFor, countPlan, DEFAULTS, fromSurvey, parseFound, preselect, suggestTeam, type Choices, type RepoShape } from './walkthrough';
 
 const server = (name: string): unknown => fixtures.server.find((e) => e.name === name)!.json;
 
@@ -48,7 +50,7 @@ describe('plan discovery', () => {
 
 const repo = (files: number, exts: string[], top: string[] = [], mockups = false): RepoShape => ({ files, exts: exts.map((ext) => ({ ext, files: 10 })), top, mockups });
 
-describe("the Team step's suggestion (local rules, no tokens)", () => {
+describe("the team suggestion (local rules, no tokens)", () => {
   it('a small single-file plan: Solo', () => {
     const s = suggestTeam({ phases: 0, tasks: 2, bytes: 900 }, repo(12, ['md', 'py']));
     expect([s.solo, s.text]).toEqual([true, 'Solo: one Claude']);
@@ -75,45 +77,93 @@ describe("the Team step's suggestion (local rules, no tokens)", () => {
 
 const base: Choices = { folder: 'C:\\Work\\App', name: 'App', plan: { kind: 'found', path: 'docs/plans/x.md' }, ...DEFAULTS };
 const big = suggestTeam({ phases: 4, tasks: 20 }, repo(900, ['ts', 'tsx', 'rs'], [], true));
+/** The interview's words (the old brief): none may come back. */
+const INTERVIEW = [/interview me/i, /in rounds/i, /each round/i, /"done": true and a short summary/, /wait for my confirmation/];
 
-describe('the brief each choice builds', () => {
-  it('defaults: the suggested team, Opus, Goal', () => {
-    expect(DEFAULTS).toEqual({ team: 'recommended', architect: 'opus', leeway: 'goal' });
+describe('the defaults', () => {
+  it('Smart, architect Opus, leeway Goal, shown in one line', () => {
+    expect(DEFAULTS).toEqual({ team: 'smart', architect: 'opus', leeway: 'goal' });
+    expect(defaultsLine(DEFAULTS)).toBe('Smart mode · architect Opus · leeway Goal');
+    expect(defaultsLine({ ...DEFAULTS, team: 'pick', architect: 'fable', leeway: 'plan' })).toBe('Team Builder · architect Fable · leeway Plan');
+    expect(defaultsLine({ ...DEFAULTS, team: 'solo' })).toBe('Solo · leeway Goal');
   });
+});
 
-  it('a team: the Chief of Staff interview prompt with the plan as its brief, then the team and the leeway', () => {
+describe('the brief: autonomous, no interview, blockers only', () => {
+  it('a plan at the defaults: reads it, writes the plan, spins up a Smart team and builds, reports, asks only blockers one at a time', () => {
     const b = briefFor(base, big);
-    expect(b.startsWith(interviewPrompt('build App as docs/plans/x.md describes', [], 'docs/cos', [], { plans: ['docs/plans/x.md'], mockups: false }))).toBe(true);
-    expect(b).toContain('Team: Kaava suggests 3 leads (backend, UI, tests) + architect for this project');
-    expect(b).toContain('the architect runs on Opus');
-    expect(b).toContain(`How much to ask me: ${LEEWAY.goal.words}.`);
-    expect(b).toContain('ask me only about real blockers');
+    for (const re of INTERVIEW) expect(b, String(re)).not.toMatch(re);
+    expect(b).toContain('You are the Chief of Staff for this goal: build App as docs/plans/x.md describes.');
+    expect(b).toContain('there is no design interview');
+    expect(b).toContain('First: read the plan, docs/plans/x.md, whole.');
+    expect(b).toContain('Never stop for a review');
+    expect(b).toContain('The task graph: the first ```json block of docs/BUILD-PLAN.md');
+    expect(b).toContain('kaava.build-plan/2');
+    expect(b).toContain('Team: Smart. Spin the team up yourself');
+    expect(b).toContain("Kaava's quick look suggests 3 leads (backend, UI, tests) + architect");
+    expect(b).toContain('The architect runs on Opus');
+    expect(b).toContain('Then build: compute the ready frontier');
+    expect(b).toContain('Report: append a line to docs/cos/app/reports/kaava-lead.jsonl');
+    expect(b).toContain(`Leeway is ${LEEWAY.goal.words}`);
+    expect(b).toContain('Ask me only about a real blocker');
+    expect(b).toContain('Ask one question at a time, in plain short words');
+    expect(b).toContain('holding exactly one question');
+    expect(b).toContain(BLOCKER_EXAMPLE);
+    expect(b).toContain('never send "done": true, and never a numbered list of questions');
+    expect(b).not.toContain('stop for my review');
   });
 
-  it('Smart, Pick it myself and Solo each build their own; the architect and the leeway follow', () => {
-    const smart = briefFor({ ...base, team: 'smart', architect: 'fable', leeway: 'plan' }, big);
-    expect(smart).toContain('Team: Smart.');
-    expect(smart).toContain('the architect runs on Fable');
-    expect(smart).toContain('stop once for my review of the spec and the tickets');
-    const pick = briefFor({ ...base, team: 'pick', leeway: 'ask' }, big);
+  it('door 1: the new project’s plans and mockups, no team hint without a look', () => {
+    const b = briefFor({ ...base, plan: { kind: 'new', plans: ['docs/plans/plan.md'] }, mockups: true });
+    expect(b).toContain('build App as docs/plans/plan.md describes');
+    expect(b).toContain("First: read this new project's plan, docs/plans/plan.md, whole.");
+    expect(b).toContain('The mockups are already in docs/cos/mockups/');
+    expect(b).not.toContain('quick look');
+  });
+
+  it('Map it and Resume at Goal: the presets’ own texts first, then on into building (their stop for review dropped)', () => {
+    const map = briefFor({ ...base, plan: { kind: 'map' } }, big);
+    expect(map).toContain('First: Map this project as it stands into `docs/BUILD-PLAN.md`.');
+    expect(map).toContain('Change no code while you map');
+    expect(map).not.toContain('so I can review it');
+    expect(map).not.toContain('stop for my review');
+    expect(map).toContain('Then build: compute the ready frontier');
+    expect(map).toContain('Never stop for a review');
+    const resume = briefFor({ ...base, plan: { kind: 'resume' } }, big);
+    expect(resume).toContain('First: Pick up where we left off.');
+    expect(resume).toContain("the Chief of Staff's log (docs/cos/log/)");
+    expect(resume).toContain("go on: don't stop for my review");
+    expect(resume).not.toContain('and stop for my review');
+    expect(resume).toContain('Then build: compute the ready frontier');
+    for (const b of [map, resume]) for (const re of INTERVIEW) expect(b, String(re)).not.toMatch(re);
+  });
+
+  it('Map it at Plan or Ask (Customize): the preset keeps its stop for review', () => {
+    expect(briefFor({ ...base, plan: { kind: 'map' }, leeway: 'plan' }, big)).toContain(presetOf('map').text);
+    expect(briefFor({ ...base, plan: { kind: 'resume' }, leeway: 'ask' }, big)).toContain('stop for my review');
+    expect(briefFor({ ...base, leeway: 'plan' }, big)).toContain('Stop once, when the plan and the tickets are written, for my review');
+  });
+
+  it('Customize: Team Builder, Fable, Solo and a picked file each build their own', () => {
+    const pick = briefFor({ ...base, team: 'pick', architect: 'fable' }, big);
     expect(pick).toContain("Team: I shape it myself in Kaava's Team Builder");
-    expect(pick).toContain('Ask me about anything the plan leaves open.');
+    expect(pick).toContain('The architect runs on Fable');
     const solo = briefFor({ ...base, team: 'solo' }, big);
-    expect(solo.startsWith('Build this project as docs/plans/x.md describes: read it first. Work alone in this tab')).toBe(true);
+    expect(solo.startsWith('Build this project: build App as docs/plans/x.md describes. Work alone in this tab')).toBe(true);
     expect(solo).not.toContain('Chief of Staff');
     expect(solo).not.toContain('architect');
-    expect(new Set([briefFor(base, big), smart, pick, solo]).size).toBe(4);
-  });
-
-  it('a typed goal and a picked file', () => {
-    expect(briefFor({ ...base, plan: { kind: 'goal', text: 'add offline reading' } }, big)).toContain('You are the Chief of Staff for this goal: add offline reading.');
+    expect(solo).toContain('one short question at a time');
     const file = briefFor({ ...base, plan: { kind: 'file', name: 'brief.md', text: '# Brief\nDo X.' } }, big);
     expect(file).toContain('build App as brief.md describes');
     expect(file).toContain('The plan (brief.md, not in this folder):\n\n# Brief\nDo X.');
+    expect(new Set([briefFor(base, big), pick, solo, file]).size).toBe(4);
   });
+});
 
-  it('the summary names the four choices', () => {
-    expect(summary(base, big)).toEqual(['Project: App', 'Plan: docs/plans/x.md', 'Team: 3 leads (backend, UI, tests) + architect · architect Opus', 'Asks: Goal']);
-    expect(summary({ ...base, team: 'solo' }, big)[2]).toBe('Team: Solo');
+describe('Change how it runs (after the start)', () => {
+  it('names only what changed, and takes effect at the next turn', () => {
+    expect(changeText(DEFAULTS, { ...DEFAULTS, leeway: 'plan' })).toBe('Change of how you run, from your next turn: leeway is now Plan: stop once for my review of the plan and the tickets you have not started, then go on. Keep going with the plan; report as before.');
+    expect(changeText(DEFAULTS, { ...DEFAULTS, architect: 'fable' })).toContain('the architect runs on Fable');
+    expect(changeText(DEFAULTS, { ...DEFAULTS, architect: 'fable' })).not.toContain('leeway');
   });
 });

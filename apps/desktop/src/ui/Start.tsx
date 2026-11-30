@@ -5,6 +5,8 @@
 // Claude tab on the click, exactly as the + menu does, and makes it the message's recipient.
 // The planning presets (state/playbooks.ts `startRows`) are rows like the chips: before them for an
 // existing project (the survey's `existing`), after them for a new folder.
+// The two doors come first (2026-11-30): New project… and Run this project… (Map it, Resume, Use
+// this plan…), each with no questions before Go.
 // Each row is two lines that wrap (start.css): never clipped, never scrolled sideways, its whole
 // text in its `title` too.
 import type { JSX } from 'preact';
@@ -35,10 +37,16 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
   const { rows, sep } = startRows(project ? store.plans.surveys.value.get(project) : undefined);
   return (
     <Popover anchor={anchor} up role="menu" label="Start" class="menu start" trigger="start" onClose={onClose}>
-      {/* Run plan… first (the walkthrough): project, plan, team, how much it asks, then Start. */}
-      <button type="button" role="menuitem" class="menu-row" data-run-plan="" title="Run plan…: pick the plan and the team, then watch your agents work" onClick={() => (onClose('done'), openWalk({ folder: store.projects.value.find((p) => p.key === project)?.folder ?? null, step: 0 }))}>
-        <span class="lbl">Run plan…</span>
-        <span class="hint">plan, team, go</span>
+      {/* The two doors first: a new project, or run this one. */}
+      {newProjectLink.on && (
+        <button type="button" role="menuitem" class="menu-row" data-door="new" title="New project…: a name, a folder and your plan, then Go" onClick={() => (onClose('done'), (store.overlay.value = { kind: 'newProject', anchor: null }))}>
+          <span class="lbl">New project…</span>
+          <span class="hint">name, folder, plan, Go</span>
+        </button>
+      )}
+      <button type="button" role="menuitem" class="menu-row" data-run-plan="" data-door="existing" title="Run this project…: Map it, Resume, or Use this plan…, then Go" onClick={() => (onClose('done'), openWalk({ folder: store.projects.value.find((p) => p.key === project)?.folder ?? null, view: 'existing' }))}>
+        <span class="lbl">Run this project…</span>
+        <span class="hint">Map it, Resume, or a plan: Go</span>
       </button>
       <div class="menu-sep" />
       <StartPresets store={store} onClose={onClose} part="saved" />
@@ -77,12 +85,6 @@ export function Start({ store, actions, anchor, onClose }: Props): JSX.Element {
         <span class="lbl">Start a new Claude tab for this</span>
         <span class="hint">sends once it is ready</span>
       </button>
-      {newProjectLink.on && (
-        <button type="button" role="menuitem" class="menu-row" title="New project…: a new folder, its git repository and your plans, then the Chief of Staff" onClick={() => (onClose('done'), (store.overlay.value = { kind: 'newProject', anchor: null }))}>
-          <span class="lbl">New project…</span>
-          <span class="hint">folder, plans, Chief of Staff</span>
-        </button>
-      )}
     </Popover>
   );
 }

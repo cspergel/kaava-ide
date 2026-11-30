@@ -1,25 +1,26 @@
-// Run plan… (docs/plans/2026-11-30-run-plan-walkthrough.md), the `Walkthrough` chunk: one guided
-// walkthrough, the same for an existing and a new project. Four steps, each one screen (a big
-// title, a sentence of help, the choices, Back and Next): Project, Plan, Team, How much it asks;
-// then a summary and **Start ▶**.
+// The two doors (the user's ask, 2026-11-30: "2 entryways with customization after"), the
+// `Walkthrough` chunk. No questions up front:
 //
-// - **Start** (the user's click is the send) opens the lead's Claude tab in the project folder
+// - **Door 1, New project:** New project's own sheet (ui/NewProject.tsx): a name, a parent folder,
+//   the plan; its Go creates the project and starts the run here (`go`).
+// - **Door 2, Existing project:** pick a project, then Map it, Resume, or Use this plan…; Go.
+// - **Defaults** in one line on each Go screen (Smart, architect Opus, leeway Goal), with a small
+//   Customize… (ui/RunOptions.tsx); changed after the start from the Chief of Staff panel.
+// - **Go** (the user's click is the send) opens the lead's Claude tab in the project folder
 //   (`claude`, exactly as the + menu starts it). While Claude shows its first-run trust question the
-//   walkthrough says "Approve this folder in Claude" with a button that shows that tab, and waits:
-//   Kaava never answers Claude's own dialogs. Once the tab is Idle at its prompt, the brief built
-//   from the four choices (state/walkthrough.ts, with the Chief of Staff's prompts) is sent to it
-//   **once** (the composer's `deliver`, keyed by the run: a second send of one run is refused; held
-//   by the supervisor until it can be typed). If the supervisor holds it at Claude's trust dialog
-//   (`trust_folder`, the composer's guard), the walkthrough says "Approve this folder in Claude"
-//   again, with Show that tab, and the brief goes by itself after; if Claude exits there, the brief
-//   was cancelled (nothing sent) and Retry starts afresh. A new Start on the folder cancels the old
-//   run's brief still held, so no brief is ever typed twice. If Claude exits, or isn't installed, it
-//   says so and offers Retry.
-// - **Then the Watch view:** the project's agents (a click opens the tab), the live previews (the
-//   Peek grid), the Build Map line, the Chief of Staff panel (the dock's, `walkLink.cosPanel`, where
-//   the lead's questions are answered), and the phone line. A "Plan running" chip on the project row reopens it.
-// - **Never stuck:** each wait says what it waits for and what to do (the trust question, the lead
-//   busy, a question for you, the supervisor reconnecting, no plan found, no Claude).
+//   sheet says "Approve this folder in Claude" with a button that shows that tab, and waits: Kaava
+//   never answers Claude's own dialogs. Once the tab is Idle at its prompt, the brief
+//   (state/walkthrough.ts `briefFor`: autonomous, no interview) is sent to it **once** (the
+//   composer's `deliver`, keyed by the run: a second send of one run is refused; held by the
+//   supervisor until it can be typed). If the supervisor holds it at Claude's trust dialog
+//   (`trust_folder`, the composer's guard), it says "Approve this folder in Claude" again, with Show
+//   that tab, and the brief goes by itself after; if Claude exits there, the brief was cancelled
+//   (nothing sent) and Retry starts afresh. A new Go on the folder cancels the old run's brief still
+//   held, so no brief is ever typed twice. If Claude exits, or isn't installed, it says so and
+//   offers Retry.
+// - **Then the Watch view** (ui/WalkWatch.tsx): the agents' tiles (the lead first, then its
+//   subagents and teammates), their Spy rows, the Chief of Staff panel and the Build Map strip. A
+//   "Plan running" chip on the project row reopens it.
 //
 // No timer: a click, a reply or a signal moves it on.
 import type { ComponentChildren, JSX } from 'preact';
@@ -28,14 +29,16 @@ import { composeMsg } from '../compose';
 import type { Receipt } from '../state/compose';
 import { newProjectLink } from '../newProject';
 import { profilesLink } from '../profiles';
-import { runsLink, type Leeway } from '../runs';
-import { confirmText, DEFAULT_ROOT, LEAD_NAME, rootOf, slugOf } from '../state/cosPrompts';
+import { runsLink } from '../runs';
+import { DEFAULT_ROOT, LEAD_NAME } from '../state/cosPrompts';
 import { folderKey, folderName } from '../state/projects';
+import { DEFAULTS, type RunOpts } from '../state/runDefaults';
 import type { Actions, SessionFacts, Store } from '../state/store';
-import { ASKS, briefFor, countPlan, DEFAULTS, fromSurvey, goalOf, parseFound, preselect, suggestTeam, summary, TEAMS, type Architect, type Choices, type Found, type Suggestion, type TeamChoice } from '../state/walkthrough';
+import { briefFor, countPlan, fromSurvey, parseFound, preselect, startWords, suggestTeam, type Choices, type Found, type PlanChoice, type Suggestion } from '../state/walkthrough';
 import { walkLink } from '../walkthrough';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
+import { Opt, RunOptions } from './RunOptions';
 import studioCss from './studio.css?inline';
 import css from './walk.css?inline';
 
@@ -60,21 +63,21 @@ walkLink.take = (raw) => {
   return true;
 };
 
-/** A started plan: its choices, and how far its lead got. */
+/** A started run: its choices, and how far its lead got. */
 export interface Run {
   c: Choices;
-  s: Suggestion;
+  /** Kaava's quick look (none for a new project): a hint in the Smart brief. */
+  s?: Suggestion;
   key: string;
-  /** The tabs there were at Start: the lead is the new Claude tab in the folder. */
+  /** The tabs there were at Go: the lead is the new Claude tab in the folder. */
   before: Set<number>;
-  /** The connection's words at Start (a later "Claude Code CLI not found" is this Start's). */
+  /** The connection's words at Go (a later "Claude Code CLI not found" is this Go's). */
   conn: string;
   lead?: number;
   sentAt?: number;
   id?: string;
   /** The lead's last state (a turn's end reads its questions). */
   was?: string;
-  grid?: boolean;
   stop?: () => void;
 }
 /** The runs, by folder key (this window's). */
@@ -102,7 +105,7 @@ export function phaseOf(r: Run, store: Store): Phase {
   return store.status.value.sessions.get(t.id)?.state === 'needsYou' ? 'trust' : 'starting';
 }
 
-/** On each change: the lead found; the brief sent once it is Idle (once); a turn's end reads its questions. */
+/** On each change: the lead found; the brief sent once it is Idle (once); a turn's end reads its question. */
 function advance(r: Run, store: Store): void {
   const t = leadOf(r, store);
   if (!t) return;
@@ -126,19 +129,13 @@ function advance(r: Run, store: Store): void {
   const id = store.composer.delivered.peek().get(key)?.id;
   if (id) store.composer.sent.value = { id, receipts: new Map([[t.id, { state: 'sent' }]]), text };
   if (r.c.team === 'solo') return;
-  // The Chief of Staff's own links: the leeway setting, the lead's tab, and its sheet's draft at the interview.
+  // The Chief of Staff's own links: the leeway setting and the lead's tab (its questions' and the panel's lead).
   runsLink.send?.({ type: 'set_cos_folder', project: r.c.folder, folder: DEFAULT_ROOT, leeway: r.c.leeway });
   store.cos.setLeads(t.project, [{ lead: LEAD_NAME, session_id: t.id, ...(t.key ? { key: t.key } : {}), picked: at }, ...store.cos.leads(t.project).filter((l) => l.lead !== LEAD_NAME)]);
-  const brief = { plans: r.c.plan.kind === 'found' ? [r.c.plan.path] : [], mockups: !!r.c.mockups };
-  void import('./CosStart').then((m) => {
-    m.cosDrafts.set(t.project, { goal: goalOf(r.c), typed: null, pick: t.id, skills: false, chosen: r.c.leeway, lead: t.id, ...(t.key ? { leadKey: t.key } : {}), after: at, started: at, brief });
-    // The interview's Confirm, as the sheet builds it for this draft: the dock (the Watch view's panel) sends it.
-    m.keepConfirm(t.id, at, confirmText(`${rootOf(DEFAULT_ROOT)}/${slugOf(goalOf(r.c))}`, [], r.c.leeway));
-  });
 }
 
-/** Start ▶ (and Retry): the lead's Claude tab in the folder, on this click; the brief follows once it is ready. */
-function start(store: Store, actions: Actions, c: Choices, s: Suggestion): void {
+/** Go (and Retry): the lead's Claude tab in the folder, on this click; the brief follows once it is ready. */
+export function go(store: Store, actions: Actions, c: Choices, s?: Suggestion): void {
   const key = folderKey(c.folder);
   const old = runs.get(key);
   old?.stop?.();
@@ -146,7 +143,7 @@ function start(store: Store, actions: Actions, c: Choices, s: Suggestion): void 
   // never types it once this run's lead has it too.
   const b = old?.lead !== undefined && old.id ? store.composer.delivered.peek().get(old.id) : undefined;
   if (old?.lead !== undefined && b?.id && b.receipt?.state === 'held') profilesLink.send?.(composeMsg.cancelHeld(b.id, old.lead));
-  const r: Run = { c, s, key, before: new Set(store.sessions.peek().map((f) => f.id)), conn: store.connection.peek() };
+  const r: Run = { c, ...(s ? { s } : {}), key, before: new Set(store.sessions.peek().map((f) => f.id)), conn: store.connection.peek() };
   runs.set(key, r);
   walkLink.running.value = new Set(runs.keys());
   const tick = (): void => advance(r, store);
@@ -155,8 +152,6 @@ function start(store: Store, actions: Actions, c: Choices, s: Suggestion): void 
   actions.spawn('claude', false, c.folder);
   walkLink.open.value = { folder: c.folder };
 }
-
-const STEPS = ['Project', 'Plan', 'Team', 'How much it asks'];
 
 export function Walkthrough(props: Props): JSX.Element | null {
   adoptCss('studio', studioCss);
@@ -169,7 +164,8 @@ export function Walkthrough(props: Props): JSX.Element | null {
   const open = walkLink.open.value;
   if (!open) return null;
   const run = open.folder ? runs.get(folderKey(open.folder)) : undefined;
-  return run && open.step === undefined ? <Watch {...props} run={run} key={run.key} /> : <Steps {...props} n={n} key={open.folder ?? ''} />;
+  if (run && open.view === undefined) return <Watch {...props} run={run} key={run.key} />;
+  return open.view === 'doors' ? <Doors {...props} /> : <Existing {...props} n={n} key={open.folder ?? ''} />;
 }
 
 const close = (actions: Actions): void => {
@@ -177,17 +173,15 @@ const close = (actions: Actions): void => {
   actions.focusTerminal();
 };
 
-/** One screen: the step line, its big title (focused as it shows), its help, its body, its buttons. */
-export function Screen(p: { store?: Store; actions: Actions; n?: number; title: string; help: string; children?: ComponentChildren; foot?: ComponentChildren }): JSX.Element {
+/** One screen: its big title (focused as it shows), its help, its body, its buttons. */
+export function Screen(p: { actions: Actions; title: string; help: string; children?: ComponentChildren; foot?: ComponentChildren }): JSX.Element {
   const h = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => h.current?.focus(), [p.title]);
   return (
     <section class="studio walk" role="dialog" aria-labelledby="wk-title" tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), close(p.actions))}>
       <header class="st-head">
-        <span class="st-note" aria-live="polite">
-          {p.n !== undefined ? `Run plan · Step ${p.n + 1} of 4: ${STEPS[p.n]}` : 'Run plan'}
-        </span>
-        <button type="button" class="icon-btn" aria-label="Close Run plan" onClick={() => close(p.actions)}>
+        <span class="st-note">Start a build</span>
+        <button type="button" class="icon-btn" aria-label="Close" onClick={() => close(p.actions)}>
           <Icon name="x" />
         </button>
       </header>
@@ -201,35 +195,40 @@ export function Screen(p: { store?: Store; actions: Actions; n?: number; title: 
   );
 }
 
-/** A choice: a radio and its words (`rec`: marked Recommended). */
-function Opt(p: { name: string; checked: boolean; on: () => void; label: string; line?: string; rec?: boolean }): JSX.Element {
+/** The two doors: New project, or an existing one. */
+function Doors({ store, actions }: Props): JSX.Element {
+  const open = walkLink.open.value!;
+  const cur = open.folder ?? store.projects.value.find((p) => p.key === store.current.value)?.folder ?? store.projects.value.find((p) => p.folder)?.folder ?? null;
   return (
-    <label class="wk-opt">
-      <input type="radio" name={p.name} checked={p.checked} onChange={p.on} />
-      <span>
-        <b>
-          {p.label}
-          {p.rec && <span class="wk-rec"> · Recommended</span>}
-        </b>
-        {p.line && <span class="st-note">{p.line}</span>}
-      </span>
-    </label>
+    <Screen actions={actions} title="What are we building?" help="Two ways in, no questions first: give it the plan and Go. Smart mode, architect Opus and leeway Goal are set for you (Customize… on the next screen).">
+      <div class="wk-doors">
+        {newProjectLink.on && (
+          <button type="button" class="btn wk-door" data-door="new" onClick={() => ((walkLink.open.value = null), (store.overlay.value = { kind: 'newProject', anchor: null }))}>
+            <b>New project</b>
+            <span class="st-note">a name, a folder and your plan (.md): Go</span>
+          </button>
+        )}
+        <button type="button" class="btn wk-door" data-door="existing" onClick={() => (walkLink.open.value = { folder: cur, view: 'existing' })}>
+          <b>Existing project</b>
+          <span class="st-note">Map it, Resume, or Use this plan…: Go</span>
+        </button>
+      </div>
+    </Screen>
   );
 }
 
-/** `n`: a reply came (the signals' integration draws a component again only for new props or signals). */
-function Steps({ store, actions }: Props & { n: number }): JSX.Element {
+type How = 'map' | 'resume' | 'plan';
+
+/** Door 2: a project, how it starts (Map it, Resume, Use this plan…), the defaults, Go. `n`: a reply came. */
+function Existing({ store, actions }: Props & { n: number }): JSX.Element {
   const open = walkLink.open.value!;
   const cur = store.projects.value.find((p) => p.key === store.current.value)?.folder ?? null;
-  const [step, setStep] = useState(open.step ?? 0);
   const [folder, setFolder] = useState(open.folder ?? cur);
+  const [how, setHow] = useState<How | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
-  const [goal, setGoal] = useState('');
   const [note, setNote] = useState<string | null>(null);
-  const [team, setTeam] = useState<TeamChoice>(DEFAULTS.team);
-  const [arch, setArch] = useState<Architect>(DEFAULTS.architect);
-  const [leeway, setLeeway] = useState<Leeway>(DEFAULTS.leeway);
+  const [opts, setOpts] = useState<RunOpts>(DEFAULTS);
   const key = folderKey(folder);
   const project = store.projects.value.find((p) => p.folder && folderKey(p.folder) === key);
   // The folder's plans: `plan_find`, else the survey's (an older supervisor).
@@ -240,132 +239,78 @@ function Steps({ store, actions }: Props & { n: number }): JSX.Element {
   }, [folder]);
   const survey = project ? store.plans.surveys.value.get(project.key) : undefined;
   const f: Found | undefined = walkLink.on ? found.get(key) : survey ? fromSurvey(survey.path, survey.files) : undefined;
-  const looking = !f && (walkLink.on || store.plans.on.value);
-  const pick = sel ?? (f ? (preselect(f, open.plans) ?? 'goal') : (open.plans?.[0] ?? (looking ? null : 'goal')));
-  const plan = pick === 'file' ? (file ? { kind: 'file' as const, ...file } : null) : pick === 'goal' ? (goal.trim() ? { kind: 'goal' as const, text: goal } : null) : pick ? { kind: 'found' as const, path: pick } : null;
-  const fp = f?.files.find((x) => x.path === pick);
-  const stats = plan?.kind === 'found' ? (fp ?? null) : plan?.kind === 'file' ? { ...countPlan(plan.text), bytes: plan.text.length } : null;
+  // Resume when there is a plan to resume from, else Map it.
+  const hasPlan = !!(project && store.plans.byProject.value.get(project.key)?.plan) || !!f?.files.some((x) => x.path === 'docs/BUILD-PLAN.md');
+  const way: How = how ?? (hasPlan ? 'resume' : 'map');
+  const others = f?.files.filter((x) => x.path !== 'docs/BUILD-PLAN.md') ?? [];
+  const pick = sel ?? (f ? preselect({ ...f, files: others }) : null) ?? (file ? 'file' : null);
+  const plan: PlanChoice | null =
+    way === 'map' ? { kind: 'map' } : way === 'resume' ? { kind: 'resume' } : pick === 'file' ? (file ? { kind: 'file', ...file } : null) : pick ? { kind: 'found', path: pick } : null;
+  const fp = plan?.kind === 'found' ? f?.files.find((x) => x.path === plan.path) : undefined;
+  const stats = fp ?? (plan?.kind === 'file' ? { ...countPlan(plan.text), bytes: plan.text.length } : null);
   const s = suggestTeam(stats, f?.repo ?? null);
   const name = project?.name ?? (folder ? folderName(folder) : '');
-  const ok = [!!folder, !!plan, true, true][step];
-  const back = step > 0 && (
-    <button type="button" class="btn" onClick={() => setStep(step - 1)}>
-      Back
-    </button>
-  );
-  const next = (
-    <button type="button" class="btn btn-quiet" disabled={!ok} onClick={() => setStep(step + 1)}>
-      Next
-    </button>
-  );
+  const c: Choices | null = folder && plan ? { folder, name, plan, ...opts } : null;
   const read = (list: FileList | null): void => {
     const x = list?.[0];
     if (!x) return;
     if (x.size > 48_000) return setNote(`${x.name} is over 48 KB: put it in the project's docs/plans/ and pick it from the list`);
     void x.text().then((text) => (setFile({ name: x.name, text }), setSel('file'), setNote(null)));
   };
-  if (step === 0)
-    return (
-      <Screen actions={actions} n={0} title="Which project?" help="The plan runs in this project's folder. Pick another, or make a new one." foot={next}>
-        <fieldset aria-label="Project">
-          {store.projects.value
-            .filter((p) => p.folder)
-            .map((p) => (
-              <Opt key={p.key} name="wk-project" checked={folderKey(p.folder) === key} on={() => (setFolder(p.folder), setSel(null))} label={p.name} line={p.folder!} />
-            ))}
-        </fieldset>
-        <p class="st-row">
-          {newProjectLink.on && (
-            <button type="button" class="btn" onClick={() => (store.overlay.value = { kind: 'newProject', anchor: null })}>
-              New project…
-            </button>
-          )}
-          <button type="button" class="btn" onClick={() => void actions.pickFolder().then((x) => x && (actions.openFolder(x), setFolder(x), setSel(null)))}>
-            Add a folder…
-          </button>
-        </p>
-        {!folder && <p class="st-warn">No project yet: make a new one, or add a folder.</p>}
-      </Screen>
-    );
-  if (step === 1)
-    return (
-      <Screen actions={actions} n={1} title="Which plan?" help="Kaava looked in docs/plans/, plans/, PLAN.md and *.plan.md. The newest is picked; or pick a file, or type the goal." foot={[back, next]}>
-        {looking ? <p class="st-note" role="status">Looking for plans in {name}…</p> : f?.files.length === 0 && <p role="status">No plan files found in {name}. Pick one from elsewhere, or type the goal.</p>}
-        <fieldset aria-label="Plan">
-          {f?.files.map((x) => <Opt key={x.path} name="wk-plan" checked={pick === x.path} on={() => setSel(x.path)} label={x.title ? `${x.title} · ${x.path}` : x.path} line={x.lines?.slice(0, 2).join(' ')} />)}
-          {!f && open.plans?.map((x) => <Opt key={x} name="wk-plan" checked={pick === x} on={() => setSel(x)} label={x} />)}
-          <Opt name="wk-plan" checked={pick === 'file'} on={() => setSel('file')} label={file ? `Picked: ${file.name}` : 'Pick a file…'} line="a plan from anywhere (.md or .txt), sent with the brief" />
-          {pick === 'file' && <input type="file" accept=".md,.markdown,.txt" aria-label="Plan file" onChange={(e) => read(e.currentTarget.files)} />}
-          <Opt name="wk-plan" checked={pick === 'goal'} on={() => setSel('goal')} label="Type the goal" line="no plan file: say what to build" />
-          {pick === 'goal' && <textarea aria-label="Goal" maxLength={2000} placeholder="e.g. add offline reading with resume" value={goal} onInput={(e) => setGoal(e.currentTarget.value)} />}
-        </fieldset>
-        {note && <p class="st-warn">{note}</p>}
-      </Screen>
-    );
-  const c: Choices | null = folder && plan ? { folder, name, plan, team, architect: arch, leeway, ...(open.mockups ? { mockups: true } : {}) } : null;
-  if (step === 2)
-    return (
-      <Screen actions={actions} n={2} title="Who does the work?" help="How the agents are organised. Kaava's suggestion comes from a quick look at the plan and the folder: no tokens spent." foot={[back, next]}>
-        <fieldset aria-label="Team">
-          {(Object.keys(TEAMS) as TeamChoice[]).map((t) => (
-            <Opt key={t} name="wk-team" checked={team === t} on={() => setTeam(t)} label={t === 'recommended' ? `${TEAMS[t].label}: ${s.text}` : TEAMS[t].label} line={`${t === 'recommended' ? s.reason : TEAMS[t].line} · ${TEAMS[t].cost}`} rec={t === 'recommended'} />
-          ))}
-        </fieldset>
-        {team === 'pick' && project && (
-          <p class="st-row">
-            <button type="button" class="btn" onClick={() => (runsLink.team.value = { project: project.key, folder: folder! })}>
-              Open Team Builder…
-            </button>
-          </p>
-        )}
-        {team !== 'solo' && (
-          <p class="st-row">
-            <label>
-              {'Architect '}
-              <select aria-label="Architect" value={arch} onChange={(e) => setArch(e.currentTarget.value as Architect)}>
-                <option value="opus">Opus</option>
-                <option value="fable">Fable</option>
-              </select>
-            </label>
-            <span class="st-note">for cross-cutting design only</span>
-          </p>
-        )}
-      </Screen>
-    );
   return (
     <Screen
       actions={actions}
-      n={3}
-      title="How much should it ask you?"
-      help="When the lead stops to check with you. You can answer from Kaava or your phone."
+      title="Run an existing project"
+      help="Pick the project and how it starts; then Go. The lead plans, builds and asks you only about real blockers."
       foot={[
-        back,
-        <button type="button" class="btn btn-quiet" key="go" disabled={!c} onClick={() => c && start(store, actions, c, s)}>
-          Start ▶
+        <button type="button" class="btn" key="back" onClick={() => (walkLink.open.value = { folder, view: 'doors' })}>
+          Back
+        </button>,
+        <button type="button" class="btn btn-quiet" key="go" disabled={!c} onClick={() => c && go(store, actions, c, s)}>
+          Go ▶
         </button>,
       ]}
     >
-      <fieldset aria-label="How much it asks">
-        {(Object.keys(ASKS) as Leeway[]).map((l) => (
-          <Opt key={l} name="wk-asks" checked={leeway === l} on={() => setLeeway(l)} label={ASKS[l].split(':')[0]} line={ASKS[l].split(': ')[1]} />
-        ))}
-      </fieldset>
-      {c && (
-        <div class="st-step wk-sum" aria-label="Summary">
-          {summary(c, s).map((line) => (
-            <span key={line}>{line}</span>
+      <fieldset aria-label="Project">
+        {store.projects.value
+          .filter((p) => p.folder)
+          .map((p) => (
+            <Opt key={p.key} name="wk-project" checked={folderKey(p.folder) === key} on={() => (setFolder(p.folder), setSel(null), setHow(null))} label={p.name} line={p.folder!} />
           ))}
-          <span class="st-note">Start opens Claude in the folder and sends this once it is ready. Nothing else is typed.</span>
-        </div>
+      </fieldset>
+      <p class="st-row">
+        <button type="button" class="btn" onClick={() => void actions.pickFolder().then((x) => x && (actions.openFolder(x), setFolder(x), setSel(null), setHow(null)))}>
+          Add a folder…
+        </button>
+      </p>
+      {folder ? (
+        <fieldset aria-label="How it starts">
+          <Opt name="wk-how" checked={way === 'map'} on={() => setHow('map')} label="Map it" line="turn the code into the plan, then build what's left" />
+          <Opt name="wk-how" checked={way === 'resume'} on={() => setHow('resume')} label="Resume" line="go on from docs/BUILD-PLAN.md and the Chief of Staff's log" />
+          <Opt name="wk-how" checked={way === 'plan'} on={() => setHow('plan')} label="Use this plan…" line="a plan in the project, or a .md from anywhere" />
+        </fieldset>
+      ) : (
+        <p class="st-warn">No project yet: add a folder, or go Back for New project.</p>
       )}
+      {folder && way === 'plan' && (
+        <fieldset aria-label="Plan">
+          {!f && <p class="st-note" role="status">{`Looking for plans in ${name}…`}</p>}
+          {others.map((x) => <Opt key={x.path} name="wk-plan" checked={pick === x.path} on={() => setSel(x.path)} label={x.title ? `${x.title} · ${x.path}` : x.path} line={x.lines?.slice(0, 2).join(' ')} />)}
+          <Opt name="wk-plan" checked={pick === 'file'} on={() => setSel('file')} label={file ? `Picked: ${file.name}` : 'Pick a file…'} line="a plan from anywhere (.md), sent with the brief" />
+          {pick === 'file' && <input type="file" accept=".md,.markdown,.txt" aria-label="Plan file" onChange={(e) => read(e.currentTarget.files)} />}
+        </fieldset>
+      )}
+      {note && <p class="st-warn">{note}</p>}
+      {plan && <p class="st-note">{startWords(plan)}</p>}
+      <RunOptions value={opts} set={setOpts} />
     </Screen>
   );
 }
 
-/** After Start: the wait for the lead, then the Watch view. */
 /** The Watch view's own chunk (ui/WalkWatch.tsx), loaded once a run is watched. */
 let W: typeof import('./WalkWatch') | null = null;
 
+/** After Go: the wait for the lead, then the Watch view. */
 function Watch({ store, actions, run: r }: Props & { run: Run }): JSX.Element {
   const [, loaded] = useState(0);
   // Shown once its panel (the dock's chunk) is wired too: drawn whole, no redraw race.
@@ -378,13 +323,13 @@ function Watch({ store, actions, run: r }: Props & { run: Run }): JSX.Element {
     </button>
   );
   const retry = (
-    <button type="button" class="btn btn-quiet" key="retry" onClick={() => start(store, actions, r.c, r.s)}>
+    <button type="button" class="btn btn-quiet" key="retry" onClick={() => go(store, actions, r.c, r.s)}>
       Retry
     </button>
   );
   const conn = store.connection.value;
   const away = offline(conn) && <p class="st-warn" role="status">{`Reconnecting to Kaava's supervisor… Your agents keep running; this goes on by itself once it is back.`}</p>;
-  // The composer's note (state/composeLogic.ts TRUST_WAIT), in the walkthrough's words.
+  // The composer's note (state/composeLogic.ts TRUST_WAIT), in the sheet's words.
   if (phase === 'trust') return <Screen actions={actions} title="Approve this folder in Claude" help="Waiting: trust this folder in the Claude tab first. Claude is asking you something first, usually whether you trust this folder. Answer it in its tab: Kaava never answers it for you. Your brief goes by itself, once, as soon as Claude is at its prompt." foot={[show]} />;
   if (phase === 'untrusted') return <Screen actions={actions} title="Claude stopped" help="Claude ended at its trust question (the folder was not trusted), so your brief was cancelled: nothing was sent. Retry opens Claude again; approve the folder there." foot={[retry]} />;
   if (phase === 'exited') return <Screen actions={actions} title="Claude stopped" help={`Claude exited${t?.exitCode != null ? ` (exit ${t.exitCode})` : ''} before it was ready, so nothing was sent. If it asked about trusting the folder, approve it next time. Retry opens it again.`} foot={[retry]} />;

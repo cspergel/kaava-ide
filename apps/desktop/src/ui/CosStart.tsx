@@ -115,8 +115,6 @@ const inTree = (f: string | null, root: string): boolean => !!f && (norm(f) === 
 
 /** Each project's draft, kept while this window lives (module state of the lazy chunk). */
 export const cosDrafts = new Map<ProjectKey, CosDraft>();
-/** Run plan… keeps its goal's Confirm text through this chunk (no chunk of its own for it: K7). */
-export { keepConfirm };
 
 /** What this PC runs comfortably: Team Builder's number (kept in this browser), else half its processors. */
 function cap(): number {

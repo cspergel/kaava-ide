@@ -129,15 +129,18 @@ const STOP: Record<Leeway, string> = {
 export function confirmText(folder: string, skills: readonly string[] = [], leeway: Leeway = 'ask', scouts = true, mockups: readonly Attachment[] = []): string {
   const use = skills.filter((s) => s === 'to-spec' || s === 'to-tickets');
   const how = use.length > 0 ? ` Use your ${use.join(' and ')} skill${use.length > 1 ? 's' : ''} for them, in the formats below.` : '';
+  return [`Confirmed. Write the spec and the tickets as agreed.${how} ${LOOK_NOWHERE}`, ...planFormats(folder, scouts, mockups), STOP[leeway]].join('\n\n');
+}
+
+/** The plan's files and formats (the Confirm's, and a run's brief's): the spec, the tickets, the task graph in docs/BUILD-PLAN.md. */
+export function planFormats(folder: string, scouts = true, mockups: readonly Attachment[] = []): string[] {
   const root = rootOfGoal(folder);
   return [
-    `Confirmed. Write the spec and the tickets as agreed.${how} ${LOOK_NOWHERE}`,
     `The files: ${folder}/spec.md (Problem, Solution, User stories, Implementation decisions, Testing decisions, Out of scope, Notes); ${folder}/contracts.md (dated decisions); ${folder}/tickets/NN-slug.md, one tracer-bullet ticket each; later ${folder}/reports/ (with a .gitignore of *) and ${folder}/reviews/. Beside them: ${root}/log/ (index.md and dated pages) and ${root}/context/ (the context pack: modules, interfaces, conventions, rules, commands, pitfalls .md)${scouts ? ": leave it to the scouts, whom the build prompt starts; don't write it yourself" : ''}.`,
     `A ticket file:\n${TICKET_TEMPLATE}`,
     ...(mockups.length > 0 ? [`The mockups (${attachmentsText(mockups)}): ${copyTo(root)}. The spec gets a ## Mockups section from index.md, and each ticket that touches a screen its \`mockups\` (screen names) in its front matter and in the plan. ${FEASIBILITY}`] : []),
     `The task graph: the first \`\`\`json block of docs/BUILD-PLAN.md (start the file if there is none; else keep what is there, add the phase and its tasks, and set "schema" to kaava.build-plan/2), in this shape: ${planSkeleton(folder)}. A task per ticket; after lists the ids it waits on; state is not_started, working, needs_you, in_review, done (merged) or failed; size S (under an hour), M (one context window) or L (split it).`,
-    STOP[leeway],
-  ].join('\n\n');
+  ];
 }
 
 /** One answer in the panel: Yes (the recommendation) on, or the user's own words. */

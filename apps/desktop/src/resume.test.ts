@@ -300,7 +300,7 @@ describe("Kaava's conversation picker", () => {
     ws.receive(list(A));
     expect(resumeBtn(), 'another folder’s: no button').toBeUndefined();
     ws.receive(list(gamma));
-    expect([...empty().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Run plan…', 'New Claude session', 'New shell', 'Resume a conversation…']);
+    expect([...empty().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Run Gamma…', 'New Claude session', 'New shell', 'Resume a conversation…']);
     resumeBtn()!.click();
     await until(picker, 'picker');
     ws.receive(list(gamma));
