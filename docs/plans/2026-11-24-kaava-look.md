@@ -1577,3 +1577,12 @@ The chrome (Tasks 5–12) can start before Task 3 ends: the status model's fallb
 - **`split3c`:** a single show each, and the head's 45.4 is its own last-round median (45.2). The old bin's 39.3 is its fastest yet. One round can't hold the "+ 5" either way; the 4-round medians last time passed.
 - **K7** (`pnpm k7`): main JS **186.71 / 190 KB**, CSS **46.29 / 50 KB**: **PASS** (the Spy plan's Task 13 lists the chunks).
 - **Results:** `%TEMP%\kaava-overnight\perf-regress`.
+
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method, noise and folders are in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)"; one round, the two bins alternated):
+
+| Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|
+| K3 `splitc` | ≤ 60 ms and ≤ the older bin + 5 | 46.8 | **45.6** | **PASS** |
+| K3 `splitf` | the same | 42.3 | **44.9** (+2.6) | **PASS** |
+
+- The pane CPU (uiCdp): `splitc` 4.33 against 4.43, `splitf` 26.10 against 25.38: level. K7: main JS **187.76 / 200 KB**, CSS **46.33 / 50**: **PASS**.

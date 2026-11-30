@@ -561,6 +561,17 @@ The two lanes ran in parallel against CM-A0's contract and were merged together,
 - **Tests:** `ui-perf-lib.test.mjs` passes, and `COS_CASES` now includes `cmidle`.
 - **Not run:** the evening round stopped for the user before it. K7 (`pnpm k7`, main `e8a7424`) passes for CM12's chunks: CosChange 2.94 / 5, CosChanges 2.40 / 3, MockupCompare 4.03 / 5, mockups 4.86 / 6, mockupText 1.05 / 6, lookcompare 0.61 / 6.
 
+### Measured 2026-11-30 (overnight round)
+
+Main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method is in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)". `cmidle` 2 rounds, the bins alternated.
+
+| # | Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| CM5 (its watched folders) | `cmidle`: a change applied (`mockups\` with its index, `shots\`, `changes\C1.md`, `spec-revs\`), nothing changing; the Graph view open, 10 s unfocused, then 60 s of switches | 0 supervisor wakeups from the watch; UI 0 frames | `cos-watch` and `fs-watch-cos` 0; 0.20-0.21 switches a second; UI 0 | `cos-watch` and `fs-watch-cos` **0**; **0.19-0.22** switches a second in all (`claude-link` and `usage` 0.03-0.07); UI **0** frames, recalcs, layouts, renders, Graph renders | **PASS** |
+
+- The case covers the four more folders the `cos` watch looks at. CM5's change sheet with 3 staged files, the overlay and the Look row open are not in it.
+- K7 (CM12): CosChange 2.94 / 5, CosChanges 2.40 / 3, MockupCompare 4.03 / 5, mockups 4.86 / 6 (measured on `e8a7424`; not re-read on `3b3125c`): **PASS** there.
+
 ## Risks
 
 - **The lead doesn't follow the order** (it edits the spec before the `change_plan` waits): shown as a mismatch (a spec rev newer than an unacknowledged `change_plan`), never blocked or undone.

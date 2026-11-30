@@ -254,6 +254,24 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 - **X1:** the head's `collide` bursts again (9.88 and 8.65 in two of three rounds; 5.53 in the third). Its `edits` is steady (5.74-5.82), and the git calls are the same in both cases. On `7b04cd3` the gap is about +1 over six rounds. So what the radar plan's X1 measures here is real and above budget on both bins, larger on the head. It comes in bursts the git counts don't explain. The next look is still a 1 s profiled pair of `collide` alone (or ETW from an elevated prompt).
 - **Results:** `%TEMP%\kaava-evening\perf-x1`, `perf-x2`.
 
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method, noise and folders are in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)"; `collide`, `edits` and `review` with `-GitStats`, 5 rounds (3, then 2 more after 02:27), the bins alternated, none noisy; then `collide` alone as a `-ProfiledPair` with `-ThreadEvery 1`, 2 rounds):
+
+| # | Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| X1 supervisor | `collide` against `edits`, 5 rounds | ≤ +0.1 | 5.17 against 4.68: **+0.49** | 5.30 (4.21-6.91) against 4.76 (4.00-7.38): **+0.54** | **FAIL** |
+| X1 UI | the same, 8 banners up and static | ≤ +0.1 | 5.12 against 5.75: −0.63; uiCdp 5.63 against 5.29, +0.34 | 6.21 against 4.99: **+1.22**; uiCdp 5.96 against 5.11, **+0.85** | **FAIL** |
+| X1 git spawns | per run, both cases | | 88 `Status`, 2 `Where`, 2 `CheckIgnore`, alike | the same in every run | |
+
+- **The bursts are not `collide`'s alone:** tonight the head's highest run of all is an `edits` one (7.38), and the old bin's `collide` has its own (6.60). Over 5 rounds both bins sit about +0.5 over `edits`, so the head is no worse than `e292a06` on the supervisor half. The UI half is worse on the head (uiCdp +0.85 against +0.34): the banners' page cost, not the radar.
+- **The 1 s profiled pair (`perf-x1prof`, 4 runs of `collide`):** no burst came in them (4.55-5.49). Their named threads at 1 s:
+  - `pty-reader` 2.5-2.9 (9 of them);
+  - `claude-spy` 0.40-0.52, `tokio-rt-worker` 0.30-0.49, `radar` 0.12-0.30 (`e292a06` 0.14-0.19);
+  - `pty-coalesce`, `fs-watch-spy`, `kaava-saver`, `repo-hub`, `signals` each under 0.1;
+  - no `repo-git`, `review` or other short-lived name seen even at 1 s.
+  - The process's CPU is 0.3-2.0 points over the sum of its sampled threads. That is work on threads that live less than a second (the 88 `repo-git` status threads a run among them, the same number under `edits`), or the last second of a thread that ended.
+  - So at 1 s the sampler still can't name it; ETW from an elevated prompt is what's left. On this evidence the radar's own thread is about +0.1 to +0.2 over `edits`, and the rest of X1's supervisor half is this load's spread, the same on both bins.
+- **Results:** `%TEMP%\kaava-night2\perf-x1`, `perf-x1b`, `perf-x1prof` (`*.threads.jsonl`, `*.trace.json`).
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

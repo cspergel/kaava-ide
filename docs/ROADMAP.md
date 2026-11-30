@@ -114,6 +114,24 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Phase 1's (`docs/hands-on/phase1.md`);
   - the Spy's H3, the tour's O4 and the forecaster's H-U2;
   - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
+- **The overnight round of 2026-11-30: done on `3b3125c`** ("before" `e292a06`; 23:00-04:16, the planned list done by 02:27, then more rounds of the widest gates). The sections are "Measured 2026-11-30 (overnight round)" in the Spy, radar, review, controller, forecaster, Look, Chief of Staff, change-requests and ACP plans. 0 ms in front and on a monitor, no input; one round noisy (A8's third, another session's Python tools).
+  - **Pass:**
+    - A1 UI (+0.01); A2/E2 and K2, level with `e292a06` (ACP loads nothing for a Claude-only user);
+    - AA2 (`acpidle`, new: 8 fake ACP agents Idle, 0.06 switches a second, 0 frames);
+    - CM5 (`cmidle`: the watched folders, 0 wakeups, 0 frames);
+    - C17 on the head (cold 106 ms, cached 4, scrub 15, 0 spawns);
+    - SM1's messages (1.5 a second) and wakeups; K6 (at most 993; `smart40` 888, was 2 552);
+    - V6's fixture's shell and cached opens (4, 4, 4, 4 git spawns, as designed); V1's git reads (4 + 2);
+    - K3 `splitc` / `splitf`, U7 both halves;
+    - K7 (main JS 187.76 / 200; `AcpUi` 11.35 / 14, lazy).
+  - **Fail:**
+    - **A8's grid UI:** +1.12 (uiCdp, 8 rounds), from +1.42. The tiles are cheap to build now; their frames' paint, layerize and lifecycle remain (the renderer's main thread 22.6 against 15.8 ms a second).
+    - **A1 supervisor:** +0.45 (4 rounds; `e292a06` +0.51).
+    - **X1:** supervisor +0.54 (`e292a06` +0.49, 5 rounds), UI uiCdp +0.85. The 1 s profiled pair names nothing new: `radar` 0.12-0.30, and 0.3-2.0 points on threads shorter than a second.
+    - **V1:** supervisor +0.65, UI uiCdp +0.24 (5 rounds).
+    - **SM1 supervisor:** +0.15 (6 rounds), from +0.33.
+    - **V6 at its fixture:** cold median 294 ms, but the first run of a series is about 600 (the large repository cold on disk). **V6 light:** one cold at 317 ms.
+  - **Not run:** AA2's bytes to clients and timers (the case counts switches and frames); CM5's sheet and overlay surfaces; CS9 and the rest of the Chief of Staff set (passed on the re-measure round).
 - **The evening round: part done 2026-11-29 on `e8a7424`** ("before" `7b04cd3`; stopped at 19:30 when the user came back; 0 ms in front and on a monitor, the one run with input retried). Sections "Measured 2026-11-29 (evening round)" in the Spy, radar, review and change-requests plans.
   - **Pass:**
     - X2 with a banner: 0 git spawns, radar 0, UI 0 (`bdec888`);

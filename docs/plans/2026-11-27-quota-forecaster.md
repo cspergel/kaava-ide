@@ -223,6 +223,13 @@ Measured in Task 0 (the baseline: the Spy plan's head) and again in Task 8; medi
 - **U7's status-line half:** the four slow probes (about 280 ms) look like the meter's update waiting for the next send (the usage thread's 1 s pacing lands about a quarter of the time); none is near the budget.
 - **Results:** `%TEMP%\kaava-overnight\perf-cpu`, `perf-lat` (`statuslag`), `perf-regress`.
 
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method, noise and folders are in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)"; one round each):
+
+| # | Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| U7 linked / other | `usagelag`, 5 probes each | p95 ≤ 1 s / ≤ 2 s | at most 140 / 477 ms | linked at most **120** ms; another terminal's at most **373** ms | **PASS** |
+| U7 status line | `statuslag`, 5 probes | p95 ≤ 1 s | at most 58 ms | median 29, the most **290** ms | **PASS** |
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

@@ -339,6 +339,20 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 - **Not reached this round:** V6 light (`reviewlag`) and V6 at its fixture (`reviewbig`: is cold now under 300 ms? and are the cached reopens 4, 4, 4, 4 by design, with the cache no longer kept past a close?).
 - **Results:** `%TEMP%\kaava-evening\perf-x1` (with each run's spawn lines in `state\supervisor.err`).
 
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method, noise and folders are in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)"; `reviewlag` 1 round; `reviewbig` 2 rounds both bins, then 4 more on the head; `review` and `edits` in the X1 series, 5 rounds; then a 1 s profiled pair, 1 round):
+
+| # | Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| V6 light | `reviewlag`, 1 run (1 cold, 3 seen before, the first card) | cold p95 ≤ 300 ms; cached ≤ 50 | cold 58.8; first card 306.8; seen before 1.0-10.1 | cold **316.7**; first card **305.7**; seen before **1.4-7.8** | cold **FAIL** by 17 ms (one probe); cached **PASS** |
+| V6 at its fixture | `reviewbig`, 64 MiB transcript, the large repository; 2 runs (`e292a06`) and 6 (head) | cold p95 ≤ 300 ms (4 git spawns); cached ≤ 50 ms; the shell ≤ 16 ms | cold 300.9, 287.6; cached 1.7-2.4; 4 git spawns every open | cold **347, 291, 603, 296, 290, 290** (median **294**); shell **1.2-1.6** ms; cached **1.6-2.5** ms; git spawns **4** cold and **4, 4, 4, 4** cached | cold **FAIL** by p95 (median under); shell and cached **PASS** |
+| V1 supervisor | `review` against `edits`, 5 rounds | ≤ +0.15 | 5.51 against 4.68: +0.83 | 5.41 against 4.76: **+0.65** | **FAIL** |
+| V1 UI | the same | +0.0 | 5.43 against 5.75: −0.32 (uiCdp +0.05) | 5.15 against 4.99: **+0.16** (uiCdp 5.35 against 5.11, **+0.24**) | **FAIL** by the letter |
+| V1 git reads | per `review` run | one turn-end round per burst | 4 `DiffNumstat` + 2 `LogCount` | **4 + 2** in every run | **PASS** |
+
+- **V6 at its fixture:** cold is now about 290 ms when the large repository is in the file cache. The 603 ms (and the evening's 612) is the first `reviewbig` run of a series, with the repository's 50 000 files cold on disk, as C17's first colds are. With the cache warm, 4 of 6 colds are under 300 and the median is 294. The cached reopens are 4, 4, 4, 4 git spawns, as designed now that no cache is kept past a close, and still draw in about 2 ms from the page's copy.
+- **V1, the 1 s profiled pair (`perf-v1prof`, 1 round):** the head's `review` and `edits` have the same named threads (`pty-reader` 2.7-3.0, `claude-spy` 0.37-0.47, `tokio-rt-worker` 0.33-0.42, nothing else above 0.12). Its process CPU in that round was 5.25 against 5.62 (`review` lower). V1's supervisor half is this load's spread plus the turn-end rounds, with nothing named behind it.
+- **Results:** `%TEMP%\kaava-night2\perf-left` (`reviewlag`), `perf-rb`, `perf-rbb`, `perf-x1`, `perf-x1b`, `perf-v1prof`.
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

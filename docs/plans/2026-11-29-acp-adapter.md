@@ -450,6 +450,18 @@ As the adapters plan (§5): scratch state (`KAAVA_TEST=1`), `$env:CARGO_TARGET_D
 
 ---
 
+### Measured 2026-11-30 (overnight round)
+
+Main `3b3125c`, bin `perftest-3b3125c`; the method is in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)". `acpidle` 2 runs, the head alone (`e292a06` has no ACP); the Claude-only idle cases against `perftest-e292a06`, 2 rounds.
+
+| # | Case | Budget | Measured | Verdict |
+|---|---|---|---|---|
+| AA2 | `acpidle` (new on the measuring branch): a shell shown, 8 fake ACP agents (`kaava-test-fake-acp` as `acp:opencode`) started and Idle; the page 10 s unfocused, then 60 s of the supervisor's switches | 0 wakeups beyond the pipes' blocked reads; 0 timers; 0 bytes to any client | 8 of 8 Idle before the desktop started; the supervisor **0.06** switches a second in all (`main`, `dir-watch-endpoint` 0.02-0.03); no ACP thread awake; UI **0** frames | **PASS** (switches and frames; the bytes to clients and the timers are not counted by the case) |
+| A Claude-only user | `idlewake` and `idle`, head against `e292a06` | level | supervisor 0.06-0.07 against 0.05-0.14 switches a second; K2 unfocused 0 frames in both; no ACP thread | **PASS** |
+| K7 | `pnpm k7` | the ACP UI lazy | `AcpUi` **11.35 / 14 KB**, lazy; main JS 187.76 / 200 (+0.60 since `e8a7424`) | **PASS** |
+
+- **The case:** `ui-perf.ps1 -Case acpidle` copies nothing itself. `kaava-test-fake-acp.exe` is built with `cargo build --profile release-supervisor -p kaava-supervisor --bin kaava-test-fake-acp` and copied into the bin. `ui-perf.mjs acp` writes each folder's `.kaava-fake-acp\script.json` (`initialize`, `session/new`, then nothing), sends `client_features` `acp`, `acp_sessions` and an `acp_start` per folder, and waits until all are Idle. The agents outlive the connection (checked headless).
+
 ## 8. Risks
 
 1. **An agent's ACP is thinner than its TUI** (no compaction view, no slash-command menu at first). *Mitigation:* the agent's own TUI is always one **New tab** away, as a shell tab; AX3's opt-ins come one by one.

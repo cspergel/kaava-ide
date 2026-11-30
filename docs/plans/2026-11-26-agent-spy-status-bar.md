@@ -662,6 +662,35 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
     - Also in: a scrolled row is placed again at the bottom, not removed and made again, and the cursor is one element for the screen, so no element comes or goes on a frame. Runs sit in the row's flow (inline-blocks with a margin, `vertical-align: top`), not absolutely placed, so they are not ~100 paint layers a tile. A frame with nothing new writes nothing, the fit (`scale`) included. `.pk-box` is `contain: strict`. Pixels: the grid's screenshots match the old build exactly after 0, 1, 4, 5, 10, 20, 30 and 45 frames. Two frames differ in 6 pixels by 1 level: the cursor's bottom edge, now painted after the row below it.
     - Tried and left out: `will-change: transform` on the moving screen, or on a strip inside it. Headless, it added paint (12 → 93 `Paint` a second; paint 1.2 → 2.0 ms a second) and saved no layerize: a composited transform change still ran `PaintArtifactCompositor::Update`. A strip under the scaled host also blurred the text after a scroll. Contain/isolation alone changed nothing measurable. Text: Cascadia Mono has no ligatures and the tiles have no text-shadow, animation, transition or caret, so nothing changed there.
 
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, the bin `perftest-3b3125c` built with the harness's identifier and `CARGO_INCREMENTAL=0`; "before" is `perftest-e292a06`, built from an export of that commit; A1's baseline `0b4b474-hw` as before; 23:00-04:30 EST, nothing that opens the measured window before 23:00)
+- **The method is the evening round's:**
+  - one round at a time, after three 10 s windows under 10 % CPU with the user idle 10 minutes, each quiet wait capped at 8 minutes (then run and marked noisy);
+  - the bins alternated, the order flipped every round; the head's tools for both bins;
+  - the 15 s per-process sampler.
+  - When the planned list was done at 02:27, I ran more rounds of the gates with the widest spread (A8, A1, SM1, V6's fixture, X1/V1) until 04:30.
+- **The PC:**
+  - Until about 00:00, another session's Python tools used 0.6-0.9 of a core (others 10-12 % in A8's rounds 2-4; round 3 marked noisy).
+  - After midnight it was quiet: others 5.5-6.5 %, the RGB app and Task Manager mostly.
+- **Foreground:** 0 ms in front and 0 ms on a monitor in every run; no input all night; no run retried.
+- **Results:** `%TEMP%\kaava-night2` (`perf-<series>\c<k>` for each round, `\all` gathered, `cpu-<series>.jsonl`, `series-<series>.log`).
+
+| # | Case | Budget | `0b4b474-hw` / `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| A8 (the grid) | `peekgrid` against `whole`, 8 rounds | UI ≤ +0.5; each tile ≤ 4 fps; 0 frames closed | `e292a06`: UI 5.46 against 4.16, +1.30; uiCdp 5.55 against 4.22, +1.34 | UI **5.45** against 4.31: **+1.15**; uiCdp 5.34 against 4.22, **+1.12**. Each of 3 tiles 1.9-2.0 fps; **0** frames after close | **FAIL** (UI); tiles and close PASS |
+| A1 supervisor | `spy`, 4 rounds, the three bins | ≤ +0.4 | `0b4b474-hw` 2.96; `e292a06` 3.47 (+0.51) | **3.41** (3.25-3.59), **+0.45** | **FAIL by 0.05** |
+| A1 UI | the same | ≤ +0.7 | 4.79; `e292a06` 4.98 (+0.20) | **4.80**, **+0.01** (uiCdp 4.83 against 4.34, +0.50) | **PASS** |
+| A2 / E2 | `idlewake`, 9 shells, 60 s, 2 rounds | switches ≤ baseline + 1 | `e292a06` 0.05-0.14 a second | **0.06-0.07**; no ACP thread, every feature thread at 0 | **PASS** (ACP level) |
+| K2 | `idle`, 3 runs a bin | unfocused 0 frames | 0 | **0** frames, recalcs, layouts, fits, renders | **PASS** (ACP level) |
+| K6 | chrome DOM, every UI case | ≤ 1 500 | | at most **993** (`collide`); `smart40` **888** (was 2 552 on `7b04cd3`) | **PASS** |
+| K7 | `pnpm k7` | main JS ≤ 200 KB; CSS ≤ 50 KB; each chunk within its cap | `e8a7424` 187.16 | main JS **187.76** (+0.60 KB since `e8a7424`, likely the ACP tab's and New project's entry points); CSS 46.33; `AcpUi` **11.35 / 14** and `NewProject` 3.66 / 5 lazy; near their caps BuildMapGraph 4.97 / 5, Collision 4.99 / 5, TeamBuilder 9.77 / 10 | **PASS** |
+
+- **A8's grid, against the evening round:** `6a7fd51` (one shared 500 ms beat, rows recycled, nothing written for an unchanged frame) moved the page's own CPU from +1.42 to **+1.12** (uiCdp, 8 rounds), still more than twice the budget. The trace round (`perf-a8trace\c1`, 5 s each) has the renderer's main thread at **22.6 ms a second against 15.8** under `whole` (evening: 28.7 against 17.4):
+  - the frame's own work: `BeginMainFrame` 12.0 against 7.7 ms a second, `UpdateLifecycle` 5.8 against 2.7;
+  - paint 3.8 against 1.2 ms a second; layerize 1.8 against 0.7; forced style and layout 2.3 against 1.1;
+  - script 6.7 against 5.4 ms a second (now small).
+  - So the tiles are cheap to build now; what's left is the frames they cause: 25 a second against 23, each heavier. The lever is still the tiles' paint and layer updates (each tile its own composited layer, translated on a scroll, not repainted).
+- **ACP for a Claude-only user:** idle and K2 are level with `e292a06`, no ACP thread runs, and the ACP tab is a lazy 11.35 KB chunk; main JS grew 0.60 KB.
+
 ---
 
 ## Size

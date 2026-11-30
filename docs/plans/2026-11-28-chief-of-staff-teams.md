@@ -866,6 +866,21 @@ Main `7b04cd3`, bin `perftest-7b04cd3`; the method is the overnight round's (the
 - **CS8, against the overnight round:** CS8 at 12 tickets measured 1.0-1.1 ms. At 60 tickets the first render is 1.7-2.0 ms, far under 50.
 - **Results:** `%TEMP%\kaava-remeasure\perf-newall` (the smoke round's runs as r4, the three counted rounds as r1-r3), `series-smoke.log`, `series-newc.log`.
 
+### Measured 2026-11-30 (overnight round)
+
+Main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06` (both with the Smart fixes `132f0c4`, `40ea25d` and `e6af3e2`); the method is in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)". `smart4` and `smart40`: 2 rounds both bins, then 4 more on the head; none noisy.
+
+| # | Case | Budget | `e292a06` (2 rounds) | Head `3b3125c` (6 rounds) | Verdict |
+|---|---|---|---|---|---|
+| SM1 supervisor | `smart40` against `smart4` | ≤ +0.05 | 0.47 against 0.88: −0.40 | 0.72 (0.55-0.94) against 0.57 (0.47-0.68): **+0.15** | **FAIL** (was +0.33 on `7b04cd3`) |
+| SM1 wakeups | the switches over 60 s after | proportional to report lines | 209-219 against 213-214 a second | 211-222 against 205-216 a second: about 3 % more | **PASS** |
+| SM1 messages to the page | both cases | ≤ 2 a second | 1.45-1.5 | **1.45-1.5** (was 2.45-2.5) | **PASS** |
+| K6 under `smart40` | chrome DOM | ≤ 1 500 | 885 | **888** (`smart4` 831; was 2 552) | **PASS** |
+| SM1 UI | `smart40` against `smart4` | (none set) | 4.42 against 5.05 | 4.76 against 4.85: **−0.09** | |
+
+- **SM1, against the re-measure round:** the rail cap (5 rows and "N more") took the page from 2 552 nodes to 888, and the page's messages from 2.5 to 1.5 a second. The supervisor's extra for 40 subagents a lead fell from +0.33 to +0.15, still three times the budget. Its switches are only about 3 % more, so it is still a little more work per wake for more subagent files. The old bin's −0.40 over 2 rounds shows this pair's spread: 6 rounds on the head is the better figure.
+- **Results:** `%TEMP%\kaava-night2\perf-sm`, `perf-smb`.
+
 ## Part S: Smart mode (a later phase, estimated separately)
 
 **The user's ask (2026-11-28):** the user designates several team leads. Each lead then picks, on its own, whatever agents, models and efforts it judges right per task, for the fewest tokens at the accuracy the task's specificity needs.

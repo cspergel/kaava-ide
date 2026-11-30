@@ -622,6 +622,14 @@ Measured in M2.0 (the baseline: main with M1, the radar and the review plan) and
 - **Not measured:** C11, C12, C15, C16, C18 and C19 (their tests); C20 is in `pnpm k7`: `runs` 3.80 KB and `RunStrip` 1.45 (≤ 6), `Studio` 6.62 (≤ 8): **PASS**. `BuildMap` is **10.11 KB**, over C20's own 9.63 (M1's 5.63 + 4) but within the 12 KB cap `k7.mjs` now holds it to (the Chief of Staff's run view, log and Graph view went into it): **over C20's figure, within K7's**; which one governs is the owner's call.
 - **Results:** `%TEMP%\kaava-overnight\perf-newcpu`, `perf-idlecases`, `perf-lat`.
 
+**Measured 2026-11-30 (overnight round)** (main `3b3125c`, bin `perftest-3b3125c`, against `perftest-e292a06`; the method, noise and folders are in the Spy plan's Task 13, "Measured 2026-11-30 (overnight round)"; one round, then `plantimeline` again in no later series):
+
+| # | Case | Budget | `e292a06` | Head `3b3125c` | Verdict |
+|---|---|---|---|---|---|
+| C17 | `plantimeline`: 50 git versions; a cold open and 4 cached; a 20-step scrub | cold p95 ≤ 300 ms; cached ≤ 50; scrub p95 ≤ 50 ms, 0 git spawns; ≤ 120 slots | cold **360.2** (its first run that night), cached 3.9-4.6, scrub at most 16.6, 0 spawns, 10 slots | cold **105.7**; cached **3.9-4.5**; scrub at most **14.6** ms, **0** git spawns; **10** slots | head **PASS** (one run) |
+
+- **C17's slow colds** (360 here, 354 on the overnight round) are each the first `plantimeline` run of a bin in a series: likely the fixture repository's files not yet in the file cache. Every later cold is 105-107 ms.
+
 #### M2 protocol (additive; behind `welcome.features`)
 
 **`FEATURE_PLAYBOOKS = "playbooks"`** (M2.2), offered only with `persist` (its rows are in `state.db`):
