@@ -321,6 +321,36 @@ As the adapters plan (§5): scratch state (`KAAVA_TEST=1`), `$env:CARGO_TARGET_D
 
 **1.5 h.**
 
+*As built (lane ACP-S, 2026-11-29), X0-X5:*
+- **X0:** the baseline is the test suite on main `e292a06` (1,922 passed, 0 failed, 27 ignored). AA1's CPU, private-bytes and bundle numbers need the app (`ui-perf.ps1`) and wait for X10's measuring window.
+- **The client is Kaava's own, with hand-written types** for §2.5's subset. The schema crate was not in the cargo cache, so nothing was downloaded.
+- **Modules:** `agents/acp/` holds `rpc`, `client`, `known`, `launch`, `process`, `session`, `events`, `answer` and `hub`.
+  - The ACP adapter is not in `agents::ADAPTERS`, so `spawn_agent` never starts one.
+  - `parity_agents.rs` holds the ACP arguments to `launch.rs`.
+  - `acp_session.rs` holds the outcome to `answer.rs` and keeps timers out of it.
+- **Resolve:**
+  - `KAAVA_ACP_<KEY>_PATH` (an `.exe`) comes first.
+  - Then `<exe>.exe` on PATH.
+  - Then npm's `<exe>.cmd`, seen through to `node <entry>`. The entry is read from the shim's own line, else the package's `bin`, and only inside that package.
+  - A `.cmd` with no package (Cursor's, if so) is "not installed"; the custom command is the way.
+  - The custom command follows the shell profiles' rules, and also refuses Codex and the ACP adapters of Claude and Codex.
+- **Wire changes from §4:**
+  - `acp_start` takes an optional `command` and `label` (the custom command).
+  - `acp_prompt` carries the client's `prompt_id` for its receipts.
+  - `acp_set_mode` takes `confirmed`. A mode whose words ask less, or one not picked yet in this session, is refused `confirm` without it, and `AcpMode.asks_less` says which.
+  - `acp_close` and `acp_unwatch` were added.
+  - `acp_sessions` also lists the ended rows, and subscribes the connection to `acp_session` at each change.
+  - `auth_required` is a state (`sign_in`, with `auth_methods`), not a refusal.
+  - Refusals of acts are `acp_act_refused { op, reason }`.
+- **ACP agents in `agents`:** sent only to a client that sent `client_features` with `acp`. That message replaces the earlier one, so a desktop sends every word it reads in one.
+- **Surfaces fed:**
+  - The collision radar gets edit calls' paths (`Touched`, by the ACP session's id, from the tabs' own counter).
+  - The checks book gets `execute` calls classified as build or test runs.
+  - Usage is an `AcpEvent::Usage` only: the usage hub isn't fed.
+  - The Spy's `ToolNow`, the timeline's frames and the trigger feed's Needs you are not fed yet: left for X10, or for the phone lane's X8.
+- **Persistence:** migration 0026 adds `acp_sessions`, which keeps only ids, label, folder, profile, resume form and times. Clear all deletes it.
+- **Shutdown:** Kaava sends `cancelled` for each open request, closes stdin, allows 0.5 s, then kills the job.
+
 #### Task X6: The ACP tab in the desktop (lazy chunk)
 **Files:** `apps/desktop/src/ui/acp/` (AcpTab, the message renderer, ToolCard, PermissionDialog, Composer, ModeMenu), `state/agents.ts` (ACP agents in the New menu from `agents`), `protocol.ts`.
 - The renderer is Kaava's own: paragraphs, emphasis, inline and fenced code, lists, links as text with the target shown, and no HTML. No new package.
