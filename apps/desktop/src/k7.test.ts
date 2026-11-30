@@ -87,9 +87,11 @@ describe('K7: the built bundle', () => {
     // New project (docs/plans/2026-11-29-new-project.md): the sheet and its model.
     ['src/ui/NewProject.tsx', 'the New project sheet'],
     ['src/state/newProject.ts', "New project's name check, files and message"],
-    ['src/ui/Walkthrough.tsx', 'Run plan…, the walkthrough'],
-    ['src/ui/WalkWatch.tsx', "the walkthrough's Watch view"],
-    ['src/state/walkthrough.ts', "the walkthrough's model: plans found, the team suggestion, the brief"],
+    ['src/ui/Walkthrough.tsx', 'the two doors and Go'],
+    ['src/ui/WalkWatch.tsx', 'the Watch view'],
+    ['src/state/walkthrough.ts', "the doors' model: plans found, the team suggestion, the brief"],
+    ['src/ui/RunOptions.tsx', 'the defaults line and Customize…'],
+    ['src/state/runDefaults.ts', 'the run defaults and Change how it runs'],
     // The ACP tab (the ACP plan, Task X6; AA1: nothing of it loads for a Claude-only user).
     ['src/ui/acp/AcpUi.tsx', 'the ACP tab: conversation, tool and permission cards, composer, mode sheet'],
     ['src/ui/acp/model.ts', "the ACP tabs' model"],

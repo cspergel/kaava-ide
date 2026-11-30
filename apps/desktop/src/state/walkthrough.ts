@@ -1,10 +1,16 @@
-// Run plan…'s model (docs/plans/2026-11-30-run-plan-walkthrough.md), pure, in the `Walkthrough`
-// chunk: the four steps' choices and defaults, the plan files found (`plan_found`, else the
-// survey's), the Team step's suggestion (local rules over the plan's counts and the folder's file
-// list: no model call, no tokens), and the one brief the Start sends, built from the four choices
-// with the Chief of Staff's own prompts (state/cosPrompts.ts).
+// The two doors' model (the user's ask, 2026-11-30: "2 entryways with customization after"), pure,
+// in the `Walkthrough` chunk: the plan files found (`plan_found`, else the survey's), how the run
+// starts (a new project's plans, Map it, Resume, or Use this plan…), the team suggestion (local
+// rules over the plan's counts and the folder's file list: no model call, no tokens; it feeds the
+// Smart brief silently), and the one brief Go sends, autonomous by default, built with the Chief
+// of Staff's own prompts (state/cosPrompts.ts `runBrief`) and the planning presets' Map and Resume
+// texts (state/playbooks.ts) as its first step.
 import type { Leeway } from '../runs';
-import { DEFAULT_ROOT, interviewPrompt, LEEWAY, LOOK_NOWHERE, type Brief } from './cosPrompts';
+import { DEFAULT_ROOT, HEARTBEAT, LEAD_NAME, LEEWAY, LOOK_NOWHERE, MOCKUPS_RULE, NEW_PROJECT_MOCKUPS, OUT_RULE, planFormats, REPORT_EXAMPLE, rootOfGoal, slugOf } from './cosPrompts';
+import { presetOf } from './playbooks';
+import { ARCHITECT, type RunOpts } from './runDefaults';
+
+export { DEFAULTS, type Architect, type RunOpts, type TeamChoice } from './runDefaults';
 
 /** One plan file found (crates/kaava-ipc/src/plan_find.rs `FoundPlan`). */
 export interface FoundPlan {
@@ -74,47 +80,88 @@ export function countPlan(text: string): { phases: number; tasks: number } {
   return { phases: named || (h2 >= 2 ? h2 : 0), tasks };
 }
 
-/** Where the plan comes from (step 2). */
-export type PlanChoice = { kind: 'found'; path: string } | { kind: 'file'; name: string; text: string } | { kind: 'goal'; text: string };
-/** The team (step 3). */
-export type TeamChoice = 'recommended' | 'smart' | 'pick' | 'solo';
-export type Architect = 'opus' | 'fable';
+// ---- A run's brief (the two doors, the user's ask 2026-11-30: "give it the markdown build
+// idea/plan and you go"): autonomous by default. No design interview: the lead reads the plan,
+// writes or updates docs/BUILD-PLAN.md in Kaava's format (cosPrompts.ts `planFormats`), spins up
+// the team and builds; it reports through the report lines and asks only about real blockers, one
+// question at a time. ----
 
-export interface Choices {
+/** A blocker question's block: exactly one question (the questions mechanism, never a round of them). */
+export const BLOCKER_EXAMPLE = '{"round": 1, "questions": [{"n": 1, "q": "Blocked: may the team work in the ArcMinute repo?", "recommended": "yes, branch-only", "why": "…"}], "done": false, "summary": null}';
+
+/** How a run asks: only real blockers, one short question at a time, in the one-question block. */
+export const BLOCKERS_ONLY = `Ask me only about a real blocker: something you cannot settle from the plan, the code or a sensible default (access, money, a step outside this project, a missing secret). Ask one question at a time, in plain short words, with your recommended answer, as one \`\`\`kaava-questions block holding exactly one question, e.g. ${BLOCKER_EXAMPLE}. Count "round" up by one at each new question; never send "done": true, and never a numbered list of questions. While it waits, go on with any work it doesn't hold up.`;
+
+/** Where a run stops for the user, by leeway (Goal: nowhere but a blocker). */
+const RUN_STOP: Record<Leeway, string> = {
+  goal: 'Never stop for a review: once the plan and the tickets are written, go straight on to building.',
+  plan: 'Stop once, when the plan and the tickets are written, for my review: say so in one short line and wait for my OK; then build.',
+  ask: 'Stop for my review once the plan and the tickets are written, and ask me before anything beyond your tickets.',
+};
+
+export interface RunBrief {
+  /** The goal, in a sentence ("build App as docs/plans/x.md describes"). */
+  goal: string;
+  /** The goal's Chief of Staff folder (`docs/cos/<slug>`). */
   folder: string;
-  name: string;
-  plan: PlanChoice;
-  team: TeamChoice;
-  architect: Architect;
+  /** The first step: read the plan, map the project, or resume it. */
+  first: string;
+  /** The team's line (Smart, Team Builder). */
+  team: string;
   leeway: Leeway;
   /** New project copied mockups into `docs/cos/mockups/`. */
   mockups?: boolean;
+  /** A picked plan's text (not in the folder), sent at the end. */
+  picked?: string;
 }
 
-/** The defaults (the user's approved flow): the Team step's suggestion, Opus, Goal. */
-export const DEFAULTS = { team: 'recommended' as TeamChoice, architect: 'opus' as Architect, leeway: 'goal' as Leeway };
+/** A run's brief for a team (`briefFor` builds `first` and `team`), with the Chief of Staff's own formats. */
+export function runBrief(b: RunBrief): string {
+  const g = b.goal.trim();
+  const root = rootOfGoal(b.folder);
+  const l = LEEWAY[b.leeway];
+  return [
+    `You are the Chief of Staff for this goal: ${/[.!?…]$/.test(g) ? g : `${g}.`} You coordinate; you delegate work to fresh-context subagents by pointer (files, commits, sections), never by pasting. You run autonomously: there is no design interview. Settle what the plan leaves open yourself, and record each such decision in ${b.folder}/contracts.md.`,
+    `${LOOK_NOWHERE} Read ${root}/log/index.md first if it exists.`,
+    `First: ${b.first}`,
+    ...(b.mockups ? [`${MOCKUPS_RULE(root)} The mockups are already in ${NEW_PROJECT_MOCKUPS}/, listed in ${NEW_PROJECT_MOCKUPS}/index.md: read them now.`] : []),
+    `Then write or update the plan in Kaava's format, for what is left to build (keep what docs/BUILD-PLAN.md already holds). ${RUN_STOP[b.leeway]}`,
+    ...planFormats(b.folder, false),
+    b.team,
+    `Then build: compute the ready frontier (not_started tasks whose after are all done); start one subagent per ready ticket, each in its own worktree; when one reports done, merge its branch into this worktree's branch (the integration branch), one merge at a time; set the task's state in the plan; recompute the frontier. At the end, review the integration branch's diff from main on the standards and on the spec, into ${b.folder}/reviews/, and report outcome first.`,
+    `Report: append a line to ${b.folder}/reports/${LEAD_NAME}.jsonl at each started, done, failed, blocked or retry, and a heartbeat at most every ${HEARTBEAT} minutes while work runs (shape: ${REPORT_EXAMPLE}; ${OUT_RULE}).`,
+    `Leeway is ${l.words}: ${l.may}. For ${l.waits.join(', ')}, and for a tool denied to you or a subagent, write the report line with "ack": true and an "id", and stop that branch of work until I answer it. ${BLOCKERS_ONLY}`,
+    'Never merge into main, never push, and ask me before anything outside the plan.',
+    ...(b.picked ? [b.picked] : []),
+  ].join('\n\n');
+}
 
-/** The Team step's four, one line each: what it means and its rough token cost. */
-export const TEAMS: Record<TeamChoice, { label: string; line: string; cost: string }> = {
-  recommended: { label: 'Recommended for this project', line: 'Kaava suggests a structure from a quick look at the plan and the folder', cost: 'tokens: as the structure needs' },
-  smart: { label: 'Smart', line: 'the leads pick agents, models and effort as they go', cost: 'tokens: the cheapest model that does each ticket' },
-  pick: { label: 'Pick it myself', line: 'Team Builder: leads, roles, models and effort, or a saved team', cost: 'tokens: as you set them' },
-  solo: { label: 'Solo', line: 'one Claude, no team', cost: 'tokens: the fewest' },
-};
+/**
+ * How the run starts. Door 1 (New project): the plans it copied in. Door 2 (an existing project):
+ * Map it (the code into the plan, then build what's left), Resume (from docs/BUILD-PLAN.md and the
+ * Chief of Staff's log), or Use this plan… (a plan found in the folder, or a file picked).
+ */
+export type PlanChoice =
+  | { kind: 'new'; plans: readonly string[] }
+  | { kind: 'map' }
+  | { kind: 'resume' }
+  | { kind: 'found'; path: string }
+  | { kind: 'file'; name: string; text: string };
 
-/** Step 4's three, one line each (Goal first: the default). */
-export const ASKS: Record<Leeway, string> = {
-  goal: 'Goal: stops only for real blockers',
-  plan: 'Plan: stops once for you to review the spec and tickets, then goes on',
-  ask: 'Ask: asks you before anything beyond its tickets',
-};
+export interface Choices extends RunOpts {
+  folder: string;
+  name: string;
+  plan: PlanChoice;
+  /** New project copied mockups into `docs/cos/mockups/`. */
+  mockups?: boolean;
+}
 
 const UI_EXTS = ['tsx', 'jsx', 'vue', 'svelte', 'html', 'css', 'scss', 'swift', 'dart', 'xaml'];
 const BACK_EXTS = ['rs', 'go', 'py', 'java', 'cs', 'rb', 'php', 'ex', 'kt', 'c', 'cpp', 'sql'];
 const UI_DIRS = ['ui', 'web', 'frontend', 'client', 'app', 'apps'];
 const TEST_DIRS = ['test', 'tests', 'e2e', 'spec', '__tests__'];
 
-/** The Team step's suggestion: a structure, its words, and why in one sentence. */
+/** Kaava's suggested structure: a structure, its words, and why in one sentence. */
 export interface Suggestion {
   solo: boolean;
   leads: string[];
@@ -147,46 +194,99 @@ export function suggestTeam(plan: { phases?: number; tasks?: number; bytes?: num
   return { solo: false, leads, architect: big, text: `${leads.length} leads (${leads.join(', ')})${big ? ' + architect' : ''}`, reason: `${big ? 'A large' : 'A sizeable'} job: ${reason}` };
 }
 
-const MODEL: Record<Architect, string> = { opus: 'Opus', fable: 'Fable' };
-
-/** How much the lead asks, as the brief tells it (step 4). */
-const ASK_LINE: Record<Leeway, string> = {
-  goal: 'Settle what the plan leaves open yourself and ask me only about real blockers: if the plan settles everything, send the block with "done": true at once.',
-  plan: 'Ask me only what the plan leaves open; then stop once for my review of the spec and the tickets.',
-  ask: 'Ask me about anything the plan leaves open.',
-};
-
-/** The goal the brief names: the user's words, else the plan to build. */
-export const goalOf = (c: Choices): string => (c.plan.kind === 'goal' ? c.plan.text.trim() : `build ${c.name} as ${c.plan.kind === 'found' ? c.plan.path : c.plan.name} describes`);
-
-/**
- * The one message Start sends to the lead's tab, built from the four choices. A team (anything
- * but Solo): the Chief of Staff's interview prompt (state/cosPrompts.ts), the plan as its brief,
- * then the team and how much it asks. Solo: a plain prompt for one Claude.
- */
-export function briefFor(c: Choices, s: Suggestion): string {
-  const picked = c.plan.kind === 'file' ? `The plan (${c.plan.name}, not in this folder):\n\n${c.plan.text.trim()}` : '';
-  const leeway = `How much to ask me: ${LEEWAY[c.leeway].words}. ${ASK_LINE[c.leeway]}`;
-  if (c.team === 'solo') {
-    const what = c.plan.kind === 'found' ? `Build this project as ${c.plan.path} describes: read it first.` : c.plan.kind === 'file' ? 'Build this project as the plan below describes.' : `The goal: ${goalOf(c)}`;
-    return [`${what} Work alone in this tab, one step at a time, tests first where the project has them. ${LOOK_NOWHERE}`, leeway, 'Never push, and ask me before anything outside the plan.', ...(picked ? [picked] : [])].join('\n\n');
+/** The goal the brief names. */
+export function goalOf(c: Choices): string {
+  switch (c.plan.kind) {
+    case 'new':
+      return c.plan.plans.length ? `build ${c.name} as ${c.plan.plans.join(', ')} describe${c.plan.plans.length > 1 ? '' : 's'}` : `build ${c.name}`;
+    case 'map':
+      return `map ${c.name} into its plan, then build what is left`;
+    case 'resume':
+      return `resume ${c.name} from its plan and build what is left`;
+    case 'found':
+      return `build ${c.name} as ${c.plan.path} describes`;
+    case 'file':
+      return `build ${c.name} as ${c.plan.name} describes`;
   }
-  const brief: Brief = { plans: c.plan.kind === 'found' ? [c.plan.path] : [], mockups: !!c.mockups };
-  const arch = `; the architect runs on ${MODEL[c.architect]}`;
-  const team =
-    c.team === 'recommended'
-      ? s.solo
-        ? `Team: Kaava suggests no team for this project (${s.reason}): do the tickets yourself, one at a time${arch} if one is needed.`
-        : `Team: Kaava suggests ${s.text} for this project (${s.reason}) Shape the team like that when you write the tickets${arch}.`
-      : c.team === 'smart'
-        ? `Team: Smart. You and the leads pick each agent, its model and effort per ticket: the cheapest that does it well${arch}.`
-        : `Team: I shape it myself in Kaava's Team Builder once the tickets are written${arch}.`;
-  return [interviewPrompt(goalOf(c), [], DEFAULT_ROOT, [], brief), ...(picked ? [picked] : []), team, leeway].join('\n\n');
 }
 
-/** The summary card's four lines. */
-export function summary(c: Choices, s: Suggestion): string[] {
-  const plan = c.plan.kind === 'found' ? c.plan.path : c.plan.kind === 'file' ? `${c.plan.name} (picked)` : `“${c.plan.text.trim().slice(0, 60)}”`;
-  const team = c.team === 'recommended' ? s.text : TEAMS[c.team].label;
-  return [`Project: ${c.name}`, `Plan: ${plan}`, `Team: ${team}${c.team === 'solo' || (c.team === 'recommended' && s.solo) ? '' : ` · architect ${MODEL[c.architect]}`}`, `Asks: ${ASKS[c.leeway].split(':')[0]}`];
+/** The goal's Chief of Staff folder: `docs/cos/<the project's slug>`. */
+export const goalFolder = (c: Choices): string => `${DEFAULT_ROOT}/${slugOf(c.name) || 'build'}`;
+
+/** The map preset's own stop, and what replaces it at Goal (the run goes on into building). */
+const MAP_STOP = 'Change no code and no other file, and stop once the plan is written so I can review it.';
+const RESUME_STOP = "Then propose the next few tasks, in order, and stop for my review. Don't change any file yet.";
+
+/**
+ * The first step. A new project's plans, a plan found or picked: read it. Map it and Resume: the
+ * planning presets' own texts (state/playbooks.ts), so the run maps or resumes as those do; at Goal
+ * their stop for review is dropped and the run goes on into building (at Plan or Ask it stays).
+ */
+export function firstStep(c: Choices): string {
+  const goOn = c.leeway === 'goal';
+  switch (c.plan.kind) {
+    case 'new':
+      return c.plan.plans.length ? `read this new project's plan${c.plan.plans.length > 1 ? 's' : ''}, ${c.plan.plans.join(', ')}, whole.` : 'there is no plan file yet: ask me what to build, as one blocker question.';
+    case 'found':
+      return `read the plan, ${c.plan.path}, whole.`;
+    case 'file':
+      return 'read the plan below (it is not in this folder) whole.';
+    case 'map': {
+      const t = presetOf('map').text;
+      return goOn ? t.replace(MAP_STOP, "Change no code while you map: that comes next, as below.") : t;
+    }
+    case 'resume': {
+      const t = presetOf('resume').text.replace('`docs/BUILD-PLAN.md` and the notes here', `\`docs/BUILD-PLAN.md\`, the Chief of Staff's log (${DEFAULT_ROOT}/log/) and the notes here`);
+      return goOn ? t.replace(RESUME_STOP, "Then take the open work as the plan's next tasks, in order, and go on: don't stop for my review.") : t;
+    }
+  }
+}
+
+/** The team's line in the brief. Smart: Kaava's quick look (the suggestion) as a hint only. */
+export function teamLine(c: Choices, s?: Suggestion): string {
+  const arch = `The architect runs on ${ARCHITECT[c.architect]}, for cross-cutting design, ambiguity or a high blast radius only.`;
+  if (c.team === 'pick') return `Team: I shape it myself in Kaava's Team Builder once the tickets are written; start each ticket with the agents it writes. ${arch}`;
+  return `Team: Smart. Spin the team up yourself: you and the leads pick each agent, its model and effort per ticket, the cheapest that does it well (reading and look-ups haiku, low; a well-specified ticket its tests pin sonnet, medium; an ambiguous, cross-module, concurrency, persistence, security or public-interface ticket opus, medium to high). ${s ? `Kaava's quick look suggests ${s.solo ? 'no team' : s.text} (${s.reason.replace(/\.$/, '')}): a starting point, not a rule. ` : ''}${arch}`;
+}
+
+/** How a Solo run asks and stops, by leeway. */
+const SOLO_ASK: Record<Leeway, string> = {
+  goal: "Go on by yourself: don't stop for a review.",
+  plan: 'Stop once, when the plan is written, for my review; then build.',
+  ask: 'Ask me before anything beyond the plan.',
+};
+
+/**
+ * The one message Go sends to the lead's tab: autonomous by default (no interview). A team: the
+ * Chief of Staff's run brief (state/cosPrompts.ts `runBrief`). Solo: a plain prompt for one Claude.
+ */
+export function briefFor(c: Choices, s?: Suggestion): string {
+  const picked = c.plan.kind === 'file' ? `The plan (${c.plan.name}, not in this folder):\n\n${c.plan.text.trim()}` : undefined;
+  if (c.team === 'solo') {
+    const ask = 'Otherwise ask me only about a real blocker, one short question at a time, in plain words, with your recommended answer; never a list of questions.';
+    return [
+      `Build this project: ${goalOf(c)}. Work alone in this tab, one step at a time, tests first where the project has them, and keep docs/BUILD-PLAN.md current as you go. ${LOOK_NOWHERE}`,
+      `First: ${firstStep(c)}`,
+      `${SOLO_ASK[c.leeway]} ${ask}`,
+      'Never push, and ask me before anything outside the plan.',
+      ...(picked ? [picked] : []),
+    ].join('\n\n');
+  }
+  return runBrief({ goal: goalOf(c), folder: goalFolder(c), first: firstStep(c), team: teamLine(c, s), leeway: c.leeway, ...(c.mockups ? { mockups: true } : {}), ...(picked ? { picked } : {}) });
+}
+
+/** How the run starts, in a few words (the Go screen and the Watch view). */
+export function startWords(p: PlanChoice): string {
+  switch (p.kind) {
+    case 'new':
+      return p.plans.length ? `New project · ${p.plans.join(', ')}` : 'New project';
+    case 'map':
+      return 'Map it, then build what is left';
+    case 'resume':
+      return 'Resume from docs/BUILD-PLAN.md';
+    case 'found':
+      return `Use ${p.path}`;
+    case 'file':
+      return `Use ${p.name} (picked)`;
+  }
 }

@@ -1,5 +1,7 @@
 # Run plan…: one guided walkthrough (as built, 2026-11-30)
 
+> **Superseded the same day by the two doors** (the user, after a real run: "2 entryways with customization after"). The four-step wizard and the interview brief are gone: **New project** (name, parent folder, plan → Go) and **Existing project** (Map it, Resume, Use this plan… → Go), with Smart / architect Opus / leeway Goal applied and shown in one line (Customize… before, "Change how it runs…" in the Chief of Staff panel after). The brief is autonomous (no interview; only real blockers, one question at a time). Code: `ui/Walkthrough.tsx`, `ui/WalkWatch.tsx`, `ui/RunOptions.tsx`, `state/walkthrough.ts`, `state/runDefaults.ts`. The trust hold, the once-only send and the Watch view below still hold.
+
 The user, after first real use: "too complicated … open an existing project, set up my team and go based on plan, then control from phone or remote or desktop with seeing my agents work. Same for a new project." Then: "make it simple with a walkthrough. It should just lead you to each step no matter what." This is that walkthrough, the same for an existing and a new project.
 
 ## Entry points

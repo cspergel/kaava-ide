@@ -60,10 +60,15 @@ export function Empty({ store, actions }: Props): JSX.Element | null {
   return (
     <div class="empty">
       <span>No session in {project?.name ?? 'this project'} yet.</span>
-      {/* Run plan… (the walkthrough): open a project, set up the team, go. */}
-      <span class="row">
-        <button type="button" class="btn btn-quiet" data-run-plan="" onClick={() => openWalk({ folder, step: 0 })}>
-          Run plan…
+      {/* The two doors: a new project, or run this one (Map it, Resume, Use this plan…). */}
+      <span class="row" data-doors="">
+        {newProjectLink.on && (
+          <button type="button" class="btn" data-door="new" onClick={() => (store.overlay.value = { kind: 'newProject', anchor: null })}>
+            New project…
+          </button>
+        )}
+        <button type="button" class="btn btn-quiet" data-run-plan="" data-door="existing" onClick={() => openWalk({ folder, view: 'existing' })}>
+          {`Run ${project?.name ?? 'this project'}…`}
         </button>
       </span>
       <span class="row">
@@ -93,16 +98,13 @@ function NoProjects({ store }: { store: Store }): JSX.Element {
     <div class="empty">
       <span>No projects yet.</span>
       <span class="row">
-        <button type="button" class="btn btn-quiet" data-opens="pathbox" onClick={(e) => (store.overlay.value = { kind: 'pathbox', anchor: rectOf(e.currentTarget) })}>
-          Add a folder…
-        </button>
         {newProjectLink.on && (
-          <button type="button" class="btn" onClick={() => (store.overlay.value = { kind: 'newProject', anchor: null })}>
+          <button type="button" class="btn btn-quiet" data-door="new" onClick={() => (store.overlay.value = { kind: 'newProject', anchor: null })}>
             New project…
           </button>
         )}
-        <button type="button" class="btn" data-run-plan="" onClick={() => openWalk({ folder: null, step: 0 })}>
-          Run plan…
+        <button type="button" class="btn" data-opens="pathbox" data-door="existing" onClick={(e) => (store.overlay.value = { kind: 'pathbox', anchor: rectOf(e.currentTarget) })}>
+          Add a folder…
         </button>
       </span>
     </div>
@@ -352,7 +354,7 @@ function LazyProfiles(props: ProfilesProps): JSX.Element | null {
 
 type WalkComponent = typeof import('./Walkthrough').Walkthrough;
 let walk: WalkComponent | null = null;
-/** Run plan… (the walkthrough), the `Walkthrough` chunk, loaded the first time it opens (then kept). */
+/** The two doors and the Watch view, the `Walkthrough` chunk, loaded the first time it opens (then kept). */
 function LazyWalk(props: Props): JSX.Element | null {
   const [C, setC] = useState<WalkComponent | null>(() => walk);
   useEffect(() => void (C || import('./Walkthrough').then((m) => setC(() => (walk = m.Walkthrough)))), []);

@@ -49,15 +49,15 @@ export function Sidebar({ store, actions }: { store: Store; actions: Actions }):
             <ProjectRow project={p} view={rows.get(p.key)} current={p.key === current} collapsed={collapsed} onOpen={() => actions.openProject(p.key)} folders={b?.folders.get(p.key)} />
             {/* Its model and effort, beside the row (never inside its button): a click opens the picker. */}
             {!collapsed && <ModelChip store={store} folder={p.folder} at="row" />}
-            {/* Run plan… (the walkthrough) beside the current row; "Plan running" on a row whose plan runs reopens it. */}
+            {/* Run… (door 2, the two doors) beside the current row; "Plan running" on a row whose plan runs reopens it. */}
             {!collapsed && p.folder && (running.has(folderKey(p.folder)) ? (
               <button type="button" class="btn btn-ghost" data-plan-running="" aria-label={`${p.name}: plan running, show it`} onClick={() => openWalk({ folder: p.folder })}>
                 Plan running
               </button>
             ) : (
               p.key === current && (
-                <button type="button" class="btn btn-ghost" data-run-plan="" aria-label={`Run plan in ${p.name}…`} onClick={() => openWalk({ folder: p.folder, step: 0 })}>
-                  Run plan…
+                <button type="button" class="btn btn-ghost" data-run-plan="" aria-label={`Run ${p.name}…`} onClick={() => openWalk({ folder: p.folder, view: 'existing' })}>
+                  Run…
                 </button>
               )
             ))}
@@ -109,9 +109,9 @@ export function PathBox({ recent, onOpen, browse, onNew }: { recent: readonly st
     >
       {onNew && (
         <>
-          <button type="button" class="menu-row" data-new-project="" title="New project…: a new folder, its git repository and your plans, then the Chief of Staff" onClick={onNew}>
+          <button type="button" class="menu-row" data-new-project="" title="New project…: a name, a folder and your plan, then Go" onClick={onNew}>
             <span class="lbl">New project…</span>
-            <span class="hint">folder, plans, Chief of Staff</span>
+            <span class="hint">name, folder, plan, Go</span>
           </button>
           <span class="hint">Or add a folder that exists:</span>
         </>

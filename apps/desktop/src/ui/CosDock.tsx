@@ -12,16 +12,21 @@
 //   decision, 2026-11-30), the look questions (on the Build Map), and the Acknowledge and offer
 //   cards, the Build Map's own (`CosFoot`), with their own actions. A Confirm whose text this
 //   window doesn't know (the goal begun before a reload) opens the sheet.
-// - Also Run plan's Watch view's panel (ui/WalkWatch.tsx, `walkLink.cosPanel`).
+// - Also the Watch view's panel (after Go) (ui/WalkWatch.tsx, `walkLink.cosPanel`).
 // - **Leads:** each lead's newest report line, newest first. **Next:** the first Ready tickets (the
 //   supervisor's frontier).
-// - **Footer:** Tell the Chief of Staff… (fills the lead's composer; the user sends) and Map.
+// - **Footer:** Tell the Chief of Staff… (fills the lead's composer; the user sends), Map, and
+//   Change how it runs… (the two doors' customization after the start: team, architect, leeway;
+//   Apply sets Kaava's leeway, `set_cos_folder`, and fills the lead's composer with a short change,
+//   state/runDefaults.ts `changeText`: it takes effect at the lead's next turn, once the user sends).
 // - **Collapsed** to a thin strip with the Needs-you count, per project (kept in this browser).
 //   Collapsed, it reads the received state for the count and renders nothing else. No timer. Its
 //   opening and closing refit the terminals once (`actions.refit`).
 import type { JSX } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { RunsLink } from '../runs';
+import { DEFAULT_ROOT, rootOfGoal } from '../state/cosPrompts';
+import { changeText, DEFAULTS, type RunOpts } from '../state/runDefaults';
 import { acks, cosOf, goalOf, isAnswered, leadWords, LEEWAY_WORD, type CosGoal, type WaitTask } from '../state/cosView';
 import { modeWord } from '../state/permissionMode';
 import type { ProjectKey } from '../state/projects';
@@ -34,6 +39,7 @@ import { fill, leadTab, useCosWatch } from './cosFill';
 import { clockTime } from './names';
 import { CosFoot } from './Offers';
 import { Questions } from './Questions';
+import { RunOptions } from './RunOptions';
 import studioCss from './studio.css?inline';
 
 export interface DockProps {
@@ -99,6 +105,8 @@ export function CosDock(p: DockProps): JSX.Element {
   useCosWatch(store, project, folder);
   const cos = cosOf(store.cos.byProject.value.get(project));
   const [shut, setShut] = useState(kept);
+  // Change how it runs…: the options open (null: shut), from the current leeway.
+  const [change, setChange] = useState<RunOpts | null>(null);
   const collapsed = shut[project] === true;
   // Collapsing or opening changes the terminal's width: refit once (not at mount: the host does).
   const first = useRef(true);
@@ -216,6 +224,29 @@ export function CosDock(p: DockProps): JSX.Element {
           ))}
         </ul>
       </section>
+      {change && (
+        <section aria-label="Change how it runs" data-sec="change">
+          <h3>Change how it runs</h3>
+          <RunOptions value={change} set={setChange} open />
+          <p class="st-row">
+            <button
+              type="button"
+              class="btn btn-quiet"
+              onClick={() => {
+                const was = { ...DEFAULTS, leeway: level };
+                if (folder) runs?.send?.({ type: 'set_cos_folder', project: folder, folder: cosPlan.folder ? rootOfGoal(cosPlan.folder) : DEFAULT_ROOT, leeway: change.leeway });
+                fill(store, changeText(was, change), lead);
+                setChange(null);
+              }}
+            >
+              Apply
+            </button>
+            <button type="button" class="btn" onClick={() => setChange(null)}>
+              Cancel
+            </button>
+          </p>
+        </section>
+      )}
       <footer class="cdock-foot">
         <button type="button" class="btn btn-quiet" onClick={() => fill(store, '', lead)}>
           Tell the Chief of Staff…
@@ -223,6 +254,11 @@ export function CosDock(p: DockProps): JSX.Element {
         <button type="button" class="btn" onClick={openMap}>
           Map
         </button>
+        {!change && (
+          <button type="button" class="btn" data-change-run="" onClick={() => setChange({ ...DEFAULTS, leeway: level })}>
+            Change how it runs…
+          </button>
+        )}
       </footer>
     </aside>
   );

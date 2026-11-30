@@ -9,9 +9,11 @@
 //   "Kaava never runs mutating git", decided 2026-11-29), copies the plans into `docs/plans/` and
 //   the mockups into the Chief of Staff's `docs/cos/mockups/`, and adds it as a project. Nothing is
 //   committed.
-// - **Then:** Run plan… (the walkthrough, ui/Walkthrough.tsx) opens on the new project at its Plan
-//   step, the plans copied in already chosen; its Start opens the Claude tab there and sends the
-//   brief once Claude is ready (the user's click). Kaava types nothing here.
+// - **Door 1 (the two doors, 2026-11-30):** the button is **Go ▶**, with the run's defaults in one
+//   line (Smart, architect Opus, leeway Goal) and Customize… (ui/RunOptions.tsx). It needs a plan.
+//   Once the project is made, the run starts on that same click (ui/Walkthrough.tsx `go`): the
+//   lead's Claude tab opens there and the brief goes once Claude is ready (through its trust
+//   question, the walkthrough's hold), then the Watch view. The create itself is unchanged.
 //
 // No timer: a drop, a click or a reply moves it on.
 import type { JSX } from 'preact';
@@ -19,12 +21,13 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { listen } from '@tauri-apps/api/event';
 import { newProjectLink } from '../newProject';
 import { profilesLink } from '../profiles';
-import { openWalk } from '../walkthrough';
 import { createMsg, fileRefusal, hasMockups, joinPath, kindOf, nameProblem, parentOf, parseReply, PICKED_MAX_BYTES, plansOf, REFUSED, type CreateReply, type Dropped } from '../state/newProject';
+import { DEFAULTS, type RunOpts } from '../state/runDefaults';
 import type { Actions, Store } from '../state/store';
 import type { CloseReason } from './Popover';
 import { adoptCss } from './adopt-css';
 import { Icon } from './icons';
+import { RunOptions } from './RunOptions';
 import studioCss from './studio.css?inline';
 
 interface Props {
@@ -69,6 +72,7 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [opts, setOpts] = useState<RunOpts>(DEFAULTS);
   const filesNow = useRef(files);
   filesNow.current = files;
   const add = (got: Dropped[]): void => {
@@ -118,7 +122,8 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
     add(got);
   };
   const problem = nameProblem(name);
-  const ok = !problem && parent.trim().length > 0 && !busy;
+  const plans = files.some((f) => f.kind === 'plan');
+  const ok = !problem && parent.trim().length > 0 && plans && !busy;
   const create = (): void => {
     if (!ok || !profilesLink.send) return;
     setBusy(true);
@@ -127,8 +132,9 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
       waiting = null;
       setBusy(false);
       if (r.type === 'project_create_refused') return setRefused(`${REFUSED[r.reason] ?? r.reason}${r.detail ? `: ${r.detail}` : ''}.`);
-      // Then Run plan… on the new project, its plans chosen: its Start opens the Claude tab.
-      openWalk({ folder: r.path, plans: plansOf(r.files), mockups: hasMockups(r.files), step: 1 });
+      // Then the run, on this same Go: the lead's tab in the new folder, the brief once it is ready.
+      const c = { folder: r.path, name: name.trim(), plan: { kind: 'new' as const, plans: plansOf(r.files) }, ...opts, ...(hasMockups(r.files) ? { mockups: true } : {}) };
+      void import('./Walkthrough').then((m) => m.go(store, actions, c));
       onClose('done');
     };
     profilesLink.send(createMsg(parent, name, git, files));
@@ -184,13 +190,15 @@ export function NewProject({ store, actions, onClose }: Props): JSX.Element {
           {refused}
         </p>
       )}
+      {!plans && <p class="st-note">Add your plan (.md) to Go.</p>}
+      <RunOptions value={opts} set={setOpts} />
       <footer class="st-foot">
-        <span class="st-note">Then Run plan… opens with your plans: pick the team and Start.</span>
+        <span class="st-note">Go makes the project, opens Claude there and sends the plan once it is ready.</span>
         <button type="button" class="btn" onClick={() => onClose('escape')}>
           Cancel
         </button>
         <button type="button" class="btn btn-quiet" disabled={!ok} onClick={create}>
-          {busy ? 'Creating…' : 'Create'}
+          {busy ? 'Creating…' : 'Go ▶'}
         </button>
       </footer>
     </section>

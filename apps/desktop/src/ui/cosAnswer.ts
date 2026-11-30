@@ -104,7 +104,7 @@ export const roundKey = (lead: number, run: number, round: number, done: boolean
 
 /**
  * The goal's start for the lead's tab `lead`: its Chief of Staff lead record's `picked`, which the
- * sheet and Run plan… set to the goal's start. The `run` of its `roundKey`: the sheet, the dock and
+ * sheet and Go (the two doors) set to the goal's start. The `run` of its `roundKey`: the sheet, the dock and
  * the walkthrough's Watch view answer a round under one key, so a second click anywhere is refused.
  */
 export const leadRun = (store: Store, project: string, lead: number | undefined): number =>
@@ -112,7 +112,7 @@ export const leadRun = (store: Store, project: string, lead: number | undefined)
 
 /** Each goal's Confirm text (the spec and the tickets as agreed), by `lead#run`: kept where the goal began. */
 const confirms = new Map<string, string>();
-/** Keeps goal `run`'s Confirm text for the lead's tab `lead` (the sheet, Run plan…). */
+/** Keeps goal `run`'s Confirm text for the lead's tab `lead` (the sheet). */
 export const keepConfirm = (lead: number, run: number, text: string): void => void confirms.set(`${lead}#${run}`, text);
 /** The Confirm text kept for the lead's goal (undefined: not begun in this window). */
 export const confirmOf = (lead: number, run: number): string | undefined => confirms.get(`${lead}#${run}`);

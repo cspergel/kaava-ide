@@ -1,6 +1,6 @@
-// Run plan… (docs/plans/2026-11-30-run-plan-walkthrough.md): all the main bundle keeps of the
-// walkthrough. The sheet is its own lazy chunk (ui/Walkthrough.tsx), opened from the project row,
-// the empty screen, Start and the end of New project…; it reads `plan_found` through `take`.
+// The two doors (the user's ask, 2026-11-30: "2 entryways with customization after"): all the main
+// bundle keeps of them. The sheet is its own lazy chunk (ui/Walkthrough.tsx), opened from Start,
+// the empty screen, a project row's Run… and New project's Go; it reads `plan_found` through `take`.
 import type { ComponentType } from 'preact';
 import { signal } from '@preact/signals';
 import type { Actions, Store } from './state/store';
@@ -8,22 +8,20 @@ import type { Actions, Store } from './state/store';
 /** In `welcome.features`: the supervisor understands `plan_find`. */
 export const FEATURE_PLAN_FIND = 'plan_find';
 
-/** The walkthrough, open: on a folder (null: pick one), at a step, with New project's plans chosen. */
+/**
+ * The sheet, open on a folder (null: none picked yet). `view`: the two doors (`doors`), door 2 on
+ * the folder (`existing`); none: the folder's run (its Watch view), else door 2.
+ */
 export interface WalkOpen {
   folder: string | null;
-  /** New project's plans (`docs/plans/…`), the first preselected. */
-  plans?: readonly string[];
-  /** New project copied mockups into `docs/cos/mockups/`. */
-  mockups?: boolean;
-  /** The step to show (0 Project, 1 Plan, 2 Team, 3 How much it asks). */
-  step?: number;
+  view?: 'doors' | 'existing';
 }
 
-/** What lane (b)'s Chief of Staff panel takes, where the walkthrough's Watch view shows it. */
+/** What the Chief of Staff panel takes, where the Watch view shows it. */
 export type CosPanelProps = { store: Store; actions: Actions; project: string; folder: string };
 
 export const walkLink = {
-  /** The supervisor lists FEATURE_PLAN_FIND (set at each welcome); without it the Plan step uses the survey. */
+  /** The supervisor lists FEATURE_PLAN_FIND (set at each welcome); without it Use this plan… lists the survey's. */
   on: false,
   /** The chunk's reader of `plan_found` (set when it loads). */
   take: null as ((raw: string) => boolean) | null,
@@ -38,5 +36,5 @@ export const walkLink = {
   cosPanel: null as ComponentType<CosPanelProps> | null,
 };
 
-/** Opens the walkthrough (it closes nothing else). */
+/** Opens the sheet (it closes nothing else). */
 export const openWalk = (o: WalkOpen): void => void (walkLink.open.value = o);
