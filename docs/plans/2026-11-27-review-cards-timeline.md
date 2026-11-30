@@ -327,6 +327,18 @@ Measured in Task 0 (the baseline: the Spy plan's head with build/test facts) and
 - **Still to run (paused for the user):** V6 light (`reviewlag`, 1 run).
 - **Results:** `%TEMP%\kaava-remeasure\perf-newall` (`reviewbig`), `perf-x1all`, `perf-x1\c<k>` (the spawn lines).
 
+**Measured 2026-11-29 (evening round)** (main `e8a7424`, bin `perftest-e8a7424`, against `perftest-7b04cd3`; the method is in the Spy plan's Task 13, "Measured 2026-11-29 (evening round)"; `review` and `edits` in the X1 series with `-GitStats`, 2 rounds counted for `review` (round 2 noisy; the third stopped for the user)):
+
+| # | Case | Budget | `7b04cd3` | Head `e8a7424` | Verdict |
+|---|---|---|---|---|---|
+| V1 supervisor | `review` against `edits`, no card | ≤ +0.15 | 6.14 against 5.37: +0.77 | 7.28 (7.23-7.33) against 5.76 (5.74-5.77): **+1.53** | **FAIL** |
+| V1 UI | the same | +0.0 | 5.75 against 5.12: +0.63 (uiCdp +0.36) | 5.62 against 5.36: **+0.26** (uiCdp 5.98 against 5.46, **+0.52**) | **FAIL** |
+| V1 git spawns | per `review` run | the turn-end round once per burst | **8** `DiffNumstat`, **4** `LogCount` | **4** `DiffNumstat`, **2** `LogCount` in both runs (statuses 88, as `edits`) | **fixed** (`b9a25c6`): back to one round per burst |
+
+- **V1:** with its git reads halved, the head's `review` supervisor is still 1.5 points over `edits`, in both of its runs (7.23, 7.33). It looks like `collide` (the radar plan's X1): the supervisor higher with no extra git calls to explain it. This round ran no profiled pair to say which threads. Two rounds isn't enough to call it, but the head is above `7b04cd3` in both.
+- **Not reached this round:** V6 light (`reviewlag`) and V6 at its fixture (`reviewbig`: is cold now under 300 ms? and are the cached reopens 4, 4, 4, 4 by design, with the cache no longer kept past a close?).
+- **Results:** `%TEMP%\kaava-evening\perf-x1` (with each run's spawn lines in `state\supervisor.err`).
+
 **The K7 cap for this plan** is V12's row, after the K7 reset the user decided (2026-11-25): its own budget, lazy chunks for everything on demand.
 
 ---

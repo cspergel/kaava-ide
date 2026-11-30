@@ -242,6 +242,18 @@ Measured in Task 0 (the baseline: the Spy plan's head with the repo watcher) and
 - **Not done:** a profiled or ETW run to catch a burst. The 5 s thread sampler misses threads shorter than its gap, and ETW's CPU sampling (`wpr`) needs an elevated prompt this round doesn't have. With the git spawns ruled out, the next look is the radar's own thread at 1 s (the profiled pair's `-ThreadEvery 1`) on `collide` alone.
 - **Results:** `%TEMP%\kaava-remeasure\perf-x1all`, `perf-x1\c<k>\run-*\state\supervisor.err` (the spawn lines, kept).
 
+**Measured 2026-11-29 (evening round)** (main `e8a7424`, bin `perftest-e8a7424`, against `perftest-7b04cd3`; the method is in the Spy plan's Task 13, "Measured 2026-11-29 (evening round)"; `collide`, `edits` and `review` with `-GitStats`, 3 rounds for `collide` and `edits` (rounds 2 and 3 marked noisy; the third stopped for the user after them); `idlebanner` 2 rounds):
+
+| # | Case | Budget | `7b04cd3` | Head `e8a7424` | Verdict |
+|---|---|---|---|---|---|
+| X1 supervisor | `collide` against `edits` | ≤ +0.1 | 5.93 (5.25-6.70) against 4.97 (4.83-5.77): **+0.96**. With the re-measure round's 3: 6.32 against 4.90, +1.41 | **8.65** (5.53-9.88) against 5.77 (5.74-5.82): **+2.88** | **FAIL** |
+| X1 UI | the same, 8 banners up and static | ≤ +0.1 | 6.06 against 5.17: +0.89 (uiCdp +0.47) | 6.08 against 5.61: **+0.47** (uiCdp 5.92 against 5.58, **+0.34**) | **FAIL** |
+| X1 git spawns | per run, both cases | | **88** `Status`, 2 `Where`, 2 `CheckIgnore`, alike | the same in every run | |
+| X2 | `idlebanner`, 2 rounds (round 2 noisy) | 0 radar wakeups, 0 git spawns; UI 0 frames | radar 0, **0** git spawns, UI 0; 0.19-0.22 switches a second | radar **0**, **0** git spawns, UI **0** frames, recalcs, layouts and renders; 0.28-0.32 switches a second; 8 banners | **PASS** (the overnight round's 6 spawns are gone: `bdec888`) |
+
+- **X1:** the head's `collide` bursts again (9.88 and 8.65 in two of three rounds; 5.53 in the third). Its `edits` is steady (5.74-5.82), and the git calls are the same in both cases. On `7b04cd3` the gap is about +1 over six rounds. So what the radar plan's X1 measures here is real and above budget on both bins, larger on the head. It comes in bursts the git counts don't explain. The next look is still a 1 s profiled pair of `collide` alone (or ETW from an elevated prompt).
+- **Results:** `%TEMP%\kaava-evening\perf-x1`, `perf-x2`.
+
 ---
 
 ## 4. Protocol (additive; behind `welcome.features`)

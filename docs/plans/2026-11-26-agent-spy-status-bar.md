@@ -638,6 +638,26 @@ a folder deleted is `GONE`; a missing folder refused. Mutants killed: the filter
 - **A8's grid, the overnight diagnosis corrected:** the fix lane found the forced layouts are the frame's own (the same count under `whole`), and the grid's cost was each tile frame rebuilding all its rows after a one-line scroll (the bullet above). Its re-measure is in the "still to run" list.
 - **Still to run (paused for the user):** A8 `peekgrid` against `whole` (4 rounds, the two bins), its trace round, and K2 `idle` (1 round).
 
+**Measured 2026-11-29 (evening round)** (main `e8a7424`, the bin `perftest-e8a7424` built with the harness's identifier and `CARGO_INCREMENTAL=0`; "before" is `perftest-7b04cd3`; 17:09-19:32 EST, the user away; stopped when the user came back)
+- **The method is the re-measure round's:** one round at a time after three 10 s windows under 10 % CPU and the user idle 10 minutes; the bins alternated with the order flipped; the head's tools for both bins; the 15 s per-process sampler.
+- **One change:** a round now waits for quiet at most 8 minutes, then runs and is marked noisy. Other sessions on the PC kept the machine near 10 % most of the evening, so a strict 30 s under 10 % seldom came. The rounds marked noisy had others at 8-13 % on average (Python tools, Chrome, the RGB app); the quiet ones 6-7 %.
+- **The user came back at about 19:30,** during the X1 series' third round. The one run that saw input (86 events) was retried, not counted. I stopped the series there.
+- **Foreground:** 0 ms in front and 0 ms on a monitor in all 62 runs; 61 counted, the one with input retried.
+- **Not reached:** V6 light (`reviewlag`), C17 (`plantimeline`), K2 (`idle`), `reviewbig`, `smart4` / `smart40`, and the new `cmidle` (CM5).
+- **Results:** `%TEMP%\kaava-evening` (`perf-<series>\c<k>`, `perf-<series>\all`, `cpu-<series>.jsonl`, `series-<series>.log`).
+
+| # | Case | Budget | `7b04cd3` | Head `e8a7424` | Verdict |
+|---|---|---|---|---|---|
+| A8 (the grid) | `peekgrid` against `whole`, 4 rounds | UI ≤ +0.5; each tile ≤ 4 fps; 0 frames closed | UI 5.82 against 3.99: +1.83; uiCdp 5.59 against 4.17, +1.42 | UI **5.06** (4.68-5.72) against 4.25 (3.54-4.39): **+0.81**; uiCdp 5.52 against 4.10, **+1.42**. Each of 3 tiles **1.9-2.0** fps; **0** frames after the grid closed | **FAIL** (UI); tiles and close PASS |
+| K7 | `pnpm k7` | main JS ≤ **200** KB (the user's new cap); CSS ≤ 50 KB; each chunk within its cap | 186.72 | main JS **187.16**; CSS **46.29**; every chunk within its cap; near it: BuildMapGraph 4.97 / 5, Collision 4.99 / 5, TeamBuilder 9.76 / 10, cosFill 3.83 / 4, CosBoard 2.88 / 3 | **PASS** |
+
+- **A8's grid, against the overnight round:** the scroll fix (`65fc19b`, in both bins here) took the grid's cost from +2.73 (`8c98829`) to +1.83 / +0.81 by perf-sample; by the page's own CPU (uiCdp) it is +1.42 on both bins, still about 3 times the budget.
+- **A8's grid, what is left (the trace round, `perf-a8trace\c1`, 5 s each):** the renderer's main thread is **28.7 ms a second against 17.4** under `whole` (overnight: 30.4 against 15.0). Script is now small (`FunctionCall` 8.0 against 5.8 ms a second). The rest is the frame's own work, with more frames (27 a second against 23):
+  - paint 5.7 against 1.4 ms a second (`Paint` 203 a second);
+  - layerize and the compositing commit 2.4 against 0.8 ms a second (`PaintArtifactCompositor::Update` 7.4 a second against 4.2: the tiles' moving rows change the layer tree);
+  - style and layout 3.1 against 1.3 ms a second.
+  - So the next lever is the tiles' paint: each tile in its own composited layer that only translates when it scrolls (a stable `will-change: transform` host, so a scroll doesn't re-layerize), and fewer paints a frame.
+
 ---
 
 ## Size

@@ -50,7 +50,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { COS_CASES, COS_GOAL, COS_LEADS, cosFolderFiles, cosGraphMeasures, cosPlanMd, cosProbeLine, cosQuestionsText, cosReportLine, probeLead, G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
+import { COS_CASES, COS_GOAL, COS_LEADS, cmFolderFiles, cosFolderFiles, cosGraphMeasures, cosPlanMd, cosProbeLine, cosQuestionsText, cosReportLine, probeLead, G7_ORDERS, K4_LOAD, K4_ORDER, RUN_STRIP, SPY_CASES, W1_LOAD, gitSpawnsBetween, planVersions, runCheckMsg, statuslineInput, threadCpu, threadMeasures, w1RowNames, w1SaveBinders, w1Switches, buildPlanJson, cdpOwnedBy, claudeLikeText, countNodes, guardNext, guardRun, latencyFrom, metricDeltas, parseEcho, parseGuardLog, parseLoadSpec, parsePeek, parsePortOwners, probePair, probeRecord, startupMs, startupParts, summarize, supervisorOpenMs, switchMeasures, switchRate } from './ui-perf-lib.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [cmd, ...rest] = process.argv.slice(2);
@@ -860,7 +860,7 @@ async function drive(kase, out, f) {
     const cg = cosGraphMeasures(await page.evaluate(GRAPH));
     if (cg) Object.assign(M, { 'CS8.firstMs': cg.firstMs, 'CS8.nodes': cg.nodes, 'CS8.tickets': cg.tickets });
     result.leads = await page.evaluate(`[...document.querySelectorAll('.cg-leads li[data-state]')].map((l) => l.dataset.state)`);
-    if (kase === 'cosidle') {
+    if (kase === 'cosidle' || kase === 'cmidle') {
       await sleep(2000);
       const w = await window10s(page, 10);
       result.window = w;
@@ -1526,6 +1526,8 @@ else if (cmd === 'cosfolder') {
   const tickets = Number(f.tickets ?? 12);
   put('docs/BUILD-PLAN.md', cosPlanMd({ tickets }));
   for (const [rel, text] of Object.entries(cosFolderFiles({ tickets }))) put(rel, text);
+  // --changes 1 (cmidle, CM5): a change applied, its mockups, shot, record and frozen spec in place.
+  if (Number(f.changes ?? 0) > 0) for (const [rel, text] of Object.entries(cmFolderFiles())) put(rel, text);
   mkdirSync(path.join(project, ...COS_GOAL.split('/'), 'reports'), { recursive: true });
   console.log(JSON.stringify({ plan: 'docs/BUILD-PLAN.md', goal: COS_GOAL, leads: COS_LEADS, tickets }));
 }

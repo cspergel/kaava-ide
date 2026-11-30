@@ -550,6 +550,17 @@ The two lanes ran in parallel against CM-A0's contract and were merged together,
   - The real-Edge CM7 check (the Edge processes' connections during a capture are loopback only) is hands-on **H-CM 7**; the tests use a stand-in.
   - The joint items: the harness case `cmidle` (CM5), CM9's CDP marks, DESIGN §7d's change chip and Cancelled row, and the first test case of §8 as a fixture project.
 
+### Measured 2026-11-29 (evening round)
+
+- **CM5's harness case `cmidle`, added on the measuring branch (not run yet):** it uses `cosidle`'s load, with a change applied. `ui-perf.mjs cosfolder --changes 1` writes:
+  - `{root}/mockups/` with its `index.md` (a `kaava-mockups` block, one screen replaced) and two made-up mockups;
+  - `{root}/shots/` with a shot;
+  - the goal's `changes/C1.md` and `spec-revs/rev-1.md`.
+- **What the case measures:** the four more folders the `cos` watch looks at, with nothing changing. The Graph view is open and the page is left unfocused for 10 s: 0 frames wanted. Then the supervisor's switches are counted for 60 s (Wake `CM5`: `cos-watch` and `fs-watch-cos` 0 wanted).
+- **What it doesn't cover:** CM5's change sheet open with 3 staged files, the overlay and the Look row. The case covers the watched folders, not those surfaces.
+- **Tests:** `ui-perf-lib.test.mjs` passes, and `COS_CASES` now includes `cmidle`.
+- **Not run:** the evening round stopped for the user before it. K7 (`pnpm k7`, main `e8a7424`) passes for CM12's chunks: CosChange 2.94 / 5, CosChanges 2.40 / 3, MockupCompare 4.03 / 5, mockups 4.86 / 6, mockupText 1.05 / 6, lookcompare 0.61 / 6.
+
 ## Risks
 
 - **The lead doesn't follow the order** (it edits the spec before the `change_plan` waits): shown as a mismatch (a spec rev newer than an unacknowledged `change_plan`), never blocked or undone.

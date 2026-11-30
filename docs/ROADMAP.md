@@ -114,6 +114,21 @@ Built on main, before their gates and hands-on rounds. Each plan's "As built" no
   - Phase 1's (`docs/hands-on/phase1.md`);
   - the Spy's H3, the tour's O4 and the forecaster's H-U2;
   - **H-V2** (review cards), **H-X2** (the radar, including whether Interrupt's lone Esc works under ConPTY with the real Claude) and **H-M1** (the controller). The steps are in `docs/hands-on/features-2026-11-26.md`.
+- **The evening round: part done 2026-11-29 on `e8a7424`** ("before" `7b04cd3`; stopped at 19:30 when the user came back; 0 ms in front and on a monitor, the one run with input retried). Sections "Measured 2026-11-29 (evening round)" in the Spy, radar, review and change-requests plans.
+  - **Pass:**
+    - X2 with a banner: 0 git spawns, radar 0, UI 0 (`bdec888`);
+    - K7: main JS 187.16 / 200;
+    - V1's git reads back to 4 `DiffNumstat` + 2 `LogCount` a run (`b9a25c6`);
+    - A8's tiles at 2 fps, 0 frames after close.
+  - **Fail:**
+    - **A8's grid UI:** +0.81 (uiCdp +1.42), against +2.73 overnight. What's left is paint (5.7 against 1.4 ms a second), layerizing (2.4 against 0.8) and layout in the tiles' frames; script is small now.
+    - **X1:** supervisor +2.88 (bursts of 8.65 and 9.88 in 2 of 3 runs, with the same 88 statuses as `edits`); UI +0.47.
+    - **V1:** supervisor +1.53, UI +0.26 (uiCdp +0.52), 2 rounds.
+  - **Not reached:**
+    - V6 light and V6 at its fixture (`reviewbig`);
+    - C17 and K2;
+    - SM1 (`smart4` / `smart40`, with the rail cap and `spy_batch`);
+    - CM5 (`cmidle`, added to the harness on the measuring branch).
 - **The re-measure round: part done 2026-11-29 on `7b04cd3`** (after the X2, A1 and A8 fix lanes and the harness gaps; "before" `8c98829`). Each affected plan has its "Measured 2026-11-29 (re-measure round)" section; the method is the Spy plan's Task 13. It paused at 09:40 when the user came back: 0 ms in front and on a monitor, the one run with input not counted.
   - **Pass:** A1 UI (−0.27; uiCdp +0.22), K7 (main JS 186.72 / 190; CosBoard 3.00 / 3 at its cap), CS6 supervisor (0.00 against `cosbase`), CS6 UI shown, CS8 at 60 tickets (first render 2.0 ms, re-render 1.3 ms, 460 nodes), CS9 (board p95 123 ms; questions panel 11 ms), SM1's wakeups (level from 4 to 40 subagents), V6's fixture's shell (1.6 ms) and cached opens (2.2 ms).
   - **Fail:**

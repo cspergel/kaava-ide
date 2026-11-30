@@ -103,6 +103,10 @@
              The Build Map opened on its chip shows the Graph view (CS8: its kaava:cosgraph first
              render); the page left unfocused 10 s (0 frames wanted), then the supervisor's switches
              as idlewake counts them (Wake CS5: 0 cos wakeups)
+    cmidle   the change-requests plan's CM5: cosidle's load with a change applied (ui-perf.mjs cosfolder
+             --changes 1: mockups\ with its index, shots\, the goal's changes\C1.md and spec-revs\),
+             nothing changing; the Graph view open, the page 10 s unfocused, then the supervisor's
+             switches (Wake CM5: 0 cos wakeups with the four more folders watched)
     cosrun   CS6: cosidle's load with the 3 stand-in leads appending a report line a minute
              (ui-perf.mjs cosleads, beside the run: no Claude); the UI's and the supervisor's CPU with
              the Graph view shown, then with the board closed (CS8: its re-renders)
@@ -299,7 +303,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH = (Join-
 # `-File` hands a comma list over as one string.
 $Case = @($Case | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Bin = @($Bin | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cosrun', 'cosbase', 'cos60', 'coslag', 'smart4', 'smart40') -notcontains $c) { throw "unknown case $c" } }
+foreach ($c in $Case) { if (@('g7', 'idle', 'whole', 'signals', 'spy', 'collide', 'edits', 'usage', 'review', 'radarlag', 'usagelag', 'reviewlag', 'buildmap', 'statuslag', 'runidle', 'spyrun', 'spyrunstrip', 'spyrunoff', 'reviewcard', 'reviewscrub', 'reviewbig', 'idlebanner', 'peekgrid', 'plantimeline', 'echopeek', 'splitc', 'splitf', 'split3c', 'split3f', 'split4c', 'split4f', 'floodone', 'projects', 'storm', 'stormheld', 'stormq', 'typical', 'echo', 'bundle', 'shots', 'startup', 'idlewake', 'binders', 'cosidle', 'cmidle', 'cosrun', 'cosbase', 'cos60', 'coslag', 'smart4', 'smart40') -notcontains $c) { throw "unknown case $c" } }
 
 function Build-Bin {
   if (-not $Label) {
@@ -747,6 +751,9 @@ $loads = @{
   # CS5, CS6: 3 stand-ins at their prompt in one project with the Chief of Staff's v2 plan and goal
   # folder (Cos: ui-perf.mjs cosfolder); cosrun's stand-in leads append a line every CosLeads s.
   cosidle  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; Wake = 'CS5' }
+  # CM5: cosidle's load with a change applied (cosfolder --changes 1: mockups\, shots\, the goal's
+  # changes\ and spec-revs\, the cos watch's four more folders), nothing changing; the switches after.
+  cmidle   = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; CosChanges = $true; Wake = 'CM5' }
   cosrun   = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true; CosLeads = 60 }
   # CS6's baseline: cosrun's load with no lead reporting.
   cosbase  = @{ Spec = 'claude-session:3'; Sessions = 3; Wait = 8; StandIn = 'claude-transcripts'; ClaudeDir = $true; StandInArgs = '--idle-after 5'; Folders = @('cosp'); Cos = $true }
@@ -1007,6 +1014,7 @@ function Invoke-UiRun([string]$binDir, [string]$label, [string]$kase, [int]$roun
       if ($L.Plan) { $planFile = Join-Path $folders[0] 'docs\BUILD-PLAN.json'; node $driver plan $planFile | Out-Null }
       # The Chief of Staff cases: its v2 plan (cos60: of 60 tickets) and goal folder (no report file yet).
       $cosTickets = if ($L.CosTickets) { @('--tickets', "$($L.CosTickets)") } else { @() }
+      if ($L.CosChanges) { $cosTickets += @('--changes', '1') }
       if ($L.Cos) { "  cos: " + (node $driver cosfolder $folders[0] @cosTickets) }
     }
     # collide, edits, review: the sessions in the scratch repository's 2 worktrees in turn (4 each).

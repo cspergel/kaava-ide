@@ -732,7 +732,29 @@ export function webviewKind(commandLine) {
  * (CS9: a report line to the board, a questions block to the panel) and Smart mode's smart4 and
  * smart40 (SM1: 3 leads with 4 and 40 stand-in subagents each, every lead reporting its spawns).
  */
-export const COS_CASES = { cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1' };
+export const COS_CASES = { cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1', cmidle: 'CM5' };
+
+/**
+ * The change-requests plan's CM5 (cmidle): what the `cos` watch's four more folders hold once a
+ * change has been applied (§3): `{root}/mockups/` (its index and two made-up mockups, one replaced),
+ * `{root}/shots/` (a shot), and the goal's `changes/C1.md` and `spec-revs/rev-1.md`, nothing changing.
+ * Paths relative to the project; the bytes made up (an image's are not a real image).
+ */
+export function cmFolderFiles() {
+  const root = COS_GOAL.split('/').slice(0, -1).join('/');
+  const index = { v: 1, mockups: [
+    { screen: 'themes', file: 'mockups/2026-11-29-themes.png', added: '2026-11-29', change: 'C1', source: 'chatgpt', supersedes: 'mockups/2026-11-28-themes.png' },
+    { screen: 'themes', file: 'mockups/2026-11-28-themes.png', added: '2026-11-28', superseded_by: 'mockups/2026-11-29-themes.png' },
+  ] };
+  return {
+    [`${root}/mockups/index.md`]: `# Mockups (made up)\n\n\`\`\`kaava-mockups\n${JSON.stringify(index, null, 1)}\n\`\`\`\n`,
+    [`${root}/mockups/2026-11-29-themes.png`]: 'made-up image bytes, new\n',
+    [`${root}/mockups/2026-11-28-themes.png`]: 'made-up image bytes, old\n',
+    [`${root}/shots/themes.T01.20261129-1200.png`]: 'made-up shot bytes\n',
+    [`${COS_GOAL}/changes/C1.md`]: '---\nid: C1\nat: 2026-11-29T14:02:00Z\nkind: look\nrev: 2\nstate: applied\n---\n## Request\nMade up.\n',
+    [`${COS_GOAL}/spec-revs/rev-1.md`]: '# Spec (made up, rev 1)\n',
+  };
+}
 
 /** The stand-in leads (the plan's 3 leads), each owning a third of the tickets. */
 export const COS_LEADS = ['kaava-supervisor-lead', 'kaava-desktop-lead', 'kaava-docs-lead'];

@@ -1046,7 +1046,7 @@ describe("the Chief of Staff's cases (CS5, CS6, CS8)", () => {
     expect(cosGraphMeasures([{ name: 'kaava:cosgraph', duration: 31.24, detail: { nodes: 700, tickets: 60 } }, { name: 'kaava:cosgraph', duration: 4 }, { name: 'kaava:cosgraph', duration: 9.06 }])).toEqual({ firstMs: 31.2, rerenders: 2, rerenderMaxMs: 9.1, nodes: 700, tickets: 60 });
   });
   it('the cases are known to ui-perf.ps1 and the driver, with stand-in leads only (no real Claude)', () => {
-    expect(COS_CASES).toEqual({ cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1' });
+    expect(COS_CASES).toEqual({ cosidle: 'CS5', cosrun: 'CS6', cosbase: 'CS6', cos60: 'CS8', coslag: 'CS9', smart4: 'SM1', smart40: 'SM1', cmidle: 'CM5' });
     for (const c of Object.keys(COS_CASES)) {
       expect(ps1).toMatch(new RegExp(`'${c}'[,)]`));
       expect(ps1).toMatch(new RegExp(`^  ${c} +=? ?@\\{[^\\n]*Cos = \\$true`, 'm'));
