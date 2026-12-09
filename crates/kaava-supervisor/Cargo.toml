@@ -2,6 +2,7 @@
 name = "kaava-supervisor"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 # Checks the vendored ConPTY and copies it next to every binary (see build.rs).
 build = "build.rs"
 

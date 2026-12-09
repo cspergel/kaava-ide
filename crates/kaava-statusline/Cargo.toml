@@ -2,6 +2,7 @@
 name = "kaava-statusline"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 # The opt-in status-line command (the quota forecaster plan, §2.3 and Task 3): Claude Code runs it,
 # it writes a whitelist of numbers from its stdin for Kaava, and it keeps the user's own status line

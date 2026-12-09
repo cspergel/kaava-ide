@@ -2,8 +2,7 @@
 name = "kaava-bridge"
 version.workspace = true
 edition.workspace = true
-# GPLv3, as the app (docs/plans/2026-11-27-phone-companion.md, CP14).
-license = "GPL-3.0-or-later"
+license.workspace = true
 
 # The phone companion's PC side (the plan's §2.9, Task 5): started by the supervisor only while
 # Phone is on. Its crates were in the lock (hyper, hyper-util, http-body-util came with reqwest;
