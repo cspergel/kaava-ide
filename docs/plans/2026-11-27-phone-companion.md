@@ -1,5 +1,7 @@
 # The phone companion: design plan
 
+> **Licence update (2026-12-08):** the whole kaava-ide repository, including the bridge, the PWA and the relay, is MIT-licensed (see `LICENSE`). Earlier drafts of this plan said GPLv3.
+
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. The free part (Tasks 1–12) is planned to task level. The Pro part (Tasks R1–R6) is planned to task level too, but waits for the user's Pro decision (question 1).
 
 **Goal:** the whole workspace on the user's phone. One screen shows every project and session (Needs you, Done, Working), the review cards (read them, Approve), the collisions, the quota meter and read-only Peek frames of any tab. The phone can take a few actions, each a visible tap that you confirm:
@@ -34,7 +36,7 @@ The documents this builds on:
 - `apps/desktop/src/state/status.ts`: the status model, pure TypeScript. The phone runs the same file.
 - `docs/research/2026-11-24-claude-terminal-signals.md` §2: Claude Code draws the Remote Control link on screen as an **OSC 8 hyperlink** (seen with the user's `remoteControlAtStartup`). The headless engine keeps hyperlinks (`engine/cold.rs`, `engine/snapshot.rs`).
 - `docs/research/2026-11-25-persistence-privacy.md` (**P**): P1–P7, sealing.
-- The user's notes: open source and Pro (GPLv3 app; the paid part is a hosted service; never resell or proxy model access), Windows first, speed and parity as gates, estimates in agent hours, the plugin-cost warning before any real-Claude test.
+- The user's notes: open source and Pro (MIT app; the paid part is a hosted service; never resell or proxy model access), Windows first, speed and parity as gates, estimates in agent hours, the plugin-cost warning before any real-Claude test.
 
 **The hard rules** (the user's, and the plans above):
 - **Never through the user's subscriptions.** The companion carries Kaava's own messages only. It never carries, proxies or resells model access: no Claude API traffic, no Remote Control traffic. "Open in Claude" opens claude.ai's own link in the phone's own browser or app.
@@ -103,7 +105,7 @@ Orca (stablyai/orca, MIT) has a mobile companion in beta. These notes come from 
   - The supervisor's headless engine sees each OSC 8 hyperlink as it is drawn. A link that matches Remote Control's shape (strictly: `https`, host `claude.ai`, a `/code/` path; the exact shape is confirmed by H-P1) is kept for that session and sent as `remote_link`.
   - The link is kept sealed with the session's rows (P2), so an ended or lost session still offers it: the user's observation that claude.ai keeps the conversation.
   - A session with no link says "Remote Control isn't on for this session. Turn it on in Claude (`/remote-control`) on the PC." Kaava doesn't turn it on (the hard rule).
-- **CP14. Open source plus Pro.** The app, the bridge and the PWA are GPLv3 and complete without the relay. The hosted relay is the paid part. The relay's code is published under the same license and can be self-hosted (question 2).
+- **CP14. Open source plus Pro.** The app, the bridge and the PWA are MIT and complete without the relay. The hosted relay is the paid part. The relay's code is published under the same license and can be self-hosted (question 2).
 
 ## 2. Design
 
@@ -235,7 +237,7 @@ Every action takes two taps (the button, then the sheet's named button). It need
 
 ### 2.9 The PC side: the bridge and the protocol subset
 
-**`kaava-bridge.exe`** (`crates/kaava-bridge`, GPLv3):
+**`kaava-bridge.exe`** (`crates/kaava-bridge`, MIT):
 - Started by the supervisor when Phone turns on, with its arguments on the command line (the endpoint file's path and the state folder). It is restarted at most 3 times in 10 minutes after a crash, then reports an error in Customize. Stopped when Phone turns off.
 - It reads `supervisor.json`, says `hello { token, role: "bridge" }`, and keeps one supervisor connection. It subscribes only to what a connected phone is looking at, plus the trigger feed when push is on.
 - It serves the PWA's files (built into the binary) and the Noise channel on one loopback port, holds the device list, sends push, and coalesces.
@@ -292,7 +294,7 @@ Binary output frames are never forwarded, and nothing else is.
 
 ### 2.11 The relay (Pro)
 
-- **What it is:** a small server (`crates/kaava-relay`, GPLv3, self-hostable: one binary or container). It does **rooms**: a PC's routing id and its devices' ids. Each side connects out over WSS. It forwards opaque frames between them and tells a phone when the PC's side is offline.
+- **What it is:** a small server (`crates/kaava-relay`, MIT, self-hostable: one binary or container). It does **rooms**: a PC's routing id and its devices' ids. Each side connects out over WSS. It forwards opaque frames between them and tells a phone when the PC's side is offline.
 - **The account is on the PC only.** You sign in once in Customize → Phone (email link or passkey). The PC then mints each device's routing credential and gives it to the phone over the paired channel, so the phone never signs in. Revoke on the PC revokes the credential at the relay too.
 - **What it stores and sees:** CP10. It has no content and no key, and can't link a frame to a session.
 - **The code-origin caveat** (said in the opt-in text and the risks): a phone that loads the PWA from the static host trusts that host for its code, as with any web app. The host is kept separate from the relay. The build is reproducible, and each release's hashes are published, so a changed file can be detected. Tailscale users can install the app from their own PC and still use the relay when away (the cached app connects to the relay).
@@ -433,7 +435,7 @@ The rest is the supervisor's own `ClientMsg` and `ServerMsg` JSON, so `apps/phon
 #### Task 5 as built (2026-11-27, lane P-B)
 
 - **The lifecycle** (`kaava-supervisor/src/bridge_host.rs`): the setting **`phone`** (`on` | `off`, in `set_setting`'s allow-list and sent in `state`; refused for the bridge's own role) starts or stops `kaava-bridge.exe`, found beside the supervisor's executable. Off is nothing: no process, task, thread or port. At start the supervisor starts it only if `phone` was left `on`. Its argv is fixed, `--state <state folder>`; stdin is a pipe the supervisor holds, stdout and stderr null, `CREATE_NO_WINDOW`. Stopped by closing that pipe (the bridge exits at EOF, so it also ends with a crashed supervisor), then killed by its handle after 2 s; stopped with the supervisor. A crash is restarted at most 3 times in 10 minutes, then Phone pauses with "kaava-bridge stopped 4 times in 10 minutes" (`BridgeHost::failed`, for Customize in Task 11) until it is turned on again. tokio's `process` feature is added to the supervisor (no new crate).
-- **The bridge** (`crates/kaava-bridge`, GPLv3): one current-thread runtime; listens on **127.0.0.1 only** (`--port`, 0 by default until Task 7 fixes one for Tailscale Serve) and writes `bridge.json` (`pid`, `port`) to the state folder. One port serves the PWA's files (a placeholder `index.html` until lane P-D's app, with a strict CSP, `nosniff`, `no-referrer`) and `/channel`, a WebSocket of channel frames (a page's `Origin` must name the host it was sent to; at most 4 phones; frames at most 65 535 bytes).
+- **The bridge** (`crates/kaava-bridge`, MIT): one current-thread runtime; listens on **127.0.0.1 only** (`--port`, 0 by default until Task 7 fixes one for Tailscale Serve) and writes `bridge.json` (`pid`, `port`) to the state folder. One port serves the PWA's files (a placeholder `index.html` until lane P-D's app, with a strict CSP, `nosniff`, `no-referrer`) and `/channel`, a WebSocket of channel frames (a page's `Origin` must name the host it was sent to; at most 4 phones; frames at most 65 535 bytes).
 - **The channel is behind a trait** (`channel.rs`: `Channel { open, seal, ready }`, `ChannelKind`). The default, `noise`, is `NotBuilt` until Task 6: every `/channel` connection gets 503, while the app's files are still served. **The plaintext channel is test-only:** it exists only with the `test-plaintext` feature and debug assertions. A release build started with `--channel plaintext-test` exits 2 ("for tests only") before it listens. `tests/release_refuses_plaintext.rs` builds the release binary with the feature on to prove it.
 - **The relay** (`relay.rs`, pure; `phone.rs` runs it): `hello_phone` first. Another version gets `phone_refused` (`update_pc` if the phone is newer, `reload_app` if older), then the channel closes. Then **one supervisor connection per phone** with `role: "bridge"`, opened at its hello and closed with it. While no phone is connected there is no connection and no subscription. This differs from §2.9's one shared connection: it gives the same zero cost with no fan-out to keep. Without a supervisor, the welcome lists no features.
   - **Reads** go on as they are. `load_state` is always the desktop's. Peek runs at 2 fps by default, 4 at most, one session at a time.
@@ -911,7 +913,7 @@ Hosting, the domain, the deploy, and the real phone on cellular data with no Tai
 Each has a recommended answer. The plan follows it until told otherwise.
 
 1. **Pro pricing.** *Yours to set.* The plan assumes one flat monthly price per account, with no per-device or per-message metering, because metering would make the relay count and keep more. Build the relay only after the free path has been in use for a while.
-2. **Is the relay self-hostable?** *Recommended: yes.* Publish its code under the app's GPLv3 as one binary or container. What's paid is the hosted convenience. It costs little, because the relay holds nothing worth protecting. It's also the best proof that the relay can't read anything.
+2. **Is the relay self-hostable?** *Recommended: yes.* Publish its code under the app's MIT licence as one binary or container. What's paid is the hosted convenience. It costs little, because the relay holds nothing worth protecting. It's also the best proof that the relay can't read anything.
 3. **Tailscale as the recommended free path,** with Kaava showing the `tailscale serve` command to copy, or running it only on your click. *Recommended: yes.* It gives a real HTTPS certificate, goes direct on your Wi-Fi, and needs no Kaava server. Its cost is a Tailscale account and machine names in the public certificate logs, which the pairing sheet states.
 4. **Plain LAN without Tailscale only in a later native app.** *Recommended: yes.* A browser can't run the app securely from a bare LAN address.
 5. **The bridge as a separate process,** started by the supervisor only while Phone is on, with the subset enforced by the supervisor. *Recommended: yes.* Off is then truly zero, and the network code stays out of the supervisor.

@@ -58,7 +58,7 @@ Sessions must behave exactly as if started from Windows Terminal, so everything 
 
 ## Conventions for every task
 
-- All paths are relative to the repo root `C:\Users\drcra\Documents\Coding Projects\kaava-IDE`.
+- All paths are relative to the repo root `C:\Users\<user>\Documents\Coding Projects\kaava-IDE`.
 - Shell is PowerShell. If `cargo` is not found in a fresh tool shell, prefix with `$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path";`.
 - Tests must earn their pass: assert on real output of the unit for inputs that matter, include a boundary and a failing case. Never assert on a value you constructed yourself.
 - PTY tests are Windows-only by nature (they launch `cmd.exe` / `powershell.exe`); that is fine — Windows is the only target.
