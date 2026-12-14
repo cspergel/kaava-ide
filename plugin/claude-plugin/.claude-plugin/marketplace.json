@@ -1,0 +1,11 @@
+{
+  "name": "kaava",
+  "owner": { "name": "Kaava Terminal" },
+  "plugins": [
+    {
+      "name": "kaava-events",
+      "source": "./kaava-events",
+      "description": "Tells Kaava Terminal what Claude Code and its agents are doing (on this PC only)."
+    }
+  ]
+}

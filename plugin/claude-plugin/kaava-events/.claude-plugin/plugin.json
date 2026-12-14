@@ -1,0 +1,5 @@
+{
+  "name": "kaava-events",
+  "version": "0.1.0",
+  "description": "Tells Kaava Terminal what Claude Code and its agents are doing: names and ids, on this PC only. It does nothing outside a Kaava Terminal tab."
+}
