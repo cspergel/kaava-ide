@@ -49,6 +49,8 @@ async fn the_hook_brings_the_conversation_and_a_clear_moves_the_link() {
     unsafe {
         std::env::set_var("KAAVA_CLAUDE_CONFIG_DIR", &claude);
         std::env::set_var("KAAVA_HOOKS", "1");
+        // A Claude tab Kaava starts runs the fake (the last step).
+        std::env::set_var("KAAVA_CLAUDE_PATH", &fake);
     }
     common::bundled_conpty();
     let (port, manager, server) = serve(&dir.path().join("state")).await;
@@ -82,6 +84,20 @@ async fn the_hook_brings_the_conversation_and_a_clear_moves_the_link() {
     c.input(id, "exit\r").await;
     w.expect(|m| matches!(m, ServerMsg::Link { session_id, link } if *session_id == id && link.state == LinkState::NotLinked)).await;
     w.expect(|m| matches!(m, ServerMsg::Hook { session_id, hook } if *session_id == id && hook.turn == Turn::Ended)).await;
+
+    // A Claude tab Kaava started (the fake is the tab's own process): it asks, then its process
+    // ends. Must fail without record_exit's claude_ended: the ask would stay open forever.
+    c.send(&ClientMsg::Spawn { program: Program::Claude, cwd: Some(work.to_string_lossy().into_owned()), cols: 160, rows: 30, profile: None, command: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let lead = session.session_id;
+    c.attach(lead).await;
+    c.output_until(lead, "fake-claude ready ").await;
+    c.input(lead, "hook PermissionRequest Bash\r").await;
+    w.expect(|m| matches!(m, ServerMsg::Hook { session_id, hook } if *session_id == lead && !hook.asks.is_empty())).await;
+    c.input(lead, "exit\r").await;
+    tokio::time::timeout(Duration::from_secs(5), w.expect(|m| matches!(m, ServerMsg::Hook { session_id, hook } if *session_id == lead && hook.asks.is_empty() && hook.turn == Turn::Ended)))
+        .await
+        .expect("the process's end closes its asks");
 
     manager.kill_all();
     server.abort();

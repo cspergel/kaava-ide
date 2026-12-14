@@ -668,19 +668,25 @@ mod tests {
     /// total, which then starved every later result.
     #[test]
     fn forgotten_agents_give_their_bytes_back_and_the_cap_is_hard() {
+        // 256 agents start; the first to start finishes with a result (held); one more starts:
+        // the cap forgets that finished one, result and all. Its bytes must leave the total.
         let mut b = HookBook::new();
-        for i in 0..300u64 {
-            let mut stop = agent(ev("SubagentStop"), &format!("a{i}"));
-            stop.result = Some("r".repeat(10).into());
-            stop.result_bytes = 10;
-            b.apply(1, &stop, i);
+        for i in 0..AGENTS_MAX as u64 {
+            b.apply(1, &agent(ev("SubagentStart"), &format!("a{i}")), i);
         }
-        let held: usize = (0..300).filter_map(|i| b.report(1, Some(&format!("a{i}"))).result).map(|r| r.len()).sum();
-        assert_eq!(b.result_bytes(), held);
+        let mut stop = agent(ev("SubagentStop"), "a0");
+        stop.result = Some("r".repeat(10).into());
+        stop.result_bytes = 10;
+        b.apply(1, &stop, 1000);
+        assert_eq!(b.result_bytes(), 10);
+        b.apply(1, &agent(ev("SubagentStart"), "late"), 1001);
+        assert_eq!(b.report(1, Some("a0")).result, None, "a0 was forgotten");
+        assert_eq!(b.result_bytes(), 0, "its bytes left the total");
+        // Never-stopped agents are capped too.
         for i in 0..300u64 {
             b.apply(2, &agent(ev("SubagentStart"), &format!("w{i}")), i);
         }
-        assert!(b.agents_now(2).len() <= AGENTS_MAX, "never-stopped agents are capped too");
+        assert!(b.agents_now(2).len() <= AGENTS_MAX);
     }
 
     #[test]

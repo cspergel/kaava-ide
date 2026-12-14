@@ -269,8 +269,14 @@ async fn a_shell_tabs_claude_hooks_reach_the_client_as_that_tabs_state() {
     let _ = outside.wait();
     let _ = other;
 
-    // Off again: it stops listening and forgets.
+    // Off again: it stops listening and forgets; each tab's watchers get an empty, newer state
+    // first (must fail without it: a client would keep showing the last asks).
+    watcher.take_passed();
+    c.input(id, "hook PermissionRequest Bash\r").await;
+    let held = state_where(&mut watcher, id, |s| !s.asks.is_empty()).await;
     c.send(&ClientMsg::SetSetting { key: "agent_hooks".into(), value: "off".into() }).await;
+    let emptied = state_where(&mut watcher, id, |s| s.seq > held.seq).await;
+    assert!(emptied.asks.is_empty() && emptied.conversation.is_none(), "{emptied:?}");
     let ServerMsg::HooksStatus(s) = watcher.expect(|m| matches!(m, ServerMsg::HooksStatus(_))).await else { unreachable!() };
     assert!(!s.on && !s.listening);
     c.send(&ClientMsg::AgentReport { session_id: id, agent: Some("a1".into()) }).await;
