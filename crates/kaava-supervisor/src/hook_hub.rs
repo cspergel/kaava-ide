@@ -2,8 +2,14 @@
 //! intake's start and stop, the chain check (D8), the rate cap, the book, and the connections that
 //! watch it, each told a tab's state at most 4 times a second.
 //!
-//! - **Off** (the default, D5): no listener, no thread, no variables in a tab, and every message
-//!   still understood (`hooks_status` says off). Turning it off empties the book.
+//! - **Off** (the default, D5): until it is first turned on, no listener, no thread, no variables
+//!   in a tab, and every message still understood (`hooks_status` says off). Turned off after that,
+//!   the port stays this run's and refuses every request (a tab that kept the variables never posts
+//!   to another program on a freed port), each watcher is sent an empty newer state, and the book
+//!   is emptied.
+//! - **The chain check guards against accidents, not malice:** the forwarder reports its own pid,
+//!   which a program with the token could fake. It keeps a VS Code or another terminal started from
+//!   a tab from posting as the tab.
 //! - **On:** the intake listens; each tab spawned from now on gets `KAAVA_SESSION_ID`,
 //!   `KAAVA_HOOK_PORT` and `KAAVA_HOOK_TOKEN`. A later "on" in the same run keeps the token and
 //!   the port when it is still free, so tabs that kept the old variables work again.
@@ -33,7 +39,7 @@ use crate::{
 };
 
 /// The plugin version this supervisor ships (kaava-hook's `VERSION`, `plugin.json`'s).
-pub const SHIPPED: &str = "0.1.0";
+pub const SHIPPED: &str = "0.1.1";
 /// A tab's states go out at most this often.
 pub const PACE: Duration = Duration::from_millis(250);
 /// The rate cap, per tab: past [`SOFT`] events a second the ones that change no state are
@@ -127,8 +133,10 @@ pub struct HookHub {
     /// (tab, agent id): [`FILES_SEEN`] at most each.
     touched: Mutex<HashMap<(SessionId, String), HashSet<String>>>,
     /// Each agent's tokens, by its id, then by message (a message is written as several records:
-    /// counted once, its largest).
+    /// counted once, its largest); the agents in the order they were first counted (the oldest is
+    /// forgotten past [`AGENTS_COUNTED`]).
     tokens: Mutex<HashMap<String, HashMap<String, u64>>>,
+    tokens_order: Mutex<std::collections::VecDeque<String>>,
 }
 
 /// Files counted per agent from the Spy's records.
@@ -138,6 +146,12 @@ const MESSAGES_SEEN: usize = 4096;
 /// Agents whose tokens are counted.
 const AGENTS_COUNTED: usize = 1024;
 
+/// A lock that a panic elsewhere never poisons for good: the book and the hub's state stay usable
+/// (every rule leaves them whole between statements).
+fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Unix ms now.
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -145,7 +159,7 @@ fn now_ms() -> u64 {
 
 impl HookHub {
     pub fn new() -> Arc<Self> {
-        Arc::new_cyclic(|me| HookHub { me: me.clone(), inner: Mutex::default(), wake: Condvar::new(), book: Mutex::new(HookBook::new()), sessions: OnceLock::new(), touched: Mutex::default(), tokens: Mutex::default() })
+        Arc::new_cyclic(|me| HookHub { me: me.clone(), inner: Mutex::default(), wake: Condvar::new(), book: Mutex::new(HookBook::new()), sessions: OnceLock::new(), touched: Mutex::default(), tokens: Mutex::default(), tokens_order: Mutex::default() })
     }
 
     /// The session manager it asks (once).
@@ -158,106 +172,127 @@ impl HookHub {
     }
 
     pub fn is_on(&self) -> bool {
-        self.inner.lock().unwrap().on
+        lk(&self.inner).on
     }
 
     /// The setting: on starts the intake (keeping this run's token and port when it can), off
     /// stops it and empties the book. Every watcher is told the new status.
     pub fn set_on(&self, on: bool) {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = lk(&self.inner);
         if st.on == on {
             return;
         }
         st.on = on;
-        let gone = if on {
-            let token = st.token.get_or_insert_with(hook_intake::new_token).clone();
-            let handler: Arc<dyn hook_intake::Handler> = Arc::new(Taker(self.me.clone()));
-            match HookIntake::start(st.port, token, handler) {
-                Ok(i) => {
-                    st.port = Some(i.port());
-                    st.intake = Some(i);
-                    st.error = None;
+        if on {
+            // The run's intake, made once and kept: on again takes requests on the same port.
+            match &st.intake {
+                Some(i) => i.set_accepting(true),
+                None => {
+                    let token = st.token.get_or_insert_with(hook_intake::new_token).clone();
+                    let handler: Arc<dyn hook_intake::Handler> = Arc::new(Taker(self.me.clone()));
+                    match HookIntake::start(st.port, token, handler) {
+                        Ok(i) => {
+                            st.port = Some(i.port());
+                            st.intake = Some(i);
+                            st.error = None;
+                        }
+                        Err(e) => st.error = Some(e.to_string()),
+                    }
                 }
-                Err(e) => st.error = Some(e.to_string()),
             }
-            None
+            drop(st);
         } else {
+            // Off: the port stays this run's and refuses every request (a tab that kept the
+            // variables never reaches another program on a freed port).
+            if let Some(i) = &st.intake {
+                i.set_accepting(false);
+            }
             st.vets.clear();
             st.buckets.clear();
             st.pending.clear();
-            st.intake.take()
-        };
-        drop(st);
-        // Dropped outside the lock: it connects to itself to wake its thread.
-        drop(gone);
-        if !on {
-            self.book.lock().unwrap().clear();
+            st.watchers.retain(|b| !b.is_finished());
+            let watchers = st.watchers.clone();
+            drop(st);
+            // Each tab's last word: an empty, newer state, so a client drops what it held.
+            let emptied = {
+                let mut b = lk(&self.book);
+                let e = b.emptied();
+                b.clear();
+                e
+            };
+            for (id, state) in emptied {
+                for w in &watchers {
+                    w.send(ServerMsg::Hook { session_id: id, hook: state.clone() });
+                }
+            }
         }
         self.status_to_watchers();
     }
 
     /// The variables tab `id`'s environment gets, while on.
     pub fn env_for(&self, id: SessionId) -> Option<[(std::ffi::OsString, std::ffi::OsString); 3]> {
-        let mut st = self.inner.lock().unwrap();
-        let vars = st.intake.as_ref()?.env_for(id);
+        let mut st = lk(&self.inner);
+        let vars = st.intake.as_ref().filter(|i| st.on && i.accepting())?.env_for(id);
         st.with_env.insert(id);
         Some(vars)
     }
 
     /// Tab `id`'s folder, for paths shown relative to it.
     pub fn folder(&self, id: SessionId, folder: Option<String>) {
-        self.book.lock().unwrap().folder(id, folder);
+        lk(&self.book).folder(id, folder);
     }
 
     /// Tab `id` is gone: its state, results and verdicts are dropped.
     pub fn ended(&self, id: SessionId) {
-        self.touched.lock().unwrap().retain(|(t, _), _| *t != id);
+        lk(&self.touched).retain(|(t, _), _| *t != id);
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = lk(&self.inner);
             st.vets.remove(&id);
             st.buckets.remove(&id);
             st.sent.remove(&id);
             st.pending.remove(&id);
             st.with_env.remove(&id);
         }
-        self.book.lock().unwrap().ended(id);
+        lk(&self.book).ended(id);
     }
 
     /// Tab `id`'s Claude process ended (its link undone): its asks close, its turn is Ended.
     pub fn claude_ended(&self, id: SessionId) {
-        if self.book.lock().unwrap().claude_ended(id, now_ms()) {
+        if lk(&self.book).claude_ended(id, now_ms()) {
             self.publish(id);
         }
-        self.inner.lock().unwrap().vets.remove(&id);
+        lk(&self.inner).vets.remove(&id);
     }
 
     /// Tab `id`'s pid file says what it waits for (`None`: nothing). Empty after an ask opened:
     /// every ask closes.
     pub fn waiting(&self, id: SessionId, what: Option<&str>) {
-        if what.is_none() && self.book.lock().unwrap().waiting_cleared(id, now_ms()) {
+        if lk(&self.book).waiting(id, what, now_ms()) {
             self.publish(id);
         }
     }
 
     /// A `watch_hooks` connection: told each tab's state at once, then each change.
     pub fn watch(&self, backlog: &Arc<Backlog>) {
-        let book = self.book.lock().unwrap();
+        // Listed first, then told what is known: a change in between reaches it twice at worst
+        // (the newer replaces the older by `seq`), never not at all.
+        lk(&self.inner).watchers.push(Arc::clone(backlog));
+        let book = lk(&self.book);
         for id in book.tabs() {
             if let Some(s) = book.state(id) {
                 backlog.send(ServerMsg::Hook { session_id: id, hook: s });
             }
         }
-        drop(book);
-        self.inner.lock().unwrap().watchers.push(Arc::clone(backlog));
     }
 
     pub fn status(&self) -> HooksStatus {
         let live = self.sessions().map(|s| s.live()).unwrap_or_default();
-        let st = self.inner.lock().unwrap();
-        let tabs_without = if st.intake.is_some() { live.iter().filter(|id| !st.with_env.contains(id)).count() } else { 0 };
+        let st = lk(&self.inner);
+        let listening = st.on && st.intake.as_ref().is_some_and(HookIntake::accepting);
+        let tabs_without = if listening { live.iter().filter(|id| !st.with_env.contains(id)).count() } else { 0 };
         HooksStatus {
             on: st.on,
-            listening: st.intake.is_some(),
+            listening,
             error: st.error.clone(),
             plugin: st.plugin.clone(),
             shipped: SHIPPED.to_owned(),
@@ -271,7 +306,7 @@ impl HookHub {
 
     fn status_to_watchers(&self) {
         let status = self.status();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = lk(&self.inner);
         st.watchers.retain(|b| !b.is_finished());
         for b in &st.watchers {
             b.send(ServerMsg::HooksStatus(status.clone()));
@@ -280,24 +315,24 @@ impl HookHub {
 
     /// The answer to `agent_report`.
     pub fn report(&self, id: SessionId, agent: Option<&str>) -> kaava_ipc::hooks::AgentReport {
-        self.book.lock().unwrap().report(id, agent)
+        lk(&self.book).report(id, agent)
     }
 
     /// The answer to `ask_detail`.
     pub fn ask_detail(&self, id: SessionId, ask: u64) -> ServerMsg {
-        let (text, cut) = self.book.lock().unwrap().ask_detail(id, ask).map_or((None, false), |(t, c)| (Some(t), c));
+        let (text, cut) = lk(&self.book).ask_detail(id, ask).map_or((None, false), |(t, c)| (Some(t), c));
         ServerMsg::AskDetail { session_id: id, ask, text, cut }
     }
 
     /// Tab `id`'s agents' facts from the hooks, for the Spy's rows.
     pub fn agents(&self, id: SessionId) -> Vec<HookAgent> {
-        self.book.lock().unwrap().agents_now(id).into_iter().map(|(a, h)| HookAgent { id: a, agent_type: h.agent_type.clone(), started: h.started_at, stopped: h.stopped_at, has_result: h.has_result(), files: h.files_n() }).collect()
+        lk(&self.book).agents_now(id).into_iter().map(|(a, h)| HookAgent { id: a, agent_type: h.agent_type.clone(), started: h.started_at, stopped: h.stopped_at, has_result: h.has_result(), files: h.files_n() }).collect()
     }
 
     /// The files tab `id`'s agents' edit calls named, as the Spy read them (works without the
     /// plugin).
     pub fn touched(&self, id: SessionId, touches: &[crate::agents::claude::spy_watch::Touched]) {
-        let mut t = self.touched.lock().unwrap();
+        let mut t = lk(&self.touched);
         for x in touches {
             if let crate::agents::claude::spy_watch::Touched::Edit { child: Some(c), path, .. } = x {
                 let set = t.entry((id, c.clone())).or_default();
@@ -310,11 +345,16 @@ impl HookHub {
 
     /// The usage records the Spy read: each subagent transcript's (`agent-<id>.jsonl`) tokens.
     pub fn usage(&self, batches: &[crate::usage::reader::SpyUsage]) {
-        let mut tok = self.tokens.lock().unwrap();
+        let mut tok = lk(&self.tokens);
         for b in batches {
             let Some(agent) = b.path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("agent-")) else { continue };
-            if !tok.contains_key(agent) && tok.len() >= AGENTS_COUNTED {
-                continue;
+            if !tok.contains_key(agent) {
+                let mut order = lk(&self.tokens_order);
+                while tok.len() >= AGENTS_COUNTED {
+                    let Some(old) = order.pop_front() else { break };
+                    tok.remove(&old);
+                }
+                order.push_back(agent.to_owned());
             }
             let msgs = tok.entry(agent.to_owned()).or_default();
             for r in &b.records {
@@ -334,8 +374,8 @@ impl HookHub {
     /// to add.
     pub fn decorate(&self, id: SessionId, s: &kaava_ipc::SpyState) -> Option<kaava_ipc::SpyState> {
         let agents = self.agents(id);
-        let touched = self.touched.lock().unwrap();
-        let tokens = self.tokens.lock().unwrap();
+        let touched = lk(&self.touched);
+        let tokens = lk(&self.tokens);
         if agents.is_empty() && touched.is_empty() && tokens.is_empty() {
             return None;
         }
@@ -378,17 +418,17 @@ impl HookHub {
 
     /// Bytes of results held (R-G22's note).
     pub fn result_bytes(&self) -> usize {
-        self.book.lock().unwrap().result_bytes()
+        lk(&self.book).result_bytes()
     }
 
     /// `hooks_test`: runs the forwarder `exe` once with a made-up event for session 0 (no tab's),
     /// and says whether it ran and its event arrived. Blocking (a process start): call it off the
     /// server's runtime.
     pub fn test(&self, exe: &std::path::Path) -> HooksTest {
-        let Some(vars) = self.inner.lock().unwrap().intake.as_ref().map(|i| i.env_for(0)) else {
+        let Some(vars) = lk(&self.inner).intake.as_ref().map(|i| i.env_for(0)) else {
             return HooksTest { error: Some("agent signals are off".into()), ..Default::default() };
         };
-        self.inner.lock().unwrap().test_arrived = false;
+        lk(&self.inner).test_arrived = false;
         let t = Instant::now();
         let mut c = std::process::Command::new(exe);
         c.envs(vars).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -406,7 +446,7 @@ impl HookHub {
         });
         let ms = u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX);
         match run {
-            Ok(status) => HooksTest { ran: true, exit: status.code(), ms, arrived: self.inner.lock().unwrap().test_arrived, error: None },
+            Ok(status) => HooksTest { ran: true, exit: status.code(), ms, arrived: lk(&self.inner).test_arrived, error: None },
             Err(e) => HooksTest { ran: false, exit: None, ms, arrived: false, error: Some(e.to_string()) },
         }
     }
@@ -426,7 +466,7 @@ impl HookHub {
     }
 
     fn vet(&self, req: &Request, conv: &str) -> Option<Vet> {
-        if let Some(v) = self.inner.lock().unwrap().vets.get(&req.session).and_then(|l| l.iter().find(|(c, _)| c == conv)).map(|(_, v)| *v) {
+        if let Some(v) = lk(&self.inner).vets.get(&req.session).and_then(|l| l.iter().find(|(c, _)| c == conv)).map(|(_, v)| *v) {
             return Some(v);
         }
         let sessions = self.sessions()?;
@@ -443,7 +483,7 @@ impl HookHub {
             (Some(_), None) => Vet::Own,
             (None, None) => Vet::Foreign,
         };
-        let mut st = self.inner.lock().unwrap();
+        let mut st = lk(&self.inner);
         let l = st.vets.entry(req.session).or_default();
         if l.len() >= VETS_PER_TAB {
             l.remove(0);
@@ -454,34 +494,35 @@ impl HookHub {
 
     fn judge(&self, req: &Request) -> bool {
         let Some(taken) = hook_scan::scan(&req.body) else {
-            self.inner.lock().unwrap().refused += 1;
+            lk(&self.inner).refused += 1;
             return false;
         };
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = lk(&self.inner);
             st.plugin = Some(PluginSeen { version: req.plugin.clone().unwrap_or_default(), protocol: req.protocol, at: now_ms() });
             if req.session == 0 {
                 // `hooks_test`'s made-up event: it arrived; it is no tab's.
                 st.test_arrived = true;
                 return false;
             }
-            if !Self::admit(&mut st, req.session, &taken.signal.event) {
-                st.dropped += 1;
-                drop(st);
-                self.book.lock().unwrap().dropped(req.session);
-                return false;
-            }
         }
         let conv = taken.signal.claude_session.clone().unwrap_or_default();
         match self.vet(req, &conv) {
+            // The rate cap counts the tab's own events only (a foreign flood never eats its bucket,
+            // and an id no tab has makes no bucket).
+            Some(Vet::Own) if !Self::admit(&mut lk(&self.inner), req.session, &taken.signal.event) => {
+                lk(&self.inner).dropped += 1;
+                lk(&self.book).dropped(req.session);
+                false
+            }
             Some(Vet::Own) => {
                 let mut taken = taken;
                 taken.cut |= req.cut;
-                self.inner.lock().unwrap().next = Some((req.session, taken));
+                lk(&self.inner).next = Some((req.session, taken));
                 true
             }
             Some(Vet::Nested | Vet::Foreign) => {
-                self.inner.lock().unwrap().foreign += 1;
+                lk(&self.inner).foreign += 1;
                 false
             }
             // Not judged (the forwarder is gone, or the tab is): this event is dropped and the
@@ -491,13 +532,13 @@ impl HookHub {
     }
 
     fn apply(&self, req: &Request) {
-        let Some((id, taken)) = self.inner.lock().unwrap().next.take().filter(|(id, _)| *id == req.session) else { return };
+        let Some((id, taken)) = lk(&self.inner).next.take().filter(|(id, _)| *id == req.session) else { return };
         let first_plugin = {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = lk(&self.inner);
             st.events += 1;
             st.events == 1
         };
-        let effects = self.book.lock().unwrap().apply(id, &taken, now_ms());
+        let effects = lk(&self.book).apply(id, &taken, now_ms());
         drop(taken);
         let sessions = self.sessions();
         for e in effects {
@@ -524,7 +565,7 @@ impl HookHub {
     /// Tab `id`'s state to the watchers: now if its last went [`PACE`] ago, else when it is due.
     fn publish(&self, id: SessionId) {
         let now = Instant::now();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = lk(&self.inner);
         let due = st.sent.get(&id).map(|t| *t + PACE);
         match due {
             Some(due) if due > now => {
@@ -547,8 +588,8 @@ impl HookHub {
     }
 
     fn send_state(&self, id: SessionId) {
-        let Some(state) = self.book.lock().unwrap().state(id) else { return };
-        let mut st = self.inner.lock().unwrap();
+        let Some(state) = lk(&self.book).state(id) else { return };
+        let mut st = lk(&self.inner);
         st.watchers.retain(|b| !b.is_finished());
         for b in &st.watchers {
             b.send(ServerMsg::Hook { session_id: id, hook: state.clone() });
@@ -560,7 +601,7 @@ impl HookHub {
 fn pace(me: Weak<HookHub>) {
     loop {
         let Some(hub) = me.upgrade() else { return };
-        let mut st = hub.inner.lock().unwrap();
+        let mut st = lk(&hub.inner);
         let now = Instant::now();
         let due: Vec<SessionId> = st.pending.iter().filter(|(_, t)| **t <= now).map(|(id, _)| *id).collect();
         for id in &due {
@@ -570,8 +611,8 @@ fn pace(me: Weak<HookHub>) {
         let next = st.pending.values().min().copied();
         if due.is_empty() {
             let st = match next {
-                Some(t) => hub.wake.wait_timeout(st, t.saturating_duration_since(now)).unwrap().0,
-                None => hub.wake.wait(st).unwrap(),
+                Some(t) => hub.wake.wait_timeout(st, t.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => hub.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
             };
             drop(st);
             continue;
@@ -597,7 +638,7 @@ impl hook_intake::Handler for Taker {
     }
     fn refused(&self) {
         if let Some(h) = self.0.upgrade() {
-            h.inner.lock().unwrap().refused += 1;
+            lk(&h.inner).refused += 1;
         }
     }
 }
@@ -633,7 +674,7 @@ mod tests {
     #[test]
     fn a_started_agent_has_a_row_before_its_meta_file_exists_and_the_spys_facts_replace_it() {
         let hub = HookHub::new();
-        hub.book.lock().unwrap().apply(1, &ev("SubagentStart", Some("a1")), 10);
+        lk(&hub.book).apply(1, &ev("SubagentStart", Some("a1")), 10);
         let empty = kaava_ipc::SpyState::default();
         let d = hub.decorate(1, &empty).expect("a row to add");
         assert_eq!(d.children.len(), 1);
@@ -644,7 +685,7 @@ mod tests {
         let mut stop = ev("SubagentStop", Some("a1"));
         stop.result = Some("Found 4.".into());
         stop.result_bytes = 8;
-        hub.book.lock().unwrap().apply(1, &stop, 20);
+        lk(&hub.book).apply(1, &stop, 20);
         let d = hub.decorate(1, &spy).expect("a result to show");
         assert_eq!(d.children.len(), 1);
         assert_eq!(d.children[0].name, "Check the volatile tables");
@@ -671,14 +712,25 @@ mod tests {
         hub.set_on(true);
         let s = hub.status();
         assert!(s.on && s.listening);
-        let port = hub.inner.lock().unwrap().port.unwrap();
+        let port = lk(&hub.inner).port.unwrap();
         assert!(hub.env_for(3).is_some());
         hub.set_on(false);
         let s = hub.status();
         assert!(!s.on && !s.listening);
         assert!(hub.env_for(4).is_none(), "no variables while off");
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_err());
-        assert!(hub.book.lock().unwrap().tabs().is_empty());
+        // The port stays this run's (no other program can take it) and refuses unread.
+        let token = lk(&hub.inner).token.clone().unwrap();
+        let mut c = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        use std::io::{Read, Write};
+        let _ = write!(c, "POST /hook/3 HTTP/1.1\r\nX-Kaava-Token: {token}\r\nX-Kaava-Hook: 1\r\nContent-Length: 2\r\n\r\n{{}}");
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        assert!(out.is_empty(), "refused while off: {out:?}");
+        assert!(lk(&hub.book).tabs().is_empty());
+        // On again: the same port.
+        hub.set_on(true);
+        assert_eq!(lk(&hub.inner).port, Some(port));
+        assert!(hub.status().listening);
     }
 }

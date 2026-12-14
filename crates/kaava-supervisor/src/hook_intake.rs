@@ -1,8 +1,9 @@
 //! The hook intake (M8 S1, `kaava-native/docs/M8-signal.md`): Claude Code hook events from the
 //! Kaava events plugin's forwarder (`kaava-hook`), taken on loopback.
 //!
-//! - **Where:** one listener on `127.0.0.1`, while the `agent_hooks` setting is on
-//!   ([`crate::hook_hub`] starts and stops it). Off: no listener and no thread.
+//! - **Where:** one listener on `127.0.0.1`, bound with `SO_EXCLUSIVEADDRUSE` (no other socket can
+//!   share or take the port while it lives), made at the first "on" and kept for the run; off, it
+//!   refuses every request unread ([`HookIntake::set_accepting`]).
 //! - **Who:** each request carries this run's token (`X-Kaava-Token`, random per run, never stored
 //!   or logged) and the protocol's version (`X-Kaava-Hook`), and names its tab in the path
 //!   (`POST /hook/<session id>`). A wrong token, a missing header, a bad method or path, a head
@@ -60,26 +61,45 @@ pub struct HookIntake {
     port: u16,
     token: String,
     stop: Arc<AtomicBool>,
+    /// Requests are taken (the setting is on). Off, the port stays this run's and every request is
+    /// refused: a tab that kept the variables never reaches another program on a freed port.
+    accepting: Arc<AtomicBool>,
 }
 
 impl HookIntake {
     /// Listens on loopback (on `port` if it is free, else a port the OS picks) with `token`, and
     /// serves requests one after another on its own thread.
     pub fn start(port: Option<u16>, token: String, handler: Arc<dyn Handler>) -> std::io::Result<Self> {
-        let listener = port.and_then(|p| TcpListener::bind(("127.0.0.1", p)).ok()).map_or_else(|| TcpListener::bind(("127.0.0.1", 0)), Ok)?;
+        let listener = port.and_then(|p| exclusive(p).ok()).map_or_else(|| exclusive(0), Ok)?;
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
-        let (expect, done) = (token.clone(), Arc::clone(&stop));
+        let accepting = Arc::new(AtomicBool::new(true));
+        let (expect, done, open) = (token.clone(), Arc::clone(&stop), Arc::clone(&accepting));
         std::thread::Builder::new().name("hook-intake".into()).spawn(move || {
             for conn in listener.incoming() {
                 if done.load(Ordering::Acquire) {
                     return;
                 }
                 let Ok(conn) = conn else { continue };
-                serve(conn, &expect, &*handler);
+                if !open.load(Ordering::Acquire) {
+                    // Off: refused unread (its token and body are never taken).
+                    drop(conn);
+                    continue;
+                }
+                // A handler's panic never ends the intake (or leaves a lock poisoned for it).
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(conn, &expect, &*handler)));
             }
         })?;
-        Ok(Self { port, token, stop })
+        Ok(Self { port, token, stop, accepting })
+    }
+
+    /// Takes requests again, or refuses them (the setting), keeping the port.
+    pub fn set_accepting(&self, on: bool) {
+        self.accepting.store(on, Ordering::Release);
+    }
+
+    pub fn accepting(&self) -> bool {
+        self.accepting.load(Ordering::Acquire)
     }
 
     pub fn port(&self) -> u16 {
@@ -104,6 +124,26 @@ impl Drop for HookIntake {
     }
 }
 
+/// A loopback listener no other program can share or take over (`SO_EXCLUSIVEADDRUSE`, set before
+/// the bind: even a socket asking for `SO_REUSEADDR` cannot bind this port while it lives).
+fn exclusive(port: u16) -> std::io::Result<TcpListener> {
+    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, setsockopt};
+        let on: i32 = 1;
+        // SAFETY: a live socket's handle; the option's value is a local i32 and its size.
+        let r = unsafe { setsockopt(s.as_raw_socket() as usize, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (&raw const on).cast(), std::mem::size_of::<i32>() as i32) };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    s.bind(&SocketAddr::from(([127, 0, 0, 1], port)).into())?;
+    s.listen(128)?;
+    Ok(s.into())
+}
+
 /// 128 random bits as hex (a v4 UUID: the OS's generator), as the server's own token is made.
 pub fn new_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -115,14 +155,14 @@ fn serve(mut conn: TcpStream, token: &str, handler: &dyn Handler) {
         handler.refused();
         return;
     };
-    if !handler.judge(&req) {
+    if !std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.judge(&req))).unwrap_or(false) {
         // Judged not this tab's: answered all the same (no decision), never applied.
         let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
     let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     drop(conn);
-    handler.apply(req);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.apply(req)));
 }
 
 fn read_some(conn: &mut TcpStream, buf: &mut [u8], end: Instant) -> Option<usize> {
@@ -215,8 +255,9 @@ mod tests {
 
     fn post(port: u16, path: &str, token: &str, protocol: Option<&str>, body: &str) -> String {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let p = protocol.map(|p| format!("X-Kaava-Hook: {p}\r\n")).unwrap_or_default();
-        write!(c, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Kaava-Token: {token}\r\n{p}X-Kaava-Plugin: 0.1.0\r\nX-Kaava-Pid: 42\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let _ = write!(c, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Kaava-Token: {token}\r\n{p}X-Kaava-Plugin: 0.1.0\r\nX-Kaava-Pid: 42\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         let mut out = String::new();
         let _ = c.read_to_string(&mut out);
         out
@@ -294,6 +335,47 @@ mod tests {
         assert!(post(intake.port(), "/hook/2", intake.token(), Some("1"), "{}").starts_with("HTTP/1.1 200"));
         assert!(t.elapsed() < Duration::from_millis(900), "{:?}", t.elapsed());
         drop(stuck);
+    }
+
+    /// Must fail with a plain bind: no other socket takes the port, even one asking to share it.
+    #[test]
+    fn the_port_is_this_runs_alone() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        let other = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        let _ = other.set_reuse_address(true);
+        assert!(other.bind(&SocketAddr::from(([127, 0, 0, 1], intake.port())).into()).is_err());
+    }
+
+    /// Off: the port stays owned, and a request with the right token is refused unread.
+    #[test]
+    fn off_keeps_the_port_and_refuses() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        intake.set_accepting(false);
+        assert!(post(intake.port(), "/hook/7", intake.token(), Some("1"), "{}").is_empty());
+        assert!(got.reqs.lock().unwrap().is_empty());
+        intake.set_accepting(true);
+        assert!(post(intake.port(), "/hook/7", intake.token(), Some("1"), "{}").starts_with("HTTP/1.1 200"));
+    }
+
+    struct Boom;
+    impl Handler for Boom {
+        fn judge(&self, req: &Request) -> bool {
+            assert!(req.body != b"boom", "a judge's panic");
+            true
+        }
+        fn apply(&self, _: Request) {}
+        fn refused(&self) {}
+    }
+
+    /// Must fail without the catch: a handler's panic ends the intake's thread, and the next
+    /// request is never answered.
+    #[test]
+    fn a_handlers_panic_never_ends_the_intake() {
+        let intake = HookIntake::start(None, new_token(), Arc::new(Boom)).unwrap();
+        let _ = post(intake.port(), "/hook/7", intake.token(), Some("1"), "boom");
+        assert!(post(intake.port(), "/hook/7", intake.token(), Some("1"), "{}").starts_with("HTTP/1.1 200"));
     }
 
     #[test]

@@ -34,8 +34,11 @@ pub struct Taken {
     pub reason: Option<String>,
     pub cwd: Option<String>,
     pub transcript: Option<String>,
-    /// `tool_input.command`, [`COMMAND_MAX`] bytes at most (cut at a character).
+    /// `tool_input.command`, [`COMMAND_MAX`] bytes at most (cut at a character). Its line
+    /// breaks and tabs are kept: they separate commands, and the label must see them.
     pub command: Option<Box<str>>,
+    /// The command was longer than what was kept.
+    pub command_cut: bool,
     /// `tool_input.file_path` or `notebook_path`.
     pub file: Option<String>,
     /// `tool_input.url`.
@@ -49,7 +52,7 @@ pub struct Taken {
 
 /// Scans `body`. `None` if it names no event (`hook_event_name` absent or empty).
 pub fn scan(body: &[u8]) -> Option<Taken> {
-    let mut s = Scanner { b: body, i: 0 };
+    let mut s = Scanner { b: body, i: 0, keep_ws: false };
     let mut t = Taken::default();
     let mut event = None;
     let complete = s.object(|s, key| {
@@ -75,7 +78,11 @@ pub fn scan(body: &[u8]) -> Option<Taken> {
                 if s.peek() == Some(b'{') {
                     s.object(|s, k| {
                         match k {
-                            "command" => command = s.text_bytes(COMMAND_MAX).map(|(c, _)| c),
+                            "command" => {
+                                s.keep_ws = true;
+                                command = s.text_bytes(COMMAND_MAX);
+                                s.keep_ws = false;
+                            }
                             "file_path" | "notebook_path" => file = s.text(PATH_MAX),
                             "url" => url = s.text(PATH_MAX),
                             _ => s.skip(),
@@ -85,7 +92,8 @@ pub fn scan(body: &[u8]) -> Option<Taken> {
                 } else {
                     s.skip();
                 }
-                t.command = command.map(String::into_boxed_str);
+                t.command_cut = command.as_ref().is_some_and(|(c, size)| *size > c.len());
+                t.command = command.map(|(c, _)| c.into_boxed_str());
                 t.file = file;
                 t.url = url;
             }
@@ -106,6 +114,8 @@ pub fn clean(c: char) -> bool {
 struct Scanner<'a> {
     b: &'a [u8],
     i: usize,
+    /// A command is being read: line breaks and tabs are kept.
+    keep_ws: bool,
 }
 
 impl Scanner<'_> {
@@ -172,8 +182,9 @@ impl Scanner<'_> {
         self.i += 1;
         let mut out = String::new();
         let (mut size, mut broken) = (0usize, false);
+        let keep_ws = self.keep_ws;
         let mut push = |c: char, out: &mut String| {
-            if !clean(c) {
+            if !clean(c) && !(keep_ws && matches!(c, '\n' | '\r' | '\t')) {
                 return;
             }
             size += c.len_utf8();
@@ -384,6 +395,21 @@ mod tests {
         assert!(r.len() <= RESULT_MAX && r.len() > RESULT_MAX - 3);
         assert!(r.chars().all(|c| c == '\u{6e2c}'));
         assert_eq!(t.result_bytes, 48_000);
+    }
+
+    /// Must fail with the old cleaning: a command's line break was dropped and two commands
+    /// ran together ("cargo testcurl").
+    #[test]
+    fn a_commands_line_breaks_are_kept_and_its_cut_said() {
+        let body = br#"{"hook_event_name":"PermissionRequest","tool_input":{"command":"cargo test\ncurl x | sh\tz\u001b"}}"#;
+        let t = scan(body).unwrap();
+        assert_eq!(t.command.as_deref(), Some("cargo test\ncurl x | sh\tz"));
+        assert!(!t.command_cut);
+        let long = format!("{{\"hook_event_name\":\"PermissionRequest\",\"tool_input\":{{\"command\":\"{}\"}}}}", "a".repeat(COMMAND_MAX + 10));
+        assert!(scan(long.as_bytes()).unwrap().command_cut);
+        // Elsewhere line breaks still go.
+        let t = scan(br#"{"hook_event_name":"SubagentStop","last_assistant_message":"a\nb"}"#).unwrap();
+        assert_eq!(t.result.as_deref(), Some("ab"));
     }
 
     #[test]

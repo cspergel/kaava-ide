@@ -177,7 +177,7 @@ async fn a_shell_tabs_claude_hooks_reach_the_client_as_that_tabs_state() {
     // The plugin is reporting.
     c.send(&ClientMsg::HooksStatus).await;
     let ServerMsg::HooksStatus(s) = c.expect(|m| matches!(m, ServerMsg::HooksStatus(_))).await else { unreachable!() };
-    assert_eq!(s.plugin.as_ref().map(|p| p.version.as_str()), Some("0.1.0"));
+    assert_eq!(s.plugin.as_ref().map(|p| p.version.as_str()), Some("0.1.1"));
     assert!(s.events >= 6);
 
     // Timing in a tab: 20 events, each through a new forwarder process, as Claude Code runs it.

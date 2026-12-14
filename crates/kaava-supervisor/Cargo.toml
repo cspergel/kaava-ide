@@ -185,7 +185,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 # Win32_Security_Cryptography: DPAPI and CNG, for state.db's sealed records (src/state/seal.rs).
 # Win32_System_Diagnostics_ToolHelp: a process's parents, for a Claude started in a shell tab
 # (src/agents/claude/shell_claude.rs).
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
 # The Windows notification (docs/plans/2026-11-27-review-cards-timeline.md, Task 9, "Decided
 # 2026-11-28": option B): the WinRT toast and the Start-menu shortcut (IShellLinkW, IPropertyStore).
 # The 0.62.2 already in Cargo.lock (through tauri): nothing new to the lock. The DLLs it adds

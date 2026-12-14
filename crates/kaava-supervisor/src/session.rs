@@ -2577,6 +2577,8 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
+                // M8: its hooks' asks close and its turn is Ended (a process that ended asks nothing).
+                links.hooks.claude_ended(id);
                 // Failed, if Kaava didn't end it (the phone companion plan, Task 3).
                 // Not a plain shell's (one that ran Claude is still a shell: no Failed push).
                 if !(s.info.program == Program::Shell && s.info.agent.is_none()) {

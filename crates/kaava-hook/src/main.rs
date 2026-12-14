@@ -7,8 +7,9 @@
 //! - **In a Kaava tab:** it reads stdin, posts the first [`MAX_BODY`] bytes to
 //!   `127.0.0.1:<port>/hook/<session>` with the token (a larger input is cut and marked
 //!   `X-Kaava-Cut: 1`; up to [`DRAIN`] more is read and dropped so Claude's write never breaks),
-//!   waits for the answer at most [`TIMEOUT`], and prints the answer's body (empty: no decision)
-//!   for Claude Code to read.
+//!   and waits for the answer's status line at most [`TIMEOUT`]. It never prints what it got
+//!   back: a program that took the port would otherwise speak to Claude Code through it (M8's
+//!   review; M10's answers will come with a proof of the supervisor).
 //! - **It can never fail a hook:** every path, a panic included, exits 0 with nothing on stderr.
 //!   It writes nothing to disk.
 use std::{
@@ -18,7 +19,7 @@ use std::{
 };
 
 /// The forwarder's and the plugin's version (`plugin.json` says the same; a test checks).
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.1.1";
 /// The forwarder-to-intake protocol's version (`X-Kaava-Hook`).
 const PROTOCOL: u8 = 1;
 const MAX_BODY: usize = 256 * 1024;
@@ -54,9 +55,8 @@ fn run() {
     if cut {
         let _ = std::io::copy(&mut input.by_ref().take(DRAIN), &mut std::io::sink());
     }
-    if let Some(answer) = post(&tab, &body, cut) {
-        let _ = std::io::stdout().write_all(&answer);
-    }
+    // The answer is never printed (see the module docs): the status is all that is read.
+    let _ = post(&tab, &body, cut);
 }
 
 /// What the tab's environment says: where the intake is and who this is.
@@ -90,22 +90,17 @@ fn head(tab: &Tab, len: usize, cut: bool) -> String {
     )
 }
 
-/// The answer's body, if the intake answered `200`.
-fn post(tab: &Tab, body: &[u8], cut: bool) -> Option<Vec<u8>> {
+/// Whether the intake answered `200` (its status line only; nothing else is read).
+fn post(tab: &Tab, body: &[u8], cut: bool) -> Option<bool> {
     let addr = SocketAddr::from(([127, 0, 0, 1], tab.port));
     let mut c = TcpStream::connect_timeout(&addr, CONNECT).ok()?;
     c.set_read_timeout(Some(TIMEOUT)).ok()?;
     c.set_write_timeout(Some(TIMEOUT)).ok()?;
     c.write_all(head(tab, body.len(), cut).as_bytes()).ok()?;
     c.write_all(body).ok()?;
-    let mut out = Vec::new();
-    c.take(MAX_BODY as u64).read_to_end(&mut out).ok()?;
-    let text = std::str::from_utf8(&out).ok()?;
-    if !text.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    let at = text.find("\r\n\r\n")? + 4;
-    Some(out[at..].to_vec())
+    let mut status = [0u8; 12];
+    c.read_exact(&mut status).ok()?;
+    Some(&status == b"HTTP/1.1 200")
 }
 
 #[cfg(test)]

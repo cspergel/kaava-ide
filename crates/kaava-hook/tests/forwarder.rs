@@ -88,11 +88,12 @@ fn in_a_tab_it_posts_the_body_untouched_with_its_headers() {
     assert_eq!(r.code, Some(0));
     let (head, got) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(got, body.as_bytes(), "bytes in equal bytes out");
-    for want in ["POST /hook/5 ", "X-Kaava-Token: abc123", "X-Kaava-Hook: 1", "X-Kaava-Plugin: 0.1.0", "X-Kaava-Pid: "] {
+    for want in ["POST /hook/5 ", "X-Kaava-Token: abc123", "X-Kaava-Hook: 1", "X-Kaava-Plugin: 0.1.1", "X-Kaava-Pid: "] {
         assert!(head.contains(want), "{want} in {head}");
     }
     assert!(!head.contains("X-Kaava-Cut"));
-    assert_eq!(r.out, b"{\"x\":1}", "the answer's body is printed for Claude");
+    // Must fail if it echoes: whatever answered, nothing reaches Claude Code through stdout.
+    assert!(r.out.is_empty(), "the answer is never printed: {:?}", String::from_utf8_lossy(&r.out));
     assert!(r.err.is_empty());
 }
 
@@ -177,7 +178,7 @@ fn a_token_with_a_newline_is_never_sent() {
 fn the_plugins_version_is_the_forwarders() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/claude-plugin");
     let p: serde_json_lite::Plugin = serde_json_lite::read(&root.join("kaava-events/.claude-plugin/plugin.json"));
-    assert_eq!(p.version, "0.1.0");
+    assert_eq!(p.version, "0.1.1");
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
     assert!(src.contains(&format!("pub const VERSION: &str = \"{}\";", p.version)));
 }
@@ -194,7 +195,7 @@ const PLUGIN_FILES: &[&str] = &[
 
 /// Each version and the hash of its files (`tree_hash`). A new version adds a line; a line is
 /// never changed.
-const RECORDED: &[(&str, u64)] = &[("0.1.0", 0x8358_413d_8aa3_b00c)];
+const RECORDED: &[(&str, u64)] = &[("0.1.0", 0x8358_413d_8aa3_b00c), ("0.1.1", 0x233c_55a4_c1a7_d544)];
 
 /// FNV-1a over each file's path and its text with CRLF read as LF (git's checkout may turn either
 /// into the other), in the order above.

