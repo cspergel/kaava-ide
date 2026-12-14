@@ -1,0 +1,15 @@
+[package]
+name = "kaava-hook-record"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The H14 recorder (kaava-native docs/M8-signal.md, S7; docs/user-guide-m7d.md, H14): a separate,
+# opt-in Claude Code plugin's command hook that writes each hook event's JSON, as Claude Code sends
+# it, into a folder the user chose (KAAVA_HOOK_RECORD_DIR). It sends nothing anywhere. It is not
+# the Kaava events plugin and is never shipped in it. Standard library only.
+[[bin]]
+name = "kaava-hook-record"
+path = "src/main.rs"
+
+[dependencies]

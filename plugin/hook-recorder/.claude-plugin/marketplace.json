@@ -1,0 +1,13 @@
+{
+  "name": "kaava-recorder",
+  "owner": {
+    "name": "Kaava Terminal"
+  },
+  "plugins": [
+    {
+      "name": "kaava-hook-recorder",
+      "source": "./kaava-hook-recorder",
+      "description": "Records Claude Code's hook events into a folder you choose (H14). Not the Kaava events plugin."
+    }
+  ]
+}

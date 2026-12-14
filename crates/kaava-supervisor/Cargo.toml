@@ -92,6 +92,13 @@ path = "../kaava-hook/src/main.rs"
 test = false
 doc = false
 
+# The H14 recorder (crates/kaava-hook-record), for its test with the fake Claude.
+[[bin]]
+name = "kaava-test-hook-record"
+path = "../kaava-hook-record/src/main.rs"
+test = false
+doc = false
+
 [[bin]]
 name = "kaava-test-fake-git"
 path = "tests/helpers/fake_git.rs"

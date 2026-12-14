@@ -2468,6 +2468,10 @@ name = "kaava-hook"
 version = "0.0.1"
 
 [[package]]
+name = "kaava-hook-record"
+version = "0.0.1"
+
+[[package]]
 name = "kaava-ipc"
 version = "0.0.1"
 dependencies = [

@@ -1,0 +1,5 @@
+{
+  "name": "kaava-hook-recorder",
+  "version": "0.1.0",
+  "description": "Records each Claude Code hook event's JSON into KAAVA_HOOK_RECORD_DIR (a folder you made). Sends nothing anywhere."
+}
