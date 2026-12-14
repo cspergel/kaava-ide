@@ -108,6 +108,34 @@ fn s1_a_background_subagent_from_launch_to_done() {
     assert_eq!(s.state().children.len(), 1, "the launch, the meta and the notification are one child");
 }
 
+/// A row says what each agent does: its job (the meta's `description`), its goal (its call's
+/// prompt, first sentence), its model and its effort (the meta's, as Claude Code 2.1.330 records
+/// them: `model` asked for, else `pickedEffortModel`).
+#[test]
+fn a_row_has_its_job_goal_model_and_effort() {
+    let prompt = "Build a real exoplanet preset set for the cascade (every number labelled). Read the README first.\\n\\n## Read\\n- the presets";
+    let lead = events(&[
+        tool_use(G, "toolu_x1", "Agent", &format!("{{\"description\":\"Real exoplanet presets\",\"subagent_type\":\"general-purpose\",\"prompt\":\"{prompt}\"}}")),
+        tool_result(G, "toolu_x1", false, "{\"isAsync\":true,\"status\":\"async_launched\",\"agentId\":\"x1\",\"description\":\"Real exoplanet presets\"}"),
+    ]);
+    let mut s = Spy::new(None);
+    s.lead(&lead);
+    s.meta("x1", parse_meta(br#"{"agentType":"general-purpose","description":"Real exoplanet presets from archive","toolUseId":"toolu_x1","spawnDepth":1,"model":"sonnet","effort":"medium","pickedEffortModel":"claude-opus-5-5"}"#), None);
+    let c = s.state().children[0].clone();
+    assert_eq!(c.name, "Real exoplanet presets from archive");
+    assert_eq!(c.goal.as_deref(), Some("Build a real exoplanet preset set for the cascade (every number labelled)."));
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("sonnet"), Some("medium")));
+    // Claude Code 2.1.330's own shape for it (the fixture): the alias asked for, and the effort.
+    s.meta("x1", parse_meta(&fixture("subagent-effort.meta.json")), None);
+    let c = s.state().children[0].clone();
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("sonnet"), Some("medium")));
+    // No `model` asked for: the one Claude picked; no `effort`: none (never a guess).
+    s.meta("x1", parse_meta(br#"{"description":"d","toolUseId":"toolu_x1","spawnDepth":1,"pickedEffortModel":"claude-opus-5-5"}"#), None);
+    let c = s.state().children[0].clone();
+    assert_eq!((c.model.as_deref(), c.effort), (Some("claude-opus-5-5"), None));
+    assert_eq!(c.goal.as_deref(), Some("Build a real exoplanet preset set for the cascade (every number labelled)."), "the goal is its call's");
+}
+
 /// S2: a foreground subagent: Working from its meta file, Done at the lead's result of its call.
 #[test]
 fn s2_a_foreground_subagent_is_done_at_its_result() {

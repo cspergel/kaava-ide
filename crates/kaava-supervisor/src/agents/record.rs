@@ -161,11 +161,41 @@ pub enum Event {
     Compacted { at: Option<u64> },
 }
 
-/// An `Agent` call's own words: its `description` (capped) and `subagent_type`.
+/// An `Agent` call's own words: its `description` (capped), `subagent_type`, and its prompt's
+/// goal ([`goal_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCall {
     pub description: Option<String>,
     pub subagent_type: Option<String>,
+    pub goal: Option<String>,
+}
+
+/// The most characters of a goal ([`goal_of`]).
+pub const GOAL_CAP: usize = 140;
+
+/// What an agent was asked for, from its `prompt`: the first line that says something (a
+/// heading's or a list item's marks dropped, a line of marks alone skipped), up to its first
+/// sentence's end, at most [`GOAL_CAP`] characters (the last one `…` when cut). `None` for a
+/// prompt with no words.
+pub fn goal_of(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim()).find(|l| l.chars().any(char::is_alphanumeric))?;
+    // The first sentence: up to a full stop, `?` or `!` followed by a space (not a path's dot).
+    let mut end = line.len();
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if matches!(c, '.' | '?' | '!') && chars.peek().is_some_and(|(_, n)| n.is_whitespace()) {
+            end = i + c.len_utf8();
+            break;
+        }
+    }
+    let s = &line[..end];
+    Some(match s.char_indices().nth(GOAL_CAP) {
+        Some(_) => {
+            let at = s.char_indices().nth(GOAL_CAP - 1).map_or(s.len(), |(i, _)| i);
+            format!("{}…", s[..at].trim_end())
+        }
+        None => s.to_owned(),
+    })
 }
 
 /// A `TodoWrite` call's list: how many items, and how many `completed`.
@@ -227,6 +257,24 @@ pub fn cap_line(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A goal is the first line that says something, to its first sentence's end, capped.
+    #[test]
+    fn a_goal_is_the_prompts_first_sentence() {
+        assert_eq!(goal_of("Fix the login bug. Then run the tests.").as_deref(), Some("Fix the login bug."));
+        assert_eq!(goal_of("\n\n## Build\n- **A generator**, then its output").as_deref(), Some("Build"));
+        assert_eq!(goal_of("---\n# \n  Check cascade/src/volatiles.js against the papers").as_deref(), Some("Check cascade/src/volatiles.js against the papers"), "a path's dot ends nothing");
+        assert_eq!(goal_of("Is it Opus? Say so.").as_deref(), Some("Is it Opus?"));
+        assert_eq!(goal_of("   \n---\n"), None);
+        assert_eq!(goal_of(""), None);
+        let long = "word ".repeat(60);
+        let g = goal_of(&long).unwrap();
+        assert_eq!(g.chars().count(), GOAL_CAP, "{g}");
+        assert!(g.ends_with('…'));
+        // At the cap exactly: whole.
+        let exact = "x".repeat(GOAL_CAP);
+        assert_eq!(goal_of(&exact).as_deref(), Some(exact.as_str()));
+    }
 
     /// The shape run 4 recorded, verbatim (Claude Code 2.1.330).
     const RUN4: &str = "\n\n<pasted_content id=\"46be\">\nBuild the spec in docs/SPEC.md.\nKeep the tests first.\n</pasted_content id=\"46be\">\n";

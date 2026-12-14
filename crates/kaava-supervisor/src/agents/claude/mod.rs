@@ -45,6 +45,8 @@ pub mod receipts;
 // Claude's record parser (Task A2), read by the neutral tailer.
 pub mod records;
 pub mod resume;
+// Claude Code started inside a shell tab, found by its pid file and linked as a Claude tab's.
+pub mod shell_claude;
 // The Spy (the Spy plan, Tasks 2-4).
 pub mod spy;
 pub mod spy_watch;

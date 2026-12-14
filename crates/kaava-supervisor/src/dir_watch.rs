@@ -75,6 +75,13 @@ impl DirWatch {
         Self::start_filtered(name, dir, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, false, fallback, degraded, wake)
     }
 
+    /// As [`Self::start`], woken only when a file in `dir` is made, renamed or removed: never by a
+    /// write (a Claude started in a shell tab, `agents::claude::shell_claude`, on `sessions/`: a
+    /// new pid file wakes it, another Claude rewriting its status does not).
+    pub fn start_names(name: &'static str, dir: &Path, fallback: Duration, degraded: Duration, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        Self::start_filtered(name, dir, FILE_NOTIFY_CHANGE_FILE_NAME, false, fallback, degraded, wake)
+    }
+
     /// As [`Self::start`] over `dir` and every folder under it, also woken by a file's size changing
     /// (an append): the Spy's, on a conversation's project folder. Its one handle is on `dir` itself,
     /// so a folder under it can still be moved (Claude moves `<id>/` on a worktree's exit; a watch

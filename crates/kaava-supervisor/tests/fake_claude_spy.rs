@@ -250,10 +250,14 @@ fn agent_writes_the_launch_in_claudes_shapes_and_the_meta_whole() {
 
     let m: Value = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
     let fx_meta: Value = serde_json::from_slice(&std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-sessions/subagent.meta.json")).unwrap()).unwrap();
+    // Its other shape: an agent launched with a model and an effort named.
+    let fx_effort: Value = serde_json::from_slice(&std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-sessions/subagent-effort.meta.json")).unwrap()).unwrap();
     for k in ["agentType", "description", "toolUseId", "spawnDepth", "model"] {
         assert!(fx_meta.get(k).is_some() && m.get(k).is_some(), "{k}");
     }
-    assert!(keys(&m).is_subset(&keys(&fx_meta)), "a field Claude's meta has not: {:?}", keys(&m));
+    assert!(fx_effort.get("effort").is_some() && m.get("effort").is_some(), "effort");
+    let claudes = &keys(&fx_meta) | &keys(&fx_effort);
+    assert!(keys(&m).is_subset(&claudes), "a field Claude's meta has not: {:?}", keys(&m));
     assert_eq!(m["toolUseId"], use_["id"]);
     assert_ne!(m["finished"], true, "finished at its launch");
     let sub = records(&subagents.join("agent-a1.jsonl"));

@@ -222,7 +222,7 @@ fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<F
                 }
                 let (Some(id), Some(name)) = (text(c, "id"), text(c, "name")) else { continue };
                 let input = c.get("input").unwrap_or(&Value::Null);
-                let agent = matches!(name.as_str(), "Agent" | "Task").then(|| AgentCall { description: text(input, "description").map(|d| cap_line(&d)), subagent_type: text(input, "subagent_type").map(|d| cap_line(&d)) });
+                let agent = matches!(name.as_str(), "Agent" | "Task").then(|| AgentCall { description: text(input, "description").map(|d| cap_line(&d)), subagent_type: text(input, "subagent_type").map(|d| cap_line(&d)), goal: text(input, "prompt").and_then(|p| crate::agents::record::goal_of(&p)) });
                 let todos = (name == "TodoWrite").then(|| todo_counts(input)).flatten();
                 if EDIT_TOOLS.contains(&name.as_str())
                     && let Some(path) = edit_path(&name, input)

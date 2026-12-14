@@ -81,6 +81,12 @@ pub struct Child {
     pub agent_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort it runs at (its meta file's `effort`), when Claude Code records one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// What it was asked for: its prompt's first sentence, 140 characters at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     pub state: ChildState,
     /// When it started (Unix ms); 0 when nothing says.
     pub started_at: u64,

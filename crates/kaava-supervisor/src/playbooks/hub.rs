@@ -748,7 +748,7 @@ mod tests {
         let h = hub_at(Arc::new(AtomicU64::new(1)));
         // The Spy says tab 1 has a subagent running, before any run.
         let mut spy = kaava_ipc::SpyState::default();
-        spy.children.push(kaava_ipc::Child { id: "a1".into(), kind: kaava_ipc::ChildKind::Subagent, name: "x".into(), agent_type: None, model: None, state: kaava_ipc::ChildState::Working, started_at: 0, finished_at: None, tools: 0, last_tool: None, depth: 1, parent: None, branch: None });
+        spy.children.push(kaava_ipc::Child { id: "a1".into(), kind: kaava_ipc::ChildKind::Subagent, name: "x".into(), agent_type: None, model: None, effort: None, goal: None, state: kaava_ipc::ChildState::Working, started_at: 0, finished_at: None, tools: 0, last_tool: None, depth: 1, parent: None, branch: None });
         h.spy(1, &spy);
         h.begin(run_of("builtin:fix-issue", "r", "C:\\w", 1, "g", 1)).unwrap();
         h.held(1, true);

@@ -1345,8 +1345,11 @@ struct Session {
     restored_ready: bool,
     /// A Claude tab's link (Task 10): told when its process ends.
     links: Option<Arc<LinkHub>>,
-    /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it).
+    /// A Claude tab's process id (Resume's live check tells Kaava's own writers by it); a shell
+    /// tab's while it follows a Claude started in it.
     child_pid: Option<u32>,
+    /// A shell tab's watch for a Claude started in it (`shell_claude`): told when it ends.
+    shells: Option<Arc<claude_agent::shell_claude::ShellClaudes>>,
     /// Its peeks' timers, only while a client peeks it ([`SessionManager::peek_start`]): with none,
     /// its output costs Peek nothing.
     peek: Option<Arc<PeekTimers>>,
@@ -1433,6 +1436,7 @@ impl Session {
             restored_ready: false,
             links: None,
             child_pid: None,
+            shells: None,
             peek: None,
             draft: Draft::default(),
             prompt_seen: false,
@@ -2102,6 +2106,9 @@ pub struct LinkHub {
     runs: Arc<crate::playbooks::hub::RunHub>,
     /// Told each tab whose link changed (its folder known now): the Chief of Staff's watch.
     on_link: Mutex<Option<LinkHook>>,
+    /// Claude started inside shell tabs (`claude` typed at the prompt): found and linked as a
+    /// Claude tab's process is, until it exits.
+    shells: Arc<claude_agent::shell_claude::ShellClaudes>,
 }
 
 /// What [`SessionManager::on_link`] is told: a tab whose link changed.
@@ -2135,7 +2142,7 @@ struct IsolateWatch {
 
 impl LinkHub {
     fn new(sessions: &Sessions) -> Arc<Self> {
-        Arc::new_cyclic(|me: &Weak<LinkHub>| {
+        let hub = Arc::new_cyclic(|me: &Weak<LinkHub>| {
             let spy = claude_agent::spy_watch::SpyHub::new();
             let radar = crate::radar::Radar::new();
             let feed = Arc::downgrade(&radar);
@@ -2185,8 +2192,100 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default() }
-        })
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new() }
+        });
+        let (adopt, release) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
+        hub.shells.hooks(
+            Box::new(move |id, pid, start, home: &std::path::Path| adopt.upgrade().is_some_and(|h| h.adopt_shell(id, pid, start, home))),
+            Box::new(move |id| {
+                if let Some(h) = release.upgrade() {
+                    h.release_shell(id);
+                }
+            }),
+        );
+        hub
+    }
+
+    /// Shell tab `id` follows Claude process `pid` (created at `start`) started in it, its Claude
+    /// folder `home`: linked as a Claude tab's process is ([`Self::follow_process`]). False if the
+    /// tab ended or is no plain shell.
+    fn adopt_shell(&self, id: SessionId, pid: u32, start: u64, home: &std::path::Path) -> bool {
+        let Some(agent) = crate::agents::adapter("claude") else { return false };
+        let Some(map) = self.sessions.upgrade() else { return false };
+        let cwd = {
+            let mut m = map.lock().unwrap();
+            let Some(s) = m.get_mut(&id) else { return false };
+            if !s.info.alive || s.info.program != Program::Shell || s.info.agent.is_some() {
+                return false;
+            }
+            s.links = self.me.upgrade();
+            s.child_pid = Some(pid);
+            s.info.cwd.clone()
+        };
+        self.follow_process(agent, id, home, (pid, start), (false, None), None, cwd);
+        true
+    }
+
+    /// Shell tab `id`'s Claude exited (the tab lives on): everything [`Self::adopt_shell`] started
+    /// stops (its unfinished agents are lost), and its link is forgotten, told as `not_linked`.
+    fn release_shell(&self, id: SessionId) {
+        for l in self.linkers_now() {
+            l.untrack(id);
+        }
+        self.spy.ended(id);
+        self.radar.ended(id);
+        self.checks.ended(id, claude_agent::clock::now_ms());
+        if let Some(u) = self.usage.get() {
+            u.ended(id);
+        }
+        if let Some(map) = self.sessions.upgrade()
+            && let Some(s) = map.lock().unwrap().get_mut(&id)
+        {
+            s.links = None;
+            s.child_pid = None;
+        }
+        self.links.lock().unwrap().remove(&id);
+        let mut listeners = self.listeners.lock().unwrap();
+        listeners.retain(|b| !b.is_finished());
+        for b in listeners.iter() {
+            b.send(kaava_ipc::ServerMsg::Link { session_id: id, link: AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None } });
+        }
+    }
+
+    /// Follows Claude process `pid` (`(pid, creation time)`) of tab `id`, `agent`'s folder `dir`:
+    /// the Spy and the radar (`isolated`: its own copy from its start; `own`: its own worktree),
+    /// its link (`known`: a Resume's, linked from the start), and its linker. A Claude tab's at its
+    /// spawn; a shell tab's when a Claude is found started in it.
+    #[allow(clippy::too_many_arguments)]
+    fn follow_process(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, dir: &std::path::Path, (pid, proc_start): (u32, u64), (isolated, own): (bool, Option<String>), known: Option<(String, Option<String>)>, cwd: Option<String>) {
+        let now = Instant::now();
+        let view = match known.clone() {
+            Some((conv, cwd)) => AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd },
+            None => AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None },
+        };
+        // The Spy and the radar follow only an adapter whose transcript the Spy reads (Claude's;
+        // Codex's rollouts are parsed, `agents::codex::records`, but not yet followed: Task C3).
+        if agent.caps().transcript {
+            self.spy.claude_tab(id, dir, proc_start);
+            // The radar: an isolated session (`--worktree`) is in its own copy from its start.
+            self.radar.claude_tab(id, isolated);
+            // Its own worktree's folder (E2E run 2): its transcript may be under that folder's name
+            // (the Spy, so the receipts), and its edits there are its own copy's (the radar).
+            self.spy.own_worktree(id, own.clone());
+            self.radar.own_worktree(id, own.as_deref());
+        }
+        self.set(id, view.clone());
+        // A Resume is linked from the start: its conversation is spied on at once.
+        if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
+            self.spy.linked(id, conv, view.cwd.clone());
+            self.radar.linked(id, view.cwd.as_deref());
+            if let Some(u) = self.usage.get() {
+                u.linked(id, conv);
+            }
+        }
+        if let Some(linker) = self.linker(agent) {
+            linker.track(crate::agents::link::TabProcess { id, pid, proc_start, spawned: now, cwd }, dir, known);
+        }
     }
 
     /// `agent`'s linker, made now if it is its first tab: told to report each change here, its
@@ -2222,6 +2321,13 @@ impl LinkHub {
     }
 
     fn changed(&self, id: SessionId, change: LinkChange) {
+        // A plain shell tab's Claude (`shell_claude`): only while it is followed (a report after its
+        // end is not), and never stored: the tab comes back as a shell. (A Codex tab is a shell
+        // program with its agent named: its own link, as ever.)
+        let shell = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).map(|s| s.info.program == Program::Shell && s.info.agent.is_none())).unwrap_or(false);
+        if shell && !self.shells.adopted(id) {
+            return;
+        }
         let link = match &change {
             LinkChange::Linked { id: conv, cwd, .. } => AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() },
             LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
@@ -2234,7 +2340,7 @@ impl LinkHub {
             }
         }
         if let LinkChange::Linked { id: conv, cwd, new_conversation } = change {
-            let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone()));
+            let key = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).and_then(|s| s.info.key.clone())).filter(|_| !shell);
             let store = self.store.lock().unwrap().clone();
             if let (Some(store), Some(key)) = (store, key) {
                 store.submit(move |db| log_failure("a Claude tab's link", records::link_seen(db, &key, &conv, cwd.as_deref(), new_conversation)));
@@ -2425,9 +2531,15 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.subscribers.clear();
             // Ends the writer thread once it has finished (or failed) what is already queued.
             s.input = None;
-            std::mem::replace(&mut s.pty, Pty::Released)
+            (std::mem::replace(&mut s.pty, Pty::Released), s.shells.take())
         })
     };
+    let (released, shells) = released.unzip();
+    // A shell tab's watch for a Claude started in it: told outside `sessions` (it may stop a watch,
+    // whose thread may be waiting for `sessions` to adopt).
+    if let Some(sh) = shells.flatten() {
+        sh.shell_ended(id);
+    }
     // See `PtyHandles`: never drop the handles with `sessions` held.
     drop(released);
 }
@@ -2531,6 +2643,7 @@ impl Drop for SessionManager {
         for l in self.links.linkers_now() {
             l.stop();
         }
+        self.links.shells.stop();
         self.links.spy.stop();
         self.links.radar.stop();
         if let Some(u) = self.links.usage.get() {
@@ -3346,6 +3459,8 @@ impl SessionManager {
         if let Some(agent) = agent.filter(|a| a.caps().link) {
             self.follow_link(agent, id, &spec, known);
             self.record_spawn_git(&info, &spec);
+        } else if program == Program::Shell && agent.is_none() {
+            self.watch_shell(id, &spec);
         }
         Ok(info)
     }
@@ -3661,34 +3776,23 @@ impl SessionManager {
                 }
             });
         }
-        let now = Instant::now();
-        let view = match known.clone() {
-            Some((conv, cwd)) => AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd },
-            None => AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None },
+        self.links.follow_process(agent, id, &dir, (pid, proc_start), (isolated, own), known, Some(spec.cwd.to_string_lossy().into_owned()));
+    }
+
+    /// A plain shell tab `id` (no agent): Claude Code started in it is looked for from now on
+    /// (`shell_claude`), in the Claude folder its environment names.
+    fn watch_shell(&self, id: SessionId, spec: &SpawnSpec) {
+        let Some(home) = crate::agents::adapter("claude").and_then(|a| a.home(spec.env.as_ref())) else { return };
+        let child = {
+            let mut map = self.sessions.lock().unwrap();
+            let Some(s) = map.get_mut(&id) else { return };
+            let Pty::Running(h) = &s.pty else { return };
+            let Some(child) = h.child() else { return };
+            s.shells = Some(Arc::clone(&self.links.shells));
+            child
         };
-        // The Spy and the radar follow only an adapter whose transcript the Spy reads (Claude's;
-        // Codex's rollouts are parsed, `agents::codex::records`, but not yet followed: Task C3).
-        if agent.caps().transcript {
-            self.links.spy.claude_tab(id, &dir, proc_start);
-            // The radar: an isolated session (`--worktree`) is in its own copy from its start.
-            self.links.radar.claude_tab(id, isolated);
-            // Its own worktree's folder (E2E run 2): its transcript may be under that folder's name
-            // (the Spy, so the receipts), and its edits there are its own copy's (the radar).
-            self.links.spy.own_worktree(id, own.clone());
-            self.links.radar.own_worktree(id, own.as_deref());
-        }
-        self.links.set(id, view.clone());
-        // A Resume is linked from the start: its conversation is spied on at once.
-        if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
-            self.links.spy.linked(id, conv, view.cwd.clone());
-            self.links.radar.linked(id, view.cwd.as_deref());
-            if let Some(u) = self.links.usage.get() {
-                u.linked(id, conv);
-            }
-        }
-        if let Some(linker) = self.links.linker(agent) {
-            linker.track(crate::agents::link::TabProcess { id, pid, proc_start, spawned: now, cwd: Some(spec.cwd.to_string_lossy().into_owned()) }, &dir, known);
-        }
+        // Outside `sessions`: it may start a watch.
+        self.links.shells.shell_started(id, &home, child.0, child.1);
     }
 
     /// Every change of a Claude tab's link goes to `backlog` from now on ([`ServerMsg::Link`]),

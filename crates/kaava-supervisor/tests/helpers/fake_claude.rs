@@ -39,7 +39,8 @@
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
 //! `subagent.meta.json`, `subagent-sidechain.jsonl`), into the conversation's transcript
 //! `projects/<folder(cwd)>/<id>.jsonl` and its `<id>/subagents/`:
-//! - `agent <agent> <description…>`: the lead's `Agent` `tool_use`, its async result
+//! - `agent <agent> <description…>`: the lead's `Agent` `tool_use` (its prompt `Do the made-up
+//!   job. Then report.`, its meta's `effort` `medium`), its async result
 //!   (`status: "async_launched"`), then `agent-<agent>.meta.json` written to a `.tmp` and renamed
 //!   50 ms later (as Claude does), then the subagent's first record;
 //! - `subtool <agent> <name> <target…>`: a finished tool call in the subagent's transcript;
@@ -171,9 +172,9 @@ fn main() {
             ["agent", agent, desc @ ..] => {
                 let desc = desc.join(" ");
                 let tid = format!("toolu_{agent}");
-                t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, "Agent", &serde_json::json!({"description": desc, "subagent_type": "general-purpose", "prompt": "[a made-up prompt]"}))));
+                t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, "Agent", &serde_json::json!({"description": desc, "subagent_type": "general-purpose", "prompt": "Do the made-up job. Then report."}))));
                 t.lead(&tool_result_rec(&id, &cwd, false, None, &tid, false, Some(serde_json::json!({"isAsync": true, "status": "async_launched", "agentId": agent, "description": desc}))));
-                let meta = serde_json::json!({"agentType": "general-purpose", "isBuiltIn": true, "description": desc, "toolUseId": tid, "spawnDepth": 1, "requestShape": "background", "model": "claude-fake-1"});
+                let meta = serde_json::json!({"agentType": "general-purpose", "isBuiltIn": true, "description": desc, "toolUseId": tid, "spawnDepth": 1, "requestShape": "background", "model": "claude-fake-1", "effort": "medium"});
                 t.meta(agent, &meta);
                 metas.insert(agent.to_string(), meta);
                 t.sub(agent, &user_rec(&id, &cwd, Some(agent), "[a made-up subagent prompt]"));

@@ -1,0 +1,1 @@
+{"agentType": "general-purpose", "isBuiltIn": true, "launchedOnNamedModel": true, "description": "Look for the reader's callers", "toolUseId": "toolu_01MADEUPEFFORT00000000001", "spawnDepth": 1, "requestShape": "background", "requestNonInteractive": true, "model": "sonnet", "effort": "medium", "pickedEffortModel": "claude-opus-5-5", "finished": true}

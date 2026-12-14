@@ -41,6 +41,8 @@ pub struct Meta {
     pub spawn_depth: Option<u8>,
     pub parent: Option<String>,
     pub model: Option<String>,
+    /// Its reasoning effort (`effort`), when Claude Code records one.
+    pub effort: Option<String>,
     pub finished: bool,
     pub branch: Option<String>,
 }
@@ -65,6 +67,7 @@ pub fn parse_meta(bytes: &[u8]) -> MetaRead {
         parent: o.get("parentAgentId").and_then(Value::as_str).map(str::to_owned),
         // `model` when it was asked for, else the one Claude picked (most meta files: Task 1).
         model: text("model").or_else(|| text("pickedEffortModel")),
+        effort: text("effort"),
         finished: o.get("finished").and_then(Value::as_bool).unwrap_or(false),
         branch: text("worktreeBranch"),
     })
@@ -83,6 +86,8 @@ fn ended_as(status: Option<&str>) -> Option<ChildState> {
 struct AgentCall {
     description: Option<String>,
     agent_type: Option<String>,
+    /// What its prompt asks for (`record::goal_of`).
+    goal: Option<String>,
     at: Option<u64>,
     /// The child its result named.
     agent: Option<String>,
@@ -235,7 +240,7 @@ impl Spy {
                     if let Some(a) = agent {
                         // A call a child's row may name (its meta file's `toolUseId`): every row.
                         self.touch_all();
-                        self.calls.insert(id.clone(), AgentCall { description: a.description.clone(), agent_type: a.subagent_type.clone(), at: *at, ..AgentCall::default() });
+                        self.calls.insert(id.clone(), AgentCall { description: a.description.clone(), agent_type: a.subagent_type.clone(), goal: a.goal.clone(), at: *at, ..AgentCall::default() });
                     }
                     if let Some(t) = todos {
                         self.todos = (t.total > 0).then_some(PlanCount { done: t.done, total: t.total });
@@ -448,6 +453,8 @@ impl Spy {
                 name,
                 agent_type: meta.and_then(|m| m.agent_type.clone()).or_else(|| call.and_then(|k| k.agent_type.clone())),
                 model: meta.and_then(|m| m.model.clone()),
+                effort: meta.and_then(|m| m.effort.clone()),
+                goal: call.and_then(|k| k.goal.clone()),
                 state,
                 started_at,
                 finished_at: if state == ChildState::Working || state == ChildState::Unknown { None } else { finished_at },

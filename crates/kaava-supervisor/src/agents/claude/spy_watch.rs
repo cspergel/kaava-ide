@@ -900,7 +900,9 @@ impl SpyWatch {
         let mut old = None;
         st.trees_stale = true;
         match st.tracked.get_mut(&id) {
-            Some(t) if t.reader.conversation() == conversation => {
+            // The same conversation, still followed (one whose process ended and is followed again,
+            // a shell tab's Claude started again with `--continue`, starts over).
+            Some(t) if t.reader.conversation() == conversation && t.ending.is_none() => {
                 t.reader.set_cwd(cwd);
                 t.reader.set_own(own);
                 t.hint = hint::ALL;
@@ -1962,7 +1964,7 @@ mod tests {
         SpyState {
             children: children
                 .iter()
-                .map(|(id, st, tools)| kaava_ipc::Child { id: (*id).into(), kind: kaava_ipc::ChildKind::Subagent, name: format!("Job {id}"), agent_type: None, model: None, state: *st, started_at: 1, finished_at: None, tools: *tools, last_tool: None, depth: 1, parent: None, branch: None })
+                .map(|(id, st, tools)| kaava_ipc::Child { id: (*id).into(), kind: kaava_ipc::ChildKind::Subagent, name: format!("Job {id}"), agent_type: None, model: None, effort: None, goal: None, state: *st, started_at: 1, finished_at: None, tools: *tools, last_tool: None, depth: 1, parent: None, branch: None })
                 .collect(),
             ..SpyState::default()
         }
