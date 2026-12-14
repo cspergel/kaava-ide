@@ -1154,6 +1154,33 @@ pub const FEATURE_AGENT_LINK: &str = "agent_link";
 /// [`ServerMsg::WorktreeIgnore`], [`SessionInfo::worktree`]).
 pub const FEATURE_WORKTREE: &str = "worktree";
 
+/// In [`ServerMsg::Welcome`]'s `features` (M8 spike): the supervisor takes Claude Code hook events
+/// from the Kaava events plugin's forwarder on loopback and sends them as [`ServerMsg::Hook`].
+pub const FEATURE_HOOKS: &str = "hooks";
+
+/// A Claude Code hook event, as the supervisor's hook intake passes it on (M8 spike): names and
+/// ids only. No tool input, prompt, message or report text crosses here: what the event carried
+/// beyond these stays in the intake's memory for the moment it is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HookSignal {
+    /// `hook_event_name`: `SubagentStart`, `SubagentStop`, `Notification`, `PermissionRequest`,
+    /// `SessionStart`, `SessionEnd`, `Stop`, ...
+    pub event: String,
+    /// Claude Code's own `session_id` (the conversation), when the event carried one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// `Notification`'s `notification_type` (`permission_prompt`, `idle_prompt`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_type: Option<String>,
+    /// The tool's name (`PermissionRequest`, `PreToolUse`, `PostToolUse`): never its input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
 /// The longest layout [`ClientMsg::SaveLayout`] may carry, as JSON text.
 pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
 
@@ -1604,6 +1631,11 @@ pub enum ServerMsg {
     /// [`crate::bridge::remote_link_matches`] allows), at once for each known and on each change.
     /// Kaava never turns Remote Control on: a session without one has no such message.
     RemoteLink { session_id: SessionId, url: String },
+    // ---- The hook feed (M8 spike, FEATURE_HOOKS) ----
+    /// A Claude Code hook event posted from session `session_id`'s tab by the Kaava events
+    /// plugin's forwarder (it names its tab: `KAAVA_SESSION_ID` in the tab's environment). Sent to
+    /// every connection that watches links, in the order the intake took them.
+    Hook { session_id: SessionId, hook: HookSignal },
     // ---- Starting a session from the phone (FEATURE_PHONE_START; crates/kaava-ipc/src/phone_start.rs) ----
     /// The reply to [`ClientMsg::StartOptions`], and again on each change of the setting.
     StartOptions(crate::phone_start::StartOptions),

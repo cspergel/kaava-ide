@@ -84,6 +84,14 @@ test = false
 doc = false
 
 # A git that misbehaves, for New project's `git init` step (tests/project_create.rs).
+# The Kaava events plugin's forwarder (crates/kaava-hook), built here too so the supervisor's own
+# tests get its path (M8 spike).
+[[bin]]
+name = "kaava-test-hook"
+path = "../kaava-hook/src/main.rs"
+test = false
+doc = false
+
 [[bin]]
 name = "kaava-test-fake-git"
 path = "tests/helpers/fake_git.rs"

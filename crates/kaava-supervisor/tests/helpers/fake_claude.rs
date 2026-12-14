@@ -169,6 +169,39 @@ fn main() {
                 std::io::stdout().flush().unwrap();
                 continue;
             }
+            // `hook <Event> [<a>] [<b>]` (M8 spike): runs the hook command from sidecar `<exe>.hook`
+            // (the forwarder's path) as Claude Code runs an exec-form command hook: the event's
+            // JSON input, in the documented shapes (code.claude.com/docs/en/hooks), on its stdin, in
+            // this process's environment. `SubagentStart <agent> <type>`, `SubagentStop <agent>
+            // <type>`, `Notification <type>`, `PermissionRequest <tool>`, `SessionStart`, `Stop`.
+            ["hook", event, rest @ ..] => {
+                let tpath = claude.join("projects").join(cwd.replace([':', '\\', '/'], "-")).join(format!("{id}.jsonl"));
+                let mut j = serde_json::json!({"session_id": id, "transcript_path": tpath.to_string_lossy(), "cwd": cwd, "permission_mode": "default", "hook_event_name": event});
+                match (*event, rest) {
+                    ("SubagentStart", [agent, ty, ..]) => { j["agent_id"] = (*agent).into(); j["agent_type"] = (*ty).into(); }
+                    ("SubagentStop", [agent, ty, ..]) => {
+                        j["agent_id"] = (*agent).into(); j["agent_type"] = (*ty).into(); j["stop_hook_active"] = false.into();
+                        j["last_assistant_message"] = "A made-up report.".into();
+                    }
+                    ("Notification", [ty, ..]) => { j["notification_type"] = (*ty).into(); j["message"] = "Claude needs your permission".into(); }
+                    ("PermissionRequest", [tool, ..]) => { j["tool_name"] = (*tool).into(); j["tool_input"] = serde_json::json!({"command": "made-up --secret-arg", "description": "A made-up command"}); }
+                    ("SessionStart", _) => { j["source"] = "startup".into(); }
+                    _ => {}
+                }
+                let fwd = std::fs::read_to_string(format!("{}.hook", exe.display())).unwrap_or_default();
+                let t0 = std::time::Instant::now();
+                let out = std::process::Command::new(fwd.trim()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().and_then(|mut c| {
+                    c.stdin.take().unwrap().write_all(j.to_string().as_bytes())?;
+                    c.wait_with_output()
+                });
+                let us = t0.elapsed().as_micros();
+                match out {
+                    Ok(o) => println!("fake-claude hook {event} exit {} us {us} out {} err {}", o.status.code().unwrap_or(-1), o.stdout.len(), o.stderr.len()),
+                    Err(e) => println!("fake-claude hook {event} failed {e}"),
+                }
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
             ["agent", agent, desc @ ..] => {
                 let desc = desc.join(" ");
                 let tid = format!("toolu_{agent}");

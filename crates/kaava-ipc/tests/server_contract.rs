@@ -137,6 +137,11 @@ fn expected(name: &str) -> ServerMsg {
         "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
         // The Spy (the Spy plan, Task 4).
         "spy" | "spy_empty" | "spy_detail" | "spies" => spy_expected(name),
+        // The hook feed (M8 spike).
+        "hook" => ServerMsg::Hook {
+            session_id: 3,
+            hook: kaava_ipc::HookSignal { event: "SubagentStart".into(), claude_session: Some("0a1b".into()), agent_id: Some("a1".into()), agent_type: Some("Explore".into()), ..Default::default() },
+        },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

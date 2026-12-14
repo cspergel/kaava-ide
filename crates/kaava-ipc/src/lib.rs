@@ -76,7 +76,7 @@ pub use new_project::FEATURE_PROJECT_CREATE;
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
 pub use messages::{
-    AgentLink, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
+    AgentLink, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, FEATURE_HOOKS, HookSignal, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
     ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement, Worktree,
 };
 // The Spy (its own block: the Spy plan, Task 4).

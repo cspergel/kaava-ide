@@ -1,0 +1,14 @@
+[package]
+name = "kaava-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The Kaava events plugin's forwarder (M8 spike, kaava-native docs/M8-signal.md): Claude Code runs
+# it as an exec-form command hook; it posts the hook's JSON to the supervisor's loopback intake as
+# the tab it runs in. Standard library only, so it starts fast and stays small.
+[[bin]]
+name = "kaava-hook"
+path = "src/main.rs"
+
+[dependencies]

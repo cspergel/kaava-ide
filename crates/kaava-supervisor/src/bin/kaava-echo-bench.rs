@@ -646,6 +646,7 @@ impl Bench {
                     | ServerMsg::PushRefused { .. }
                     | ServerMsg::ReviewRefused { .. }
                     | ServerMsg::RemoteLink { .. }
+                    | ServerMsg::Hook { .. }
                     // Start from phone (the phone companion plan).
                     | ServerMsg::StartOptions(_)
                     | ServerMsg::PhoneStarted { .. }
