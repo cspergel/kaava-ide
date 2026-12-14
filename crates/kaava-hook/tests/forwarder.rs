@@ -182,6 +182,61 @@ fn the_plugins_version_is_the_forwarders() {
     assert!(src.contains(&format!("pub const VERSION: &str = \"{}\";", p.version)));
 }
 
+/// The files Claude is given, and the forwarder's source: what the version stands for (M8 S3).
+/// Kaava refreshes the user's copy only when the version rises, so a change to any of these
+/// without a higher version would never reach anyone.
+const PLUGIN_FILES: &[&str] = &[
+    "plugin/claude-plugin/.claude-plugin/marketplace.json",
+    "plugin/claude-plugin/kaava-events/.claude-plugin/plugin.json",
+    "plugin/claude-plugin/kaava-events/hooks/hooks.json",
+    "crates/kaava-hook/src/main.rs",
+];
+
+/// Each version and the hash of its files (`tree_hash`). A new version adds a line; a line is
+/// never changed.
+const RECORDED: &[(&str, u64)] = &[("0.1.0", 0x8358_413d_8aa3_b00c)];
+
+/// FNV-1a over each file's path and its text with CRLF read as LF (git's checkout may turn either
+/// into the other), in the order above.
+fn tree_hash(read: impl Fn(&str) -> String) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h ^= u64::from(x);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for f in PLUGIN_FILES {
+        eat(f.as_bytes());
+        eat(&[0]);
+        eat(read(f).replace("\r\n", "\n").as_bytes());
+        eat(&[0]);
+    }
+    h
+}
+
+fn repo_file(rel: &str) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel)).unwrap()
+}
+
+/// Must fail: a plugin file (or the forwarder's source) changed while `plugin.json`'s version did
+/// not, so Kaava would never refresh the user's copy.
+#[test]
+fn changing_a_plugin_file_without_its_version_fails() {
+    let version = serde_json_lite::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/claude-plugin/kaava-events/.claude-plugin/plugin.json")).version;
+    let now = tree_hash(repo_file);
+    let recorded = RECORDED.iter().find(|(v, _)| *v == version).map(|(_, h)| *h);
+    assert_eq!(recorded, Some(now), "the plugin's files changed without a new version: raise `plugin.json`'s version (and `VERSION`), then record (\"{version}\", {now:#x}) in RECORDED");
+}
+
+/// The hash sees one changed byte, and CRLF or LF alone changes nothing.
+#[test]
+fn the_tree_hash_sees_a_change_and_ignores_line_ends() {
+    let base = tree_hash(repo_file);
+    assert_ne!(tree_hash(|f| if f.ends_with("hooks.json") { repo_file(f).replacen("async", "asynx", 1) } else { repo_file(f) }), base);
+    assert_eq!(tree_hash(|f| repo_file(f).replace("\r\n", "\n").replace('\n', "\r\n")), base);
+}
+
 /// The forwarder is std only, so its test reads JSON by hand: just the version field.
 mod serde_json_lite {
     pub struct Plugin {
