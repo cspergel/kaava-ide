@@ -68,5 +68,9 @@
   { "name": "spy_empty",        "json": { "type": "spy", "session_id": 5, "spy": { "lead": { "tools": 0 }, "children": [], "folded": { "done": 0, "failed": 0, "lost": 0 } } } },
   { "name": "spy_detail",       "json": { "type": "spy_detail", "session_id": 4, "child": "a8f8f27e2f359095d", "tools": [ { "name": "Read", "target": "C:\\work\\src\\main.ts", "since": 1795579545000 }, { "name": "Edit", "target": "src/reader/progress.ts", "since": 1795579550000 } ] } },
   { "name": "spies",            "json": { "type": "spies", "spies": [ { "session_id": 4, "spy": { "lead": { "tools": 2 }, "children": [], "folded": { "done": 0, "failed": 0, "lost": 0 } } }, { "session_id": 5, "spy": { "lead": { "tools": 0 }, "children": [], "folded": { "done": 0, "failed": 0, "lost": 0 } } } ] } },
-  { "name": "hook",             "json": { "type": "hook", "session_id": 3, "hook": { "event": "SubagentStart", "claude_session": "0a1b", "agent_id": "a1", "agent_type": "Explore" } } }
+  { "name": "hook",             "json": { "type": "hook", "session_id": 3, "hook": { "seq": 12, "conversation": "0a1b", "turn": "needs_you", "turn_at": 1765700000000, "asks": [ { "id": 4, "kind": "permission", "agent_id": "a1", "agent_type": "Explore", "tool": "Bash", "label": "npm test", "more": 1, "at": 1765700000000, "detail": true } ] } } },
+  { "name": "agent_report",     "json": { "type": "agent_report", "session_id": 3, "agent": "a1", "result": "Found 4 tables.", "result_bytes": 15, "files": ["src/a.rs"] } },
+  { "name": "ask_detail",       "json": { "type": "ask_detail", "session_id": 3, "ask": 4, "text": "cd app && npm test" } },
+  { "name": "hooks_status",     "json": { "type": "hooks_status", "on": true, "listening": true, "plugin": { "version": "0.1.0", "protocol": 1, "at": 1765700000000 }, "shipped": "0.1.0", "events": 9, "refused": 0, "dropped": 0, "foreign": 0, "tabs_without": 1 } },
+  { "name": "hooks_test",       "json": { "type": "hooks_test", "ran": true, "exit": 0, "ms": 7, "arrived": true } }
 ]

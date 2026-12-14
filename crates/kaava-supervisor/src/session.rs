@@ -2111,9 +2111,9 @@ pub struct LinkHub {
     shells: Arc<claude_agent::shell_claude::ShellClaudes>,
     /// Orders a shell tab's link reports and its release (see [`LinkHub::changed`]).
     shell_gate: Mutex<()>,
-    /// The hook intake (M8 spike, `crate::hook_intake`): made at the first spawn while
-    /// `KAAVA_HOOKS=1`; `Some(None)` when it is off or could not listen.
-    hooks: std::sync::OnceLock<Option<crate::hook_intake::HookIntake>>,
+    /// The hook feed (M8, `crate::hook_hub`): its intake listens while the `agent_hooks`
+    /// setting is on.
+    pub(crate) hooks: Arc<crate::hook_hub::HookHub>,
 }
 
 /// What [`SessionManager::on_link`] is told: a tab whose link changed.
@@ -2145,13 +2145,54 @@ struct IsolateWatch {
     last: Option<kaava_ipc::IsolatePending>,
 }
 
+/// M8: what the hook feed asks of the session manager.
+impl crate::hook_hub::Sessions for LinkHub {
+    fn processes(&self, id: SessionId) -> Option<claude_agent::shell_claude::TabProcesses> {
+        if let Some(p) = self.shells.processes(id) {
+            return Some(p);
+        }
+        let map = self.sessions.upgrade()?;
+        let m = map.lock().unwrap();
+        let s = m.get(&id)?;
+        let Pty::Running(h) = &s.pty else { return None };
+        let root = h.child()?;
+        // A Claude tab's own process is its Claude; any other program follows none.
+        Some((root, (s.info.program == Program::Claude).then_some(root)))
+    }
+
+    fn conversation(&self, id: SessionId, conv: &str, cwd: Option<String>) {
+        let link = self.links.lock().unwrap().get(&id).cloned();
+        match link {
+            // A tab whose Claude is followed: the hook names its conversation at once (a first, or
+            // after `/clear` or `/resume`), as its pid file would.
+            Some(l) if l.conversation_id.as_deref() != Some(conv) => self.changed(id, LinkChange::Linked { id: conv.to_owned(), cwd, new_conversation: true }),
+            Some(_) => {}
+            // A shell's Claude not found yet: its pid files are looked at now.
+            None => self.shells.look_now(id),
+        }
+    }
+
+    fn spy_changed(&self, id: SessionId) {
+        self.spy.refresh(id);
+    }
+
+    fn live(&self) -> Vec<SessionId> {
+        self.sessions.upgrade().map(|m| m.lock().unwrap().iter().filter(|(_, s)| s.info.alive).map(|(id, _)| *id).collect()).unwrap_or_default()
+    }
+}
+
 impl LinkHub {
     fn new(sessions: &Sessions) -> Arc<Self> {
+        let hooks_hub = crate::hook_hub::HookHub::new();
         let hub = Arc::new_cyclic(|me: &Weak<LinkHub>| {
             let spy = claude_agent::spy_watch::SpyHub::new();
             let radar = crate::radar::Radar::new();
             let feed = Arc::downgrade(&radar);
+            let hooks_feed = Arc::downgrade(&hooks_hub);
             spy.on_touch(Arc::new(move |id, touches| {
+                if let Some(h) = hooks_feed.upgrade() {
+                    h.touched(id, &touches);
+                }
                 if let Some(r) = feed.upgrade() {
                     r.touched(id, &touches, claude_agent::clock::now_ms());
                 }
@@ -2197,8 +2238,14 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), hooks: std::sync::OnceLock::new() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), hooks: hooks_hub }
         });
+        // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
+        // it knows to the Spy's states.
+        let me: Weak<dyn crate::hook_hub::Sessions> = Arc::downgrade(&hub) as Weak<LinkHub>;
+        hub.hooks.wire(me);
+        let feed = Arc::downgrade(&hub.hooks);
+        hub.spy.decorate(Arc::new(move |id, s| feed.upgrade().and_then(|h| h.decorate(id, s))));
         let (adopt, release) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
         hub.shells.hooks(
             Box::new(move |id, pid, start, home: &std::path::Path| adopt.upgrade().is_some_and(|h| h.adopt_shell(id, pid, start, home))),
@@ -2243,6 +2290,8 @@ impl LinkHub {
     /// ([`Self::changed`]).
     fn release_shell(&self, id: SessionId) {
         let _gate = self.shell_gate.lock().unwrap();
+        // M8: its asks close, its turn is Ended (its agents' results stay until the tab closes).
+        self.hooks.claude_ended(id);
         for l in self.linkers_now() {
             l.untrack(id);
         }
@@ -2317,7 +2366,11 @@ impl LinkHub {
         });
         let linker: Arc<dyn crate::agents::link::Linker> = Arc::from(agent.linker(report, Box::new(move |id| at_prompt(&map, id)))?);
         let (waits, busy) = (Arc::downgrade(&self.spy), Arc::downgrade(&self.radar));
+        let hooks = Arc::downgrade(&self.hooks);
         linker.on_status(Box::new(move |id, waiting, status| {
+            if let Some(h) = hooks.upgrade() {
+                h.waiting(id, waiting.as_deref());
+            }
             if let Some(s) = waits.upgrade() {
                 s.waiting(id, waiting);
             }
@@ -2450,31 +2503,9 @@ impl LinkHub {
         });
     }
 
-    /// The hook intake's variables for tab `id`'s environment, starting the intake the first time
-    /// (M8 spike); `None` while it is off.
+    /// The hook feed's variables for tab `id`'s environment (M8 D3); `None` while it is off.
     fn hook_env(&self, id: SessionId) -> Option<[(std::ffi::OsString, std::ffi::OsString); 3]> {
-        let intake = self.hooks.get_or_init(|| {
-            if !crate::hook_intake::HookIntake::wanted() {
-                return None;
-            }
-            let me = self.me.clone();
-            crate::hook_intake::HookIntake::start(Arc::new(move |id, hook| {
-                if let Some(hub) = me.upgrade() {
-                    hub.hook(id, hook);
-                }
-            }))
-            .ok()
-        });
-        intake.as_ref().map(|i| i.env_for(id))
-    }
-
-    /// A hook event from tab `id`: every connection that watches links is told.
-    fn hook(&self, id: SessionId, hook: kaava_ipc::HookSignal) {
-        let mut listeners = self.listeners.lock().unwrap();
-        listeners.retain(|b| !b.is_finished());
-        for b in listeners.iter() {
-            b.send(kaava_ipc::ServerMsg::Hook { session_id: id, hook: hook.clone() });
-        }
+        self.hooks.env_for(id)
     }
 
     fn listen(&self, backlog: &Arc<Backlog>) {
@@ -3866,6 +3897,13 @@ impl SessionManager {
         self.links.listen(backlog);
     }
 
+    // ---- The hook feed (M8, `crate::hook_hub`) ----
+
+    /// The hook feed: its setting, its states, its answers.
+    pub fn hooks(&self) -> &Arc<crate::hook_hub::HookHub> {
+        &self.links.hooks
+    }
+
     /// Session `id`'s link, if it is a Claude tab with one.
     pub fn link_of(&self, id: SessionId) -> Option<AgentLink> {
         self.links.links.lock().unwrap().get(&id).cloned()
@@ -3958,7 +3996,11 @@ impl SessionManager {
         }
         let hub = crate::usage::service::UsageHub::start(cfg);
         let weak = Arc::downgrade(&hub);
+        let hooks = Arc::downgrade(&self.links.hooks);
         self.links.spy.on_usage(Arc::new(move |batches| {
+            if let Some(h) = hooks.upgrade() {
+                h.usage(&batches);
+            }
             if let Some(h) = weak.upgrade() {
                 h.spy(batches);
             }
@@ -4011,7 +4053,8 @@ impl SessionManager {
             move |code: Option<u32>| record_exit(&sessions, id, code)
         };
 
-        // M8 spike: with the hook intake on, the tab's environment names it and the intake.
+        // M8: with the hook feed on, the tab's environment names it and the intake (D3).
+        self.links.hooks.folder(id, Some(spec.cwd.to_string_lossy().into_owned()));
         let hooked = self.links.hook_env(id).map(|vars| {
             let mut env = spec.env.clone().unwrap_or_else(|| std::env::vars_os().collect());
             env.retain(|(k, _)| !vars.iter().any(|(n, _)| n.eq_ignore_ascii_case(k)));
@@ -4639,6 +4682,7 @@ impl SessionManager {
                     self.watchers.forget(id);
                     self.links.spy.removed(id);
                     self.links.radar.removed(id);
+                    self.links.hooks.ended(id);
                     self.links.remote.forget(id);
                     if let Some(Session { store: Some(store), info: SessionInfo { key: Some(key), .. }, .. }) = removed {
                         store.submit(move |db| log_failure("a removed session", records::session_removed(db, &key)));

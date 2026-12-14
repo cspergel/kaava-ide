@@ -1,163 +1,194 @@
-//! The hook intake (M8 spike, `kaava-native/docs/M8-signal.md`): Claude Code hook events from the
+//! The hook intake (M8 S1, `kaava-native/docs/M8-signal.md`): Claude Code hook events from the
 //! Kaava events plugin's forwarder (`kaava-hook`), taken on loopback.
 //!
-//! - **Where:** one listener on `127.0.0.1`, a port the OS picks, made at the first session spawned
-//!   while it is on. It is on only when `KAAVA_HOOKS=1` is in the supervisor's environment (the
-//!   spike's switch; M8 proper makes it a setting).
-//! - **Who:** each request carries this run's token (`X-Kaava-Token`, random per run, never stored)
-//!   and names its tab in the path (`POST /hook/<session id>`): the forwarder reads both from the
-//!   tab's environment (`KAAVA_HOOK_TOKEN`, `KAAVA_SESSION_ID`), which the supervisor sets at the
-//!   spawn ([`HookIntake::env_for`]). A wrong token or a bad request is closed with nothing said.
-//! - **What:** the headers at most [`MAX_HEAD`] bytes, the body at most [`MAX_BODY`]; a read that
-//!   stalls ends after [`READ_TIMEOUT`]. The JSON is parsed in memory and only the names and ids
-//!   of [`kaava_ipc::HookSignal`] go on; the rest (tool input, messages, reports) is dropped with
-//!   the buffer. Nothing is written to disk.
-//! - **Answer:** `200` with an empty body, which Claude Code reads as "no decision" (M10 answers
-//!   permissions here).
-//! - **Cost:** one thread blocked in `accept` while idle; no timer.
+//! - **Where:** one listener on `127.0.0.1`, while the `agent_hooks` setting is on
+//!   ([`crate::hook_hub`] starts and stops it). Off: no listener and no thread.
+//! - **Who:** each request carries this run's token (`X-Kaava-Token`, random per run, never stored
+//!   or logged) and the protocol's version (`X-Kaava-Hook`), and names its tab in the path
+//!   (`POST /hook/<session id>`). A wrong token, a missing header, a bad method or path, a head
+//!   over [`MAX_HEAD`] or a body over [`MAX_BODY`]: closed with nothing said, counted as refused.
+//! - **One deadline per request:** [`DEADLINE`] from accept to the body's last byte, so a stuck
+//!   connection cannot hold the next one for longer than the forwarder waits.
+//! - **Answer first:** `200` with an empty body (no decision) is written before the event is
+//!   applied, so the forwarder never waits on Kaava's own work ([`Handler::judge`] alone runs
+//!   before it: the process chain must be looked at while the forwarder still lives).
+//! - **Nothing is written to disk.** The body is handed over in memory and dropped.
 use std::{
-    ffi::OsString,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
-    sync::Arc,
-    time::Duration,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use kaava_ipc::{HookSignal, SessionId};
+use kaava_ipc::SessionId;
 
 pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_BODY: usize = 256 * 1024;
-pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// From accept to the body's last byte.
+pub const DEADLINE: Duration = Duration::from_millis(500);
+/// The forwarder-to-intake protocol versions this build reads.
+pub const PROTOCOLS: std::ops::RangeInclusive<u8> = 1..=1;
 
-/// Told each event: the tab that posted it, and what it was.
-pub type OnHook = Arc<dyn Fn(SessionId, HookSignal) + Send + Sync>;
+/// One good request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub session: SessionId,
+    pub body: Vec<u8>,
+    pub protocol: u8,
+    /// `X-Kaava-Plugin`: the forwarder's version.
+    pub plugin: Option<String>,
+    /// `X-Kaava-Pid`: the forwarder's process (D8).
+    pub pid: Option<u32>,
+    /// `X-Kaava-Cut`: the body is the first part of a larger input.
+    pub cut: bool,
+}
+
+/// What the intake hands requests to.
+pub trait Handler: Send + Sync {
+    /// Before the answer: whether to take it (the chain check, D8). Quick.
+    fn judge(&self, req: &Request) -> bool;
+    /// After the answer: the event, applied.
+    fn apply(&self, req: Request);
+    /// A request was refused (a counter).
+    fn refused(&self);
+}
 
 pub struct HookIntake {
     port: u16,
     token: String,
+    stop: Arc<AtomicBool>,
 }
 
 impl HookIntake {
-    /// Whether the switch is on (the spike's: `KAAVA_HOOKS=1`).
-    pub fn wanted() -> bool {
-        std::env::var_os("KAAVA_HOOKS").is_some_and(|v| v == "1")
-    }
-
-    /// Listens on loopback and hands each accepted event to `on_hook`, on its own thread.
-    pub fn start(on_hook: OnHook) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    /// Listens on loopback (on `port` if it is free, else a port the OS picks) with `token`, and
+    /// serves requests one after another on its own thread.
+    pub fn start(port: Option<u16>, token: String, handler: Arc<dyn Handler>) -> std::io::Result<Self> {
+        let listener = port.and_then(|p| TcpListener::bind(("127.0.0.1", p)).ok()).map_or_else(|| TcpListener::bind(("127.0.0.1", 0)), Ok)?;
         let port = listener.local_addr()?.port();
-        let token = new_token();
-        let expect = token.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (expect, done) = (token.clone(), Arc::clone(&stop));
         std::thread::Builder::new().name("hook-intake".into()).spawn(move || {
             for conn in listener.incoming() {
-                let Ok(conn) = conn else { continue };
-                if let Some((id, sig)) = serve(conn, &expect) {
-                    on_hook(id, sig);
+                if done.load(Ordering::Acquire) {
+                    return;
                 }
+                let Ok(conn) = conn else { continue };
+                serve(conn, &expect, &*handler);
             }
         })?;
-        Ok(Self { port, token })
+        Ok(Self { port, token, stop })
     }
 
     pub fn port(&self) -> u16 {
         self.port
     }
 
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     /// The variables a tab's environment gets so the forwarder can reach this intake as tab `id`.
-    pub fn env_for(&self, id: SessionId) -> [(OsString, OsString); 3] {
-        [
-            ("KAAVA_SESSION_ID".into(), id.to_string().into()),
-            ("KAAVA_HOOK_PORT".into(), self.port.to_string().into()),
-            ("KAAVA_HOOK_TOKEN".into(), self.token.clone().into()),
-        ]
+    pub fn env_for(&self, id: SessionId) -> [(std::ffi::OsString, std::ffi::OsString); 3] {
+        [("KAAVA_SESSION_ID".into(), id.to_string().into()), ("KAAVA_HOOK_PORT".into(), self.port.to_string().into()), ("KAAVA_HOOK_TOKEN".into(), self.token.clone().into())]
+    }
+}
+
+impl Drop for HookIntake {
+    /// Stops listening: the thread is woken by a connection of its own and ends; the port closes.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_millis(200));
     }
 }
 
 /// 128 random bits as hex (a v4 UUID: the OS's generator), as the server's own token is made.
-fn new_token() -> String {
+pub fn new_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// One request: answered `200` and parsed if it is a good one.
-fn serve(mut conn: TcpStream, token: &str) -> Option<(SessionId, HookSignal)> {
-    conn.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
-    let (id, body) = read_request(&mut conn, token)?;
+fn serve(mut conn: TcpStream, token: &str, handler: &dyn Handler) {
+    let end = Instant::now() + DEADLINE;
+    let Some(req) = read_request(&mut conn, token, end) else {
+        handler.refused();
+        return;
+    };
+    if !handler.judge(&req) {
+        // Judged not this tab's: answered all the same (no decision), never applied.
+        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
     let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    Some((id, parse(&body)?))
+    drop(conn);
+    handler.apply(req);
 }
 
-/// The request's tab and body, if its method, path, token and sizes are right.
-fn read_request(conn: &mut TcpStream, token: &str) -> Option<(SessionId, Vec<u8>)> {
+fn read_some(conn: &mut TcpStream, buf: &mut [u8], end: Instant) -> Option<usize> {
+    let left = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+    conn.set_read_timeout(Some(left)).ok()?;
+    match conn.read(buf) {
+        Ok(0) | Err(_) => None,
+        Ok(n) => Some(n),
+    }
+}
+
+/// The request, if its method, path, headers, token and sizes are right, read by `end`.
+fn read_request(conn: &mut TcpStream, token: &str, end: Instant) -> Option<Request> {
     let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 4096];
+    let mut chunk = [0u8; 8192];
     let head_end = loop {
-        if let Some(i) = find(&buf, b"\r\n\r\n") {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
         }
         if buf.len() > MAX_HEAD {
             return None;
         }
-        let n = conn.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
+        let n = read_some(conn, &mut chunk, end)?;
         buf.extend_from_slice(&chunk[..n]);
     };
+    if head_end > MAX_HEAD {
+        return None;
+    }
     let head = std::str::from_utf8(&buf[..head_end]).ok()?;
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, path) = (first.next()?, first.next()?);
-    let id: SessionId = path.strip_prefix("/hook/")?.parse().ok()?;
     if method != "POST" {
         return None;
     }
-    let (mut len, mut ok) = (None, false);
+    let session: SessionId = path.strip_prefix("/hook/")?.parse().ok()?;
+    let (mut len, mut ok, mut protocol, mut plugin, mut pid, mut cut) = (None, false, None, None, None, false);
     for l in lines {
         let Some((k, v)) = l.split_once(':') else { continue };
-        let (k, v) = (k.trim(), v.trim());
-        if k.eq_ignore_ascii_case("content-length") {
-            len = v.parse::<usize>().ok();
-        } else if k.eq_ignore_ascii_case("x-kaava-token") {
-            ok = constant_eq(v.as_bytes(), token.as_bytes());
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "content-length" => len = v.parse::<usize>().ok(),
+            "x-kaava-token" => ok = constant_eq(v.as_bytes(), token.as_bytes()),
+            "x-kaava-hook" => protocol = v.parse::<u8>().ok(),
+            "x-kaava-plugin" => plugin = Some(v.chars().filter(|c| c.is_ascii_alphanumeric() || ".-+".contains(*c)).take(32).collect::<String>()),
+            "x-kaava-pid" => pid = v.parse::<u32>().ok(),
+            "x-kaava-cut" => cut = v == "1",
+            _ => {}
         }
     }
+    let protocol = protocol.filter(|p| PROTOCOLS.contains(p))?;
     let len = len.filter(|&n| n <= MAX_BODY)?;
     if !ok {
         return None;
     }
     let mut body = buf[head_end + 4..].to_vec();
     while body.len() < len {
-        let n = conn.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
+        let n = read_some(conn, &mut chunk, end)?;
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(len);
-    Some((id, body))
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
+    Some(Request { session, body, protocol, plugin: plugin.filter(|p| !p.is_empty()), pid, cut })
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// The names and ids of a hook's JSON input; `None` if it is not one.
-pub fn parse(body: &[u8]) -> Option<HookSignal> {
-    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|x| x.chars().filter(|c| !c.is_control()).take(120).collect::<String>()).filter(|x| !x.is_empty());
-    Some(HookSignal {
-        event: s("hook_event_name")?,
-        claude_session: s("session_id"),
-        agent_id: s("agent_id"),
-        agent_type: s("agent_type"),
-        notification_type: s("notification_type"),
-        tool_name: s("tool_name"),
-    })
 }
 
 #[cfg(test)]
@@ -165,52 +196,116 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    fn post(port: u16, path: &str, token: &str, body: &str) -> String {
+    #[derive(Default)]
+    struct Got {
+        reqs: Mutex<Vec<Request>>,
+        refused: Mutex<u32>,
+    }
+    impl Handler for Got {
+        fn judge(&self, _: &Request) -> bool {
+            true
+        }
+        fn apply(&self, req: Request) {
+            self.reqs.lock().unwrap().push(req);
+        }
+        fn refused(&self) {
+            *self.refused.lock().unwrap() += 1;
+        }
+    }
+
+    fn post(port: u16, path: &str, token: &str, protocol: Option<&str>, body: &str) -> String {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(c, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Kaava-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let p = protocol.map(|p| format!("X-Kaava-Hook: {p}\r\n")).unwrap_or_default();
+        write!(c, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Kaava-Token: {token}\r\n{p}X-Kaava-Plugin: 0.1.0\r\nX-Kaava-Pid: 42\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut out = String::new();
         let _ = c.read_to_string(&mut out);
         out
     }
 
+    fn wait(f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !f() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
-    fn only_names_and_ids_pass_and_a_wrong_token_is_refused() {
-        let got: Arc<Mutex<Vec<(SessionId, HookSignal)>>> = Arc::default();
-        let g = Arc::clone(&got);
-        let intake = HookIntake::start(Arc::new(move |id, s| g.lock().unwrap().push((id, s)))).unwrap();
-        let body = r#"{"session_id":"abc","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf secret"}}"#;
-        assert!(post(intake.port(), "/hook/7", "wrong", body).is_empty(), "a wrong token gets no answer");
-        assert!(post(intake.port(), "/hook/7", &intake.token, body).starts_with("HTTP/1.1 200"));
-        std::thread::sleep(Duration::from_millis(100));
-        let got = got.lock().unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, 7);
-        assert_eq!(got[0].1, HookSignal { event: "PermissionRequest".into(), claude_session: Some("abc".into()), tool_name: Some("Bash".into()), ..Default::default() });
-        assert!(!format!("{:?}", got[0].1).contains("rm -rf"), "no tool input passes");
+    fn a_good_request_is_answered_and_handed_over_with_its_headers() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        assert!(post(intake.port(), "/hook/7", intake.token(), Some("1"), "{}").starts_with("HTTP/1.1 200"));
+        wait(|| !got.reqs.lock().unwrap().is_empty());
+        let r = got.reqs.lock().unwrap()[0].clone();
+        assert_eq!((r.session, r.protocol, r.plugin.as_deref(), r.pid, r.cut, r.body.as_slice()), (7, 1, Some("0.1.0"), Some(42), false, &b"{}"[..]));
+    }
+
+    /// Must fail: a wrong token gets no answer, and nothing is kept.
+    #[test]
+    fn a_wrong_token_gets_no_answer_and_nothing_is_kept() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        assert!(post(intake.port(), "/hook/7", "0123456789abcdef0123456789abcdef", Some("1"), "{}").is_empty());
+        wait(|| *got.refused.lock().unwrap() == 1);
+        assert!(got.reqs.lock().unwrap().is_empty());
+        assert_eq!(*got.refused.lock().unwrap(), 1);
+    }
+
+    /// Must fail: a second intake (a later run) refuses the first's token.
+    #[test]
+    fn the_last_runs_token_is_refused() {
+        let got = Arc::new(Got::default());
+        let first = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        let old = first.token().to_owned();
+        drop(first);
+        let second = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        assert!(post(second.port(), "/hook/7", &old, Some("1"), "{}").is_empty());
+        assert!(got.reqs.lock().unwrap().is_empty());
+    }
+
+    /// Must fail: no `X-Kaava-Hook`, or a version this build does not read.
+    #[test]
+    fn a_request_without_the_protocol_header_is_refused() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        assert!(post(intake.port(), "/hook/7", intake.token(), None, "{}").is_empty());
+        assert!(post(intake.port(), "/hook/7", intake.token(), Some("9"), "{}").is_empty());
+        assert!(got.reqs.lock().unwrap().is_empty());
     }
 
     #[test]
     fn an_oversized_body_is_refused() {
-        let got: Arc<Mutex<usize>> = Arc::default();
-        let g = Arc::clone(&got);
-        let intake = HookIntake::start(Arc::new(move |_, _| *g.lock().unwrap() += 1)).unwrap();
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
         let mut c = TcpStream::connect(("127.0.0.1", intake.port())).unwrap();
-        write!(c, "POST /hook/1 HTTP/1.1\r\nX-Kaava-Token: {}\r\nContent-Length: {}\r\n\r\n", intake.token, MAX_BODY + 1).unwrap();
+        write!(c, "POST /hook/1 HTTP/1.1\r\nX-Kaava-Token: {}\r\nX-Kaava-Hook: 1\r\nContent-Length: {}\r\n\r\n", intake.token(), MAX_BODY + 1).unwrap();
         let mut out = String::new();
         let _ = c.read_to_string(&mut out);
         assert!(out.is_empty());
-        assert_eq!(*got.lock().unwrap(), 0);
+        assert!(got.reqs.lock().unwrap().is_empty());
     }
 
-    /// The spike's memory probe (`--ignored --nocapture`): its pid, 4 s idle, then the intake
-    /// started and 4 s more, for an outside sampler of its private bytes.
     #[test]
-    #[ignore]
-    fn memory_probe() {
-        println!("probe pid {}", std::process::id());
-        std::thread::sleep(Duration::from_secs(4));
-        let intake = HookIntake::start(Arc::new(|_, _| {})).unwrap();
-        println!("probe started {}", intake.port());
-        std::thread::sleep(Duration::from_secs(4));
+    fn a_stuck_connection_ends_at_the_deadline_and_the_next_is_served() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        let mut stuck = TcpStream::connect(("127.0.0.1", intake.port())).unwrap();
+        write!(stuck, "POST /hook/1 HTTP/1.1\r\n").unwrap();
+        let t = Instant::now();
+        assert!(post(intake.port(), "/hook/2", intake.token(), Some("1"), "{}").starts_with("HTTP/1.1 200"));
+        assert!(t.elapsed() < Duration::from_millis(900), "{:?}", t.elapsed());
+        drop(stuck);
+    }
+
+    #[test]
+    fn turned_off_it_stops_listening_and_a_restart_keeps_its_port_and_token() {
+        let got = Arc::new(Got::default());
+        let intake = HookIntake::start(None, new_token(), got.clone()).unwrap();
+        let (port, token) = (intake.port(), intake.token().to_owned());
+        drop(intake);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_err(), "a connect is refused");
+        let again = HookIntake::start(Some(port), token.clone(), got.clone()).unwrap();
+        assert_eq!((again.port(), again.token()), (port, token.as_str()));
+        assert!(post(port, "/hook/3", &token, Some("1"), "{}").starts_with("HTTP/1.1 200"));
     }
 }

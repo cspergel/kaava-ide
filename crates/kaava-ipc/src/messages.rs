@@ -393,6 +393,28 @@ pub enum ClientMsg {
     /// Optional ([`FEATURE_AGENT_LINK`]): from now on, every change of a Claude tab's link
     /// ([`ServerMsg::Link`]); at once, every link known (restored tabs' too).
     WatchLinks,
+    // ---- The hook feed (M8, FEATURE_HOOKS; crates/kaava-ipc/src/hooks.rs) ----
+    /// Optional ([`FEATURE_HOOKS`]): from now on, each tab's hook state ([`ServerMsg::Hook`]), at
+    /// once for each tab that has one, then on each change (4 a second at most per tab).
+    WatchHooks,
+    /// Optional ([`FEATURE_HOOKS`]): agent `agent`'s result in session `session_id` (none: the
+    /// lead's), from the supervisor's memory. Answered by [`ServerMsg::AgentReport`], to this
+    /// connection only.
+    AgentReport {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
+    /// Optional ([`FEATURE_HOOKS`]): the whole input of open request `ask` in session
+    /// `session_id` (a command, 2 KB at most). Answered by [`ServerMsg::AskDetail`], to this
+    /// connection only; no text once the request closed.
+    AskDetail { session_id: SessionId, ask: u64 },
+    /// Optional ([`FEATURE_HOOKS`]): the intake's status. Answered by [`ServerMsg::HooksStatus`],
+    /// and again to [`ClientMsg::WatchHooks`] connections when it changes.
+    HooksStatus,
+    /// Optional ([`FEATURE_HOOKS`]): runs the shipped forwarder once with a made-up event.
+    /// Answered by [`ServerMsg::HooksTest`].
+    HooksTest,
     /// Optional ([`FEATURE_AGENT_LINK`]): whether session `session_id`'s conversation may be
     /// resumed. Answered by `resume_ready` or `resume_refused`.
     ResumeCheck { session_id: SessionId },
@@ -1154,8 +1176,9 @@ pub const FEATURE_AGENT_LINK: &str = "agent_link";
 /// [`ServerMsg::WorktreeIgnore`], [`SessionInfo::worktree`]).
 pub const FEATURE_WORKTREE: &str = "worktree";
 
-/// In [`ServerMsg::Welcome`]'s `features` (M8 spike): the supervisor takes Claude Code hook events
-/// from the Kaava events plugin's forwarder on loopback and sends them as [`ServerMsg::Hook`].
+/// In [`ServerMsg::Welcome`]'s `features` (M8): the supervisor understands the hook feed's
+/// messages ([`ClientMsg::WatchHooks`] and the rest, `crate::hooks`), whether its intake is on
+/// (the `agent_hooks` setting) or off.
 pub const FEATURE_HOOKS: &str = "hooks";
 
 /// A Claude Code hook event, as the supervisor's hook intake passes it on (M8 spike): names and
@@ -1631,11 +1654,26 @@ pub enum ServerMsg {
     /// [`crate::bridge::remote_link_matches`] allows), at once for each known and on each change.
     /// Kaava never turns Remote Control on: a session without one has no such message.
     RemoteLink { session_id: SessionId, url: String },
-    // ---- The hook feed (M8 spike, FEATURE_HOOKS) ----
-    /// A Claude Code hook event posted from session `session_id`'s tab by the Kaava events
-    /// plugin's forwarder (it names its tab: `KAAVA_SESSION_ID` in the tab's environment). Sent to
-    /// every connection that watches links, in the order the intake took them.
-    Hook { session_id: SessionId, hook: HookSignal },
+    // ---- The hook feed (M8, FEATURE_HOOKS; crates/kaava-ipc/src/hooks.rs) ----
+    /// After [`ClientMsg::WatchHooks`]: session `session_id`'s tab's hook state (the newest
+    /// replaces the older, by `seq`). Names, ids and labels only.
+    Hook { session_id: SessionId, hook: crate::hooks::HookState },
+    /// The reply to [`ClientMsg::AgentReport`] (to the connection that asked only).
+    AgentReport(crate::hooks::AgentReport),
+    /// The reply to [`ClientMsg::AskDetail`] (to the connection that asked only): `text` absent
+    /// once the request closed.
+    AskDetail {
+        session_id: SessionId,
+        ask: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
+    },
+    /// The reply to [`ClientMsg::HooksStatus`], and again to watchers when it changes.
+    HooksStatus(crate::hooks::HooksStatus),
+    /// The reply to [`ClientMsg::HooksTest`].
+    HooksTest(crate::hooks::HooksTest),
     // ---- Starting a session from the phone (FEATURE_PHONE_START; crates/kaava-ipc/src/phone_start.rs) ----
     /// The reply to [`ClientMsg::StartOptions`], and again on each change of the setting.
     StartOptions(crate::phone_start::StartOptions),

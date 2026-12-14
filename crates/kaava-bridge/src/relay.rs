@@ -121,6 +121,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::InterruptRefused { .. }
         | M::RemoteLink { .. }
         | M::Trigger { .. }
+        // The hook feed (M8): a tab's state, labels only (`watch_hooks` is read).
+        | M::Hook { .. }
         // Start from phone (phone_start.rs).
         | M::StartOptions(_)
         | M::PhoneStarted { .. }
@@ -130,6 +132,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // Web Push (Task 10): the answer to the phone's own `phone_push`.
         | M::PhonePush(_)
         | M::Error { .. } => true,
+        // The hook feed's answers (M8): a result, a whole command, the status, the test: the PC's alone.
+        M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
         | M::Attached { .. }

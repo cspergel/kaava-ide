@@ -647,6 +647,10 @@ impl Bench {
                     | ServerMsg::ReviewRefused { .. }
                     | ServerMsg::RemoteLink { .. }
                     | ServerMsg::Hook { .. }
+                    | ServerMsg::AgentReport(_)
+                    | ServerMsg::AskDetail { .. }
+                    | ServerMsg::HooksStatus(_)
+                    | ServerMsg::HooksTest(_)
                     // Start from phone (the phone companion plan).
                     | ServerMsg::StartOptions(_)
                     | ServerMsg::PhoneStarted { .. }

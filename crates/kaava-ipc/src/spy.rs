@@ -104,6 +104,16 @@ pub struct Child {
     /// Its own branch, when it works in a worktree of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// M8: the supervisor holds its result (its last message, from the hooks): a client asks for
+    /// it by `agent_report`. The text never rides here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_result: bool,
+    /// M8: its tokens so far (input, output and cache writes of its own records), when counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// M8: how many files its edit tools named, when counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_n: Option<u32>,
 }
 
 /// The session's own agent (the lead): its tool call now, and how many it has made.

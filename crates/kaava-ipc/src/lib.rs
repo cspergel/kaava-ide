@@ -47,6 +47,8 @@ pub mod endpoint;
 pub mod frame;
 pub mod launcher;
 pub mod messages;
+pub mod hooks;
+pub mod label;
 pub mod paths;
 pub mod spy;
 pub mod repo;

@@ -1393,7 +1393,16 @@ pub struct SpyHub {
     on_change: Mutex<Option<ChangeHook>>,
     /// Told each tab's state as published (the playbook runner's children and permission mode).
     on_state: Mutex<Option<StateHook>>,
+    /// M8: adds what the hooks know (an agent's row before its meta file, its result, files and
+    /// tokens) to a state before it goes out ([`SpyHub::decorate`]).
+    decorate: Mutex<Option<Decorate>>,
+    /// Each tab's last state as the Spy made it, before [`Self::decorate`]: sent again, decorated
+    /// anew, when the hooks change ([`SpyHub::refresh`]).
+    raw: Mutex<HashMap<SessionId, Arc<SpyState>>>,
 }
+
+/// M8: a tab's state with the hooks' facts added; `None`: unchanged.
+pub type Decorate = Arc<dyn Fn(SessionId, &SpyState) -> Option<SpyState> + Send + Sync>;
 
 /// What [`SpyHub::on_state`] is told: a tab and its state as published.
 pub type StateHook = Arc<dyn Fn(SessionId, &SpyState) + Send + Sync>;
@@ -1407,7 +1416,7 @@ impl SpyHub {
                     h.publish(states);
                 }
             }));
-            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), own: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default() }
+            SpyHub { watch, last: Mutex::default(), listeners: Mutex::default(), tabs: Mutex::default(), own: Mutex::default(), on_change: Mutex::default(), on_state: Mutex::default(), decorate: Mutex::default(), raw: Mutex::default() }
         })
     }
 
@@ -1490,9 +1499,38 @@ impl SpyHub {
         *self.on_state.lock().unwrap() = Some(hook);
     }
 
+    /// M8: from now on, each state is decorated before it goes out (once; a second is ignored).
+    pub fn decorate(&self, f: Decorate) {
+        let mut d = self.decorate.lock().unwrap();
+        if d.is_none() {
+            *d = Some(f);
+        }
+    }
+
+    /// M8: tab `id`'s last state, decorated anew and sent again (the hooks changed what they add).
+    /// Nothing for a tab the Spy has no state for.
+    pub fn refresh(&self, id: SessionId) {
+        let raw = self.raw.lock().unwrap().get(&id).cloned();
+        if let Some(raw) = raw {
+            self.publish(vec![(id, raw)]);
+        }
+    }
+
     /// The states of one pass: each to the hooks and to every listener, as one `spies` to a
     /// batched one when there are several (SM1).
     fn publish(&self, states: Vec<(SessionId, Arc<SpyState>)>) {
+        let decorate = self.decorate.lock().unwrap().clone();
+        let states: Vec<(SessionId, Arc<SpyState>)> = {
+            let mut raw = self.raw.lock().unwrap();
+            states
+                .into_iter()
+                .map(|(id, s)| {
+                    raw.insert(id, Arc::clone(&s));
+                    let d = decorate.as_ref().and_then(|f| f(id, &s)).map(Arc::new);
+                    (id, d.unwrap_or(s))
+                })
+                .collect()
+        };
         let hook = self.on_state.lock().unwrap().clone();
         if let Some(h) = hook {
             for (id, state) in &states {
@@ -1556,6 +1594,7 @@ impl SpyHub {
     /// Tab `id` is gone (closed): its last state is forgotten.
     pub fn removed(&self, id: SessionId) {
         self.last.lock().unwrap().remove(&id);
+        self.raw.lock().unwrap().remove(&id);
     }
 
     /// The answer to `spy_detail`.
@@ -1964,7 +2003,7 @@ mod tests {
         SpyState {
             children: children
                 .iter()
-                .map(|(id, st, tools)| kaava_ipc::Child { id: (*id).into(), kind: kaava_ipc::ChildKind::Subagent, name: format!("Job {id}"), agent_type: None, model: None, effort: None, goal: None, state: *st, started_at: 1, finished_at: None, tools: *tools, last_tool: None, depth: 1, parent: None, branch: None })
+                .map(|(id, st, tools)| kaava_ipc::Child { id: (*id).into(), kind: kaava_ipc::ChildKind::Subagent, name: format!("Job {id}"), agent_type: None, model: None, effort: None, goal: None, state: *st, started_at: 1, finished_at: None, tools: *tools, last_tool: None, depth: 1, parent: None, branch: None, has_result: false, tokens: None, files_n: None })
                 .collect(),
             ..SpyState::default()
         }

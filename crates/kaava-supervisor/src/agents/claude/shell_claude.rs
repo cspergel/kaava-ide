@@ -28,6 +28,10 @@ use super::pidfile::{self, Read};
 use crate::dir_watch::DirWatch;
 
 pub type SessionId = u32;
+/// A process: its pid and creation time (FILETIME ticks).
+pub type Proc = (u32, u64);
+/// A tab's own first process, and the Claude it follows now (M8 D8).
+pub type TabProcesses = (Proc, Option<Proc>);
 /// Adopts Claude process `pid` (created at `start`, FILETIME ticks) for shell tab `id`, its Claude
 /// folder `home`: true if it did (the tab still lives and is a shell).
 pub type Adopt = Box<dyn Fn(SessionId, u32, u64, &Path) -> bool + Send + Sync>;
@@ -164,6 +168,26 @@ impl ShellClaudes {
     /// Whether shell tab `id` follows a Claude now.
     pub fn adopted(&self, id: SessionId) -> bool {
         self.state.lock().unwrap().shells.get(&id).is_some_and(|s| matches!(s.follow, Follow::Adopted(..)))
+    }
+
+    /// Shell tab `id`'s own process, and the Claude it follows now (M8 D8: the hook's chain check).
+    pub fn processes(&self, id: SessionId) -> Option<TabProcesses> {
+        let st = self.state.lock().unwrap();
+        let s = st.shells.get(&id)?;
+        let followed = match s.follow {
+            Follow::Adopted(p, t) => Some((p, t)),
+            _ => None,
+        };
+        Some(((s.pid, s.start), followed))
+    }
+
+    /// Looks at shell tab `id`'s Claude folder's pid files now, not on its next notice (M8: a
+    /// hook named the tab's conversation before its pid file was seen).
+    pub fn look_now(&self, id: SessionId) {
+        let home = self.state.lock().unwrap().shells.get(&id).map(|s| s.home.clone());
+        if let Some(home) = home {
+            self.scan(&home, TORN_TRIES);
+        }
     }
 
     /// Pid files read so far.
@@ -389,7 +413,7 @@ impl ShellClaudes {
 
 /// The processes' facts it reads: their parents (one snapshot), a live one's creation time, and a
 /// handle to wait on.
-mod process {
+pub(crate) mod process {
     use std::{
         collections::HashMap,
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},

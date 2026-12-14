@@ -169,14 +169,33 @@ fn main() {
                 std::io::stdout().flush().unwrap();
                 continue;
             }
-            // `hook <Event> [<a>] [<b>]` (M8 spike): runs the hook command from sidecar `<exe>.hook`
-            // (the forwarder's path) as Claude Code runs an exec-form command hook: the event's
-            // JSON input, in the documented shapes (code.claude.com/docs/en/hooks), on its stdin, in
-            // this process's environment. `SubagentStart <agent> <type>`, `SubagentStop <agent>
-            // <type>`, `Notification <type>`, `PermissionRequest <tool>`, `SessionStart`, `Stop`.
-            ["hook", event, rest @ ..] => {
-                let tpath = claude.join("projects").join(cwd.replace([':', '\\', '/'], "-")).join(format!("{id}.jsonl"));
-                let mut j = serde_json::json!({"session_id": id, "transcript_path": tpath.to_string_lossy(), "cwd": cwd, "permission_mode": "default", "hook_event_name": event});
+            // `hook <Event> [<a>] [<b>]` (M8): runs the hook command from sidecar `<exe>.hook` (the
+            // forwarder's path) as Claude Code runs an exec-form command hook: the event's JSON
+            // input, in the documented shapes (code.claude.com/docs/en/hooks), on its stdin, in this
+            // process's environment. `SubagentStart <agent> <type>`, `SubagentStop <agent> <type>`,
+            // `Notification <type>`, `PermissionRequest <tool>`, `PostToolUse <tool> <path>`,
+            // `SessionStart [<source>]` (a `clear` starts another conversation id), `SessionEnd
+            // [<reason>]`, `UserPromptSubmit`, `Stop`. `hook-as <agent> <type> <Event> …`: the event
+            // as fired inside that agent. `hook-big <Event> <bytes>`: `tool_input.content` padded.
+            // `hook-flood <n> <Event>`: n events, each through a new forwarder, as fast as it can.
+            [verb @ ("hook" | "hook-as" | "hook-big" | "hook-flood"), args @ ..] => {
+                let (agent, args): (Option<(&str, &str)>, &[&str]) = match (*verb, args) {
+                    ("hook-as", [a, ty, rest @ ..]) => (Some((a, ty)), rest),
+                    _ => (None, args),
+                };
+                let (pad, times, args): (usize, usize, &[&str]) = match (*verb, args) {
+                    ("hook-big", [e, n, ..]) => (n.parse().unwrap_or(0), 1, std::slice::from_ref(e)),
+                    ("hook-flood", [n, rest @ ..]) => (0, n.parse().unwrap_or(1), rest),
+                    _ => (0, 1, args),
+                };
+                let [event, rest @ ..] = args else { continue };
+                let conv = if *event == "SessionStart" && rest.first() == Some(&"clear") { format!("{id}-clear") } else { id.clone() };
+                let tpath = claude.join("projects").join(cwd.replace([':', '\\', '/'], "-")).join(format!("{conv}.jsonl"));
+                let mut j = serde_json::json!({"session_id": conv, "transcript_path": tpath.to_string_lossy(), "cwd": cwd, "permission_mode": "default", "hook_event_name": event});
+                if let Some((a, ty)) = agent {
+                    j["agent_id"] = a.into();
+                    j["agent_type"] = ty.into();
+                }
                 match (*event, rest) {
                     ("SubagentStart", [agent, ty, ..]) => { j["agent_id"] = (*agent).into(); j["agent_type"] = (*ty).into(); }
                     ("SubagentStop", [agent, ty, ..]) => {
@@ -184,20 +203,34 @@ fn main() {
                         j["last_assistant_message"] = "A made-up report.".into();
                     }
                     ("Notification", [ty, ..]) => { j["notification_type"] = (*ty).into(); j["message"] = "Claude needs your permission".into(); }
-                    ("PermissionRequest", [tool, ..]) => { j["tool_name"] = (*tool).into(); j["tool_input"] = serde_json::json!({"command": "made-up --secret-arg", "description": "A made-up command"}); }
-                    ("SessionStart", _) => { j["source"] = "startup".into(); }
+                    ("PermissionRequest", [tool, ..]) => {
+                        j["tool_name"] = (*tool).into();
+                        j["tool_input"] = if matches!(*tool, "Edit" | "Write") { serde_json::json!({"file_path": format!("{cwd}\\src\\made-up.rs"), "old_string": "secret-arg"}) } else { serde_json::json!({"command": "made-up --secret-arg && tail", "description": "A made-up command"}) };
+                    }
+                    ("PostToolUse", [tool, path, ..]) => { j["tool_name"] = (*tool).into(); j["tool_input"] = serde_json::json!({"file_path": path, "content": "x"}); j["tool_response"] = serde_json::json!({"success": true}); }
+                    ("SessionStart", rest) => { j["source"] = rest.first().copied().unwrap_or("startup").into(); }
+                    ("SessionEnd", rest) => { j["reason"] = rest.first().copied().unwrap_or("other").into(); }
+                    ("UserPromptSubmit", _) => { j["prompt"] = "a made-up prompt".into(); }
                     _ => {}
                 }
+                if pad > 0 {
+                    j["tool_input"] = serde_json::json!({"file_path": "big.txt", "content": "a".repeat(pad)});
+                }
                 let fwd = std::fs::read_to_string(format!("{}.hook", exe.display())).unwrap_or_default();
+                let body = j.to_string();
                 let t0 = std::time::Instant::now();
-                let out = std::process::Command::new(fwd.trim()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().and_then(|mut c| {
-                    c.stdin.take().unwrap().write_all(j.to_string().as_bytes())?;
-                    c.wait_with_output()
-                });
+                let mut last = None;
+                for _ in 0..times {
+                    last = Some(std::process::Command::new(fwd.trim()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().and_then(|mut c| {
+                        c.stdin.take().unwrap().write_all(body.as_bytes())?;
+                        c.wait_with_output()
+                    }));
+                }
                 let us = t0.elapsed().as_micros();
-                match out {
-                    Ok(o) => println!("fake-claude hook {event} exit {} us {us} out {} err {}", o.status.code().unwrap_or(-1), o.stdout.len(), o.stderr.len()),
-                    Err(e) => println!("fake-claude hook {event} failed {e}"),
+                match last {
+                    Some(Ok(o)) => println!("fake-claude hook {event} exit {} us {us} out {} err {}", o.status.code().unwrap_or(-1), o.stdout.len(), o.stderr.len()),
+                    Some(Err(e)) => println!("fake-claude hook {event} failed {e}"),
+                    None => println!("fake-claude hook {event} none"),
                 }
                 std::io::stdout().flush().unwrap();
                 continue;

@@ -22,7 +22,10 @@ pub mod dll_search;
 pub mod engine;
 pub mod environment;
 pub mod git;
+pub mod hook_hub;
 pub mod hook_intake;
+pub mod hook_scan;
+pub mod hook_state;
 pub mod instance;
 // Push channels and the trigger feed (the phone companion plan, Part 1).
 pub mod notify;

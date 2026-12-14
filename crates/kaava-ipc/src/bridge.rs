@@ -86,7 +86,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::PeekStart { .. }
         | M::PeekStop { .. }
         | M::WatchUsage
-        | M::WatchTriggers => Rule::Read,
+        | M::WatchTriggers
+        // The hook feed (M8): labels only. Its reports, details, status and test are the PC's own.
+        | M::WatchHooks => Rule::Read,
+        M::AgentReport { .. } | M::AskDetail { .. } | M::HooksStatus | M::HooksTest => Rule::Refused,
         // Start from phone (phone_start.rs): what may be started, while the setting is on.
         M::StartOptions => Rule::Read,
         // The Build Map's summary on the phone (Task 8, changed 2026-11-27): a project's plan,

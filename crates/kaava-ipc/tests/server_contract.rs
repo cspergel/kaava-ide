@@ -137,11 +137,33 @@ fn expected(name: &str) -> ServerMsg {
         "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
         // The Spy (the Spy plan, Task 4).
         "spy" | "spy_empty" | "spy_detail" | "spies" => spy_expected(name),
-        // The hook feed (M8 spike).
-        "hook" => ServerMsg::Hook {
-            session_id: 3,
-            hook: kaava_ipc::HookSignal { event: "SubagentStart".into(), claude_session: Some("0a1b".into()), agent_id: Some("a1".into()), agent_type: Some("Explore".into()), ..Default::default() },
-        },
+        // The hook feed (M8).
+        "hook" => {
+            use kaava_ipc::hooks::{Ask, AskKind, HookState, Turn};
+            ServerMsg::Hook {
+                session_id: 3,
+                hook: HookState {
+                    seq: 12,
+                    conversation: Some("0a1b".into()),
+                    turn: Turn::NeedsYou,
+                    turn_at: 1765700000000,
+                    asks: vec![Ask { id: 4, kind: AskKind::Permission, agent_id: Some("a1".into()), agent_type: Some("Explore".into()), tool: "Bash".into(), label: Some("npm test".into()), more: 1, at: 1765700000000, detail: true }],
+                    ..Default::default()
+                },
+            }
+        }
+        "agent_report" => ServerMsg::AgentReport(kaava_ipc::hooks::AgentReport { session_id: 3, agent: Some("a1".into()), result: Some("Found 4 tables.".into()), result_bytes: 15, files: vec!["src/a.rs".into()], ..Default::default() }),
+        "ask_detail" => ServerMsg::AskDetail { session_id: 3, ask: 4, text: Some("cd app && npm test".into()), cut: false },
+        "hooks_status" => ServerMsg::HooksStatus(kaava_ipc::hooks::HooksStatus {
+            on: true,
+            listening: true,
+            plugin: Some(kaava_ipc::hooks::PluginSeen { version: "0.1.0".into(), protocol: 1, at: 1765700000000 }),
+            shipped: "0.1.0".into(),
+            events: 9,
+            tabs_without: 1,
+            ..Default::default()
+        }),
+        "hooks_test" => ServerMsg::HooksTest(kaava_ipc::hooks::HooksTest { ran: true, exit: Some(0), ms: 7, arrived: true, error: None }),
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
@@ -495,6 +517,9 @@ fn spy_expected(name: &str) -> ServerMsg {
                         depth: 1,
                         parent: None,
                         branch: None,
+                        has_result: false,
+                        tokens: None,
+                        files_n: None,
                     },
                     Child {
                         id: "b1".into(),
@@ -512,6 +537,9 @@ fn spy_expected(name: &str) -> ServerMsg {
                         depth: 2,
                         parent: Some("a8f8f27e2f359095d".into()),
                         branch: Some("worktree-agent-b1".into()),
+                        has_result: false,
+                        tokens: None,
+                        files_n: None,
                     },
                 ],
                 folded: Folded { done: 3, failed: 0, lost: 2 },

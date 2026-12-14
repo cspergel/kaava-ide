@@ -463,6 +463,9 @@ impl Spy {
                 depth: meta.and_then(|m| m.spawn_depth).unwrap_or(1).max(1),
                 parent: meta.and_then(|m| m.parent.clone()),
                 branch: meta.and_then(|m| m.branch.clone()),
+                has_result: false,
+                tokens: None,
+                files_n: None,
             },
         )
     }
