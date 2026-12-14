@@ -3,7 +3,8 @@
 //! started in it as a user types `claude`. The tab is linked as a Claude tab is (`link`), its
 //! agents reach `watch_spy` with their job, goal, model and effort, and when the fake exits the
 //! tab is a shell again (`not_linked`); started again, it is linked again. A fake started outside
-//! any tab (by the test itself) links nothing.
+//! any tab (by the test itself) links nothing. After a relaunch (a state database kept), the tab
+//! continued (`reopen`, every tab's case after a restart) is followed as well.
 //!
 //! One test, its steps in turn: it sets the supervisor's own environment
 //! (`KAAVA_CLAUDE_CONFIG_DIR`) before anything else runs in this binary.
@@ -17,10 +18,11 @@ use std::{
 };
 
 use common::{Client, Frame};
-use kaava_ipc::{ChildState, ClientMsg, LinkState, Program, ServerMsg, SessionId};
+use kaava_ipc::{ChildState, ClientMsg, LinkState, Program, ServerMsg, SessionId, TabRecord};
 use kaava_supervisor::{
     server::{ServerConfig, serve_with},
     session::SessionManager,
+    state::Store,
 };
 use tokio::{net::TcpListener, sync::Notify};
 
@@ -51,6 +53,17 @@ async fn start_fake(c: &mut Client, id: SessionId, fake: &Path) {
     c.output_until(id, "fake-claude ready ").await;
 }
 
+/// A supervisor in this process, its state in `state`: its port, manager and server task.
+async fn serve(state: &Path) -> (u16, Arc<SessionManager>, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    std::fs::create_dir_all(state).unwrap();
+    let store = Arc::new(Store::open(state).unwrap());
+    let manager = Arc::new(SessionManager::new(1 << 20).with_store(store).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    (port, manager, task)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_started_in_a_shell_tab_is_followed_until_it_exits() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,11 +79,9 @@ async fn a_claude_started_in_a_shell_tab_is_followed_until_it_exits() {
     unsafe {
         std::env::set_var("KAAVA_CLAUDE_CONFIG_DIR", &claude);
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     common::bundled_conpty();
-    let manager = Arc::new(SessionManager::new(1 << 20));
-    let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    let state = dir.path().join("state");
+    let (port, manager, server) = serve(&state).await;
     let mut c = Client::connect(port, TOKEN).await;
     let mut links = Client::connect(port, TOKEN).await;
     links.send(&ClientMsg::WatchLinks).await;
@@ -123,4 +134,36 @@ async fn a_claude_started_in_a_shell_tab_is_followed_until_it_exits() {
     let _ = outside.kill();
     let _ = outside.wait();
     assert!(!links_within(&mut links, Duration::from_millis(500)).await.iter().any(|(s, _)| *s != id), "only the tab's own");
+
+    // ---- A relaunch: the tab saved, the supervisor stopped and started again on its state; the
+    // tab continued (`reopen`), then `claude` typed in it: followed as a new tab's is.
+    let key = session.key.clone().expect("a key");
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![TabRecord { position: 0, session_key: key.clone(), project: None }], layout: serde_json::json!({}) }).await;
+    c.send(&ClientMsg::Kill { session_id: id }).await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == id)).await;
+    c.send(&ClientMsg::Flush).await;
+    c.expect(|m| matches!(m, ServerMsg::Flushed)).await;
+    let m = Arc::clone(&manager);
+    tokio::task::spawn_blocking(move || m.kill_all()).await.unwrap();
+    server.abort();
+    let _ = server.await;
+    drop(manager);
+    let (port, _manager, _server) = serve(&state).await;
+    let mut c = Client::connect(port, TOKEN).await;
+    let mut links = Client::connect(port, TOKEN).await;
+    links.send(&ClientMsg::WatchLinks).await;
+    c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let restored = sessions.iter().find(|s| s.key.as_deref() == Some(key.as_str()) && s.restored.is_some()).unwrap_or_else(|| panic!("restored: {sessions:?}"));
+    let rid = restored.session_id;
+    c.send(&ClientMsg::Reopen { session_id: rid }).await;
+    let ServerMsg::Spawned { session: again } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    assert!(again.alive && again.restored.is_none());
+    c.attach(rid).await;
+    start_fake(&mut c, rid, &fake).await;
+    link(&mut links, rid, LinkState::Linked).await;
+    c.input(rid, "exit\r").await;
+    link(&mut links, rid, LinkState::NotLinked).await;
 }

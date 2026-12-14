@@ -45,12 +45,31 @@ const DEGRADED: Duration = Duration::from_secs(30);
 const TORN_RETRY: Duration = Duration::from_millis(250);
 const TORN_TRIES: u32 = 4;
 
+/// What a shell tab follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    Idle,
+    /// A Claude (pid, creation time).
+    Adopted(u32, u64),
+    /// Its Claude exited and its link is being undone: nothing is claimed until that is done (a
+    /// new Claude's adoption is never torn down by the old one's release).
+    Releasing,
+}
+
 struct Shell {
     home: PathBuf,
     pid: u32,
     start: u64,
-    /// The Claude it follows now (pid, creation time).
-    adopted: Option<(u32, u64)>,
+    follow: Follow,
+}
+
+/// A pid file judged: its creation time, and the creation time of the live process its name's pid
+/// was then (none if none ran). NTFS gives a file made again under a name just freed the old one's
+/// creation time (tunnelling): a new process behind the pid tells the new file from the old.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Judged {
+    created: Option<SystemTime>,
+    process: Option<u64>,
 }
 
 #[derive(Default)]
@@ -58,8 +77,8 @@ struct State {
     shells: HashMap<SessionId, Shell>,
     /// One per Claude folder in use, by the folder.
     watches: HashMap<PathBuf, DirWatch>,
-    /// Each pid file judged, with its creation time then.
-    judged: HashMap<PathBuf, Option<SystemTime>>,
+    /// Each pid file judged ([`Judged`]).
+    judged: HashMap<PathBuf, Judged>,
     stopped: bool,
     /// Pid files read (a test's counter).
     reads: u64,
@@ -116,7 +135,7 @@ impl ShellClaudes {
             if st.stopped {
                 return;
             }
-            st.shells.insert(id, Shell { home: home.to_path_buf(), pid, start, adopted: None });
+            st.shells.insert(id, Shell { home: home.to_path_buf(), pid, start, follow: Follow::Idle });
             !st.watches.contains_key(home)
         };
         if watch {
@@ -144,7 +163,7 @@ impl ShellClaudes {
 
     /// Whether shell tab `id` follows a Claude now.
     pub fn adopted(&self, id: SessionId) -> bool {
-        self.state.lock().unwrap().shells.get(&id).is_some_and(|s| s.adopted.is_some())
+        self.state.lock().unwrap().shells.get(&id).is_some_and(|s| matches!(s.follow, Follow::Adopted(..)))
     }
 
     /// Pid files read so far.
@@ -166,8 +185,10 @@ impl ShellClaudes {
         drop(watches);
     }
 
-    /// Starts `home`'s watch: on `sessions/`, else on `home` for `sessions/` to be made (then
-    /// swapped for the one on `sessions/`, from a thread of its own: a watch can't drop itself).
+    /// Starts `home`'s watch: on `sessions/`; else on `home` for `sessions/` to be made; else on
+    /// `home`'s parent for `home` to be made (a Claude never run yet). Each is swapped for the next
+    /// once what it waits for is there, from a thread of its own (a watch can't drop itself). A
+    /// parent not there either: none (the next shell tab started with this folder tries again).
     fn watch(&self, home: &Path) {
         let sessions = home.join("sessions");
         let me = self.me.clone();
@@ -179,10 +200,15 @@ impl ShellClaudes {
                 }
             })
         } else {
+            let (watched, want) = match home.parent() {
+                _ if home.is_dir() => (home.to_path_buf(), sessions),
+                Some(p) if p.is_dir() => (p.to_path_buf(), home.to_path_buf()),
+                _ => return,
+            };
             let h = home.to_path_buf();
-            DirWatch::start_folders(home, FALLBACK, DEGRADED, move || {
+            DirWatch::start_folders(&watched, FALLBACK, DEGRADED, move || {
                 let (me, h) = (me.clone(), h.clone());
-                if h.join("sessions").is_dir() {
+                if want.is_dir() {
                     let _ = std::thread::Builder::new().name("shell-claude-swap".into()).spawn(move || {
                         if let Some(m) = me.upgrade() {
                             m.swap(&h);
@@ -203,7 +229,7 @@ impl ShellClaudes {
         drop(old);
     }
 
-    /// `home`'s `sessions/` was made: its watch replaces the one on `home`, and it is looked at.
+    /// What `home`'s watch waited for was made: the next watch replaces it, and it is looked at.
     fn swap(&self, home: &Path) {
         let old = self.state.lock().unwrap().watches.remove(home);
         drop(old);
@@ -234,7 +260,7 @@ impl ShellClaudes {
             }
             // A file gone is forgotten (its name may come back as another process's).
             st.judged.retain(|p, _| !p.starts_with(&dir) || files.iter().any(|(f, ..)| f == p));
-            files.into_iter().filter(|(p, _, c)| st.judged.get(p) != Some(c)).collect()
+            files.into_iter().filter(|(p, pid, c)| st.judged.get(p).is_none_or(|j| j.created != *c || j.process != process::started(*pid))).collect()
         };
         if todo.is_empty() {
             return;
@@ -255,14 +281,14 @@ impl ShellClaudes {
                 }
                 Read::Missing => continue,
                 Read::Bad => {
-                    self.judge(&path, created);
+                    self.judge(&path, created, pid);
                     continue;
                 }
             };
             // Its process, if it still runs: the one the file names (a stale file's pid reused
             // by another process is not Claude).
             if process::started(file.pid) != Some(file.proc_start) {
-                self.judge(&path, created);
+                self.judge(&path, created, pid);
                 continue;
             }
             let up = chain(file.pid, file.proc_start, &parents, &process::started);
@@ -273,7 +299,7 @@ impl ShellClaudes {
                         self.adopt(id, file.pid, file.proc_start, home);
                     }
                 }
-                None => self.judge(&path, created),
+                None => self.judge(&path, created, pid),
             }
         }
         if torn && tries > 0 {
@@ -282,8 +308,11 @@ impl ShellClaudes {
         }
     }
 
-    fn judge(&self, path: &Path, created: Option<SystemTime>) {
-        self.state.lock().unwrap().judged.insert(path.to_path_buf(), created);
+    /// Pid file `path` (its name's pid `pid`) judged: not read again while it and its pid's
+    /// process stay the same.
+    fn judge(&self, path: &Path, created: Option<SystemTime>, pid: u32) {
+        let j = Judged { created, process: process::started(pid) };
+        self.state.lock().unwrap().judged.insert(path.to_path_buf(), j);
     }
 
     /// Shell tab `id` takes Claude `claude` (its pid file `path`) if nothing has: not judged since
@@ -291,16 +320,18 @@ impl ShellClaudes {
     /// (one that does looks at it again when its own ends: it stays unjudged). One lock: two scans
     /// never both take it.
     fn claim(&self, path: &Path, created: Option<SystemTime>, id: SessionId, claude: (u32, u64)) -> bool {
+        let j = Judged { created, process: Some(claude.1) };
         let mut st = self.state.lock().unwrap();
-        if st.judged.get(path) == Some(&created) {
+        if st.judged.get(path) == Some(&j) {
             return false;
         }
         let Some(s) = st.shells.get_mut(&id) else { return false };
-        if s.adopted.is_some() {
+        // Following one, or still undoing the last: this one waits (unjudged) for its turn.
+        if s.follow != Follow::Idle {
             return false;
         }
-        s.adopted = Some(claude);
-        st.judged.insert(path.to_path_buf(), created);
+        s.follow = Follow::Adopted(claude.0, claude.1);
+        st.judged.insert(path.to_path_buf(), j);
         true
     }
 
@@ -308,8 +339,8 @@ impl ShellClaudes {
     /// it exits; given back if it can't be (the process ended, the tab is no shell now).
     fn adopt(&self, id: SessionId, pid: u32, start: u64, home: &Path) {
         let give_back = || {
-            if let Some(s) = self.state.lock().unwrap().shells.get_mut(&id).filter(|s| s.adopted == Some((pid, start))) {
-                s.adopted = None;
+            if let Some(s) = self.state.lock().unwrap().shells.get_mut(&id).filter(|s| s.follow == Follow::Adopted(pid, start)) {
+                s.follow = Follow::Idle;
             }
         };
         let Some((adopt, _)) = self.hooks.get() else { return give_back() };
@@ -330,14 +361,15 @@ impl ShellClaudes {
         }
     }
 
-    /// Claude `pid` of shell tab `id` exited: the tab is released if it still follows that one,
-    /// and its folder is looked at again (another Claude may run in it).
+    /// Claude `pid` of shell tab `id` exited: the tab is released if it still follows that one
+    /// (releasing: nothing is claimed meanwhile, and `adopted` is false, so a late link report is
+    /// dropped), then its folder is looked at again (another Claude may run in it).
     fn exited(&self, id: SessionId, pid: u32, start: u64) {
         let home = {
             let mut st = self.state.lock().unwrap();
             match st.shells.get_mut(&id) {
-                Some(s) if s.adopted == Some((pid, start)) => {
-                    s.adopted = None;
+                Some(s) if s.follow == Follow::Adopted(pid, start) => {
+                    s.follow = Follow::Releasing;
                     Some(s.home.clone())
                 }
                 _ => None,
@@ -346,6 +378,9 @@ impl ShellClaudes {
         let Some(home) = home else { return };
         if let Some((_, release)) = self.hooks.get() {
             release(id);
+        }
+        if let Some(s) = self.state.lock().unwrap().shells.get_mut(&id).filter(|s| s.follow == Follow::Releasing) {
+            s.follow = Follow::Idle;
         }
         // Another Claude found in it while this one ran was left unjudged: looked at now.
         self.scan(&home, TORN_TRIES);
@@ -486,6 +521,57 @@ mod tests {
         let parents: HashMap<u32, u32> = (2..40).map(|p| (p, p - 1)).collect();
         let table: Vec<(u32, u64)> = (1..40).map(|p| (p, u64::from(p))).collect();
         assert_eq!(chain(39, 39, &parents, &starts(&table)).len(), MAX_DEPTH);
+    }
+
+    /// While a tab's Claude is being released, the tab follows nothing (a late link report is
+    /// dropped) and takes no other Claude (a new adoption is never torn down by the old release);
+    /// once released it may take one again.
+    #[test]
+    fn nothing_is_claimed_while_a_release_runs() {
+        let hub = ShellClaudes::new();
+        let weak = Arc::downgrade(&hub);
+        let during = Arc::new(Mutex::new(None));
+        let d = Arc::clone(&during);
+        hub.hooks(
+            Box::new(|_, _, _, _: &Path| true),
+            Box::new(move |id| {
+                let h = weak.upgrade().unwrap();
+                *d.lock().unwrap() = Some((h.adopted(id), h.claim(Path::new(r"C:\c\sessions\77.json"), None, id, (77, 7))));
+            }),
+        );
+        hub.state.lock().unwrap().shells.insert(9, Shell { home: PathBuf::from(r"C:\c"), pid: 1, start: 1, follow: Follow::Idle });
+        assert!(hub.claim(Path::new(r"C:\c\sessions\40.json"), None, 9, (40, 4)));
+        assert!(hub.adopted(9));
+        assert!(!hub.claim(Path::new(r"C:\c\sessions\41.json"), None, 9, (41, 4)), "one Claude per tab");
+        hub.exited(9, 40, 4);
+        assert_eq!(*during.lock().unwrap(), Some((false, false)), "released: not adopted, nothing claimed");
+        assert!(!hub.adopted(9));
+        assert!(hub.claim(Path::new(r"C:\c\sessions\41.json"), None, 9, (41, 4)), "after it, the next one");
+    }
+
+    /// A pid file judged stays judged while its pid's process is the same; a new process behind
+    /// the same name (NTFS gives a file made again under it the old creation time) is read again.
+    #[test]
+    fn a_new_process_behind_a_judged_name_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("kaava-shell-claude-j-{}", std::process::id()));
+        let sessions = dir.join("sessions");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let hub = ShellClaudes::new();
+        hub.state.lock().unwrap().shells.insert(9, Shell { home: dir.clone(), pid: 1, start: 1, follow: Follow::Idle });
+        // A Bad file named for this process (alive): judged with this process's start.
+        let me = std::process::id();
+        let path = sessions.join(format!("{me}.json"));
+        std::fs::write(&path, b"{}").unwrap();
+        hub.scan(&dir, 0);
+        hub.scan(&dir, 0);
+        assert_eq!(hub.reads(), 1, "judged: read once");
+        // The same name and creation time, another process behind the pid: read again.
+        let created = std::fs::metadata(&path).unwrap().created().ok();
+        hub.state.lock().unwrap().judged.insert(path.clone(), Judged { created, process: Some(1) });
+        hub.scan(&dir, 0);
+        assert_eq!(hub.reads(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// This test process, its pid file in a scratch Claude folder, adopted for a "shell" whose

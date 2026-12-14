@@ -1885,6 +1885,11 @@ function restore(all: SessionInfo[]): void {
   }
   if (features.includes(FEATURE_AGENT_LINK) && !watchingLinks) {
     watchingLinks = true;
+    // A plain shell tab's link was a Claude started in it, which may have ended while the
+    // connection was down (its `not_linked` lost with it): forgotten; one still there is told again.
+    for (const [id, t] of tabs) {
+      if (t.view.info.program === 'shell' && !t.view.info.agent) links.delete(id);
+    }
     send(msg.watchLinks());
   }
   if (features.includes(FEATURE_SPY) && !watchingSpy) {
@@ -2264,8 +2269,15 @@ function onServer(m: ServerMsg): void {
       break;
     case 'link': {
       const moved = repoWatch.noteLink(m.session_id, m.link.cwd);
-      if (links.get(m.session_id) !== m.link.state) {
-        links.set(m.session_id, m.link.state);
+      // A plain shell tab's link is a Claude started in it (the supervisor's `shell_claude`):
+      // `not_linked` is that Claude's end, the tab a shell again: no link to show (never a
+      // lasting "Not linked", which is about a Claude tab's own pid file).
+      const info = tabs.get(m.session_id)?.view.info;
+      const plainShell = info?.program === 'shell' && !info.agent;
+      const state = plainShell && m.link.state === 'not_linked' ? undefined : m.link.state;
+      if (links.get(m.session_id) !== state) {
+        if (state === undefined) links.delete(m.session_id);
+        else links.set(m.session_id, state);
         syncSessions();
       } else if (moved) syncRepos();
       break;

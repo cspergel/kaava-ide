@@ -178,6 +178,7 @@ pub const GOAL_CAP: usize = 140;
 /// sentence's end, at most [`GOAL_CAP`] characters (the last one `…` when cut). `None` for a
 /// prompt with no words.
 pub fn goal_of(prompt: &str) -> Option<String> {
+    let prompt = shown(prompt);
     let line = prompt.lines().map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim()).find(|l| l.chars().any(char::is_alphanumeric))?;
     // The first sentence: up to a full stop, `?` or `!` followed by a space (not a path's dot).
     let mut end = line.len();
@@ -242,8 +243,27 @@ pub struct Batch {
     pub permission_mode: Option<String>,
 }
 
-/// `s`'s first line, capped at [`TARGET_CAP`] characters (the last one `…` when cut).
+/// Whether `c` is a bidirectional control (an embedding, override or isolate, or a mark): text a
+/// model or a file wrote could reorder what a row shows with one.
+fn bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `s` as a row shows it: control characters (but line breaks) and bidirectional controls left
+/// out; a tab is a space.
+fn shown(s: &str) -> String {
+    s.chars().filter_map(|c| match c {
+        '\n' => Some(c),
+        '\t' => Some(' '),
+        c if c.is_control() || bidi_control(c) => None,
+        c => Some(c),
+    }).collect()
+}
+
+/// `s`'s first line, capped at [`TARGET_CAP`] characters (the last one `…` when cut); control and
+/// bidirectional control characters left out ([`shown`]).
 pub fn cap_line(s: &str) -> String {
+    let s = shown(s);
     let line = s.trim_start().lines().next().unwrap_or("").trim_end();
     match line.char_indices().nth(TARGET_CAP) {
         Some(_) => {
@@ -266,6 +286,10 @@ mod tests {
         assert_eq!(goal_of("---\n# \n  Check cascade/src/volatiles.js against the papers").as_deref(), Some("Check cascade/src/volatiles.js against the papers"), "a path's dot ends nothing");
         assert_eq!(goal_of("Is it Opus? Say so.").as_deref(), Some("Is it Opus?"));
         assert_eq!(goal_of("   \n---\n"), None);
+        // Control and bidirectional control characters are never shown.
+        assert_eq!(goal_of("Fix \u{202E}gnirts\u{202C} the\u{7} \u{1b}[31mbug.").as_deref(), Some("Fix gnirts the [31mbug."));
+        assert_eq!(cap_line("npm\u{2067} test\r\u{0}\u{200F}"), "npm test");
+        assert_eq!(cap_line("a\tb\r\nsecond"), "a b", "a tab a space; a CRLF's CR dropped, the first line only");
         assert_eq!(goal_of(""), None);
         let long = "word ".repeat(60);
         let g = goal_of(&long).unwrap();

@@ -2109,6 +2109,8 @@ pub struct LinkHub {
     /// Claude started inside shell tabs (`claude` typed at the prompt): found and linked as a
     /// Claude tab's process is, until it exits.
     shells: Arc<claude_agent::shell_claude::ShellClaudes>,
+    /// Orders a shell tab's link reports and its release (see [`LinkHub::changed`]).
+    shell_gate: Mutex<()>,
 }
 
 /// What [`SessionManager::on_link`] is told: a tab whose link changed.
@@ -2192,7 +2194,7 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new() }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()) }
         });
         let (adopt, release) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
         hub.shells.hooks(
@@ -2223,12 +2225,21 @@ impl LinkHub {
             s.info.cwd.clone()
         };
         self.follow_process(agent, id, home, (pid, start), (false, None), None, cwd);
+        // The tab may have ended meanwhile (its exit undid what was there before this started):
+        // undone here, and not adopted.
+        if !map.lock().unwrap().get(&id).is_some_and(|s| s.info.alive) {
+            self.release_shell(id);
+            return false;
+        }
         true
     }
 
     /// Shell tab `id`'s Claude exited (the tab lives on): everything [`Self::adopt_shell`] started
-    /// stops (its unfinished agents are lost), and its link is forgotten, told as `not_linked`.
+    /// stops (its unfinished agents are lost), and its link is forgotten, told as `not_linked` (a
+    /// client that connects later is told nothing of it: its link is gone). Under the shell gate
+    /// ([`Self::changed`]).
     fn release_shell(&self, id: SessionId) {
+        let _gate = self.shell_gate.lock().unwrap();
         for l in self.linkers_now() {
             l.untrack(id);
         }
@@ -2323,11 +2334,21 @@ impl LinkHub {
     fn changed(&self, id: SessionId, change: LinkChange) {
         // A plain shell tab's Claude (`shell_claude`): only while it is followed (a report after its
         // end is not), and never stored: the tab comes back as a shell. (A Codex tab is a shell
-        // program with its agent named: its own link, as ever.)
+        // program with its agent named: its own link, as ever.) Under the shell gate, which its
+        // release takes too: a report is wholly before the release or dropped, never after it.
         let shell = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).map(|s| s.info.program == Program::Shell && s.info.agent.is_none())).unwrap_or(false);
-        if shell && !self.shells.adopted(id) {
-            return;
+        if shell {
+            let _gate = self.shell_gate.lock().unwrap();
+            if self.shells.adopted(id) {
+                self.changed_now(id, change, true);
+            }
+        } else {
+            self.changed_now(id, change, false);
         }
+    }
+
+    /// [`Self::changed`]'s work; `shell`: a plain shell tab's Claude.
+    fn changed_now(&self, id: SessionId, change: LinkChange, shell: bool) {
         let link = match &change {
             LinkChange::Linked { id: conv, cwd, .. } => AgentLink { state: LinkState::Linked, conversation_id: Some(conv.clone()), cwd: cwd.clone() },
             LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
@@ -2496,7 +2517,10 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
                 // Failed, if Kaava didn't end it (the phone companion plan, Task 3).
-                links.triggers.exit(id, code, claude_agent::clock::now_ms());
+                // Not a plain shell's (one that ran Claude is still a shell: no Failed push).
+                if !(s.info.program == Program::Shell && s.info.agent.is_none()) {
+                    links.triggers.exit(id, code, claude_agent::clock::now_ms());
+                }
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
                 }
@@ -2640,10 +2664,11 @@ impl Drop for SessionManager {
         self.timers.stop();
         self.signal_timers.stop();
         self.peeks.stop();
+        // No new shell tab's Claude is adopted (and so linked) once the linkers stop.
+        self.links.shells.stop();
         for l in self.links.linkers_now() {
             l.stop();
         }
-        self.links.shells.stop();
         self.links.spy.stop();
         self.links.radar.stop();
         if let Some(u) = self.links.usage.get() {
@@ -3102,7 +3127,11 @@ impl SessionManager {
         let (run, k) = (self.run_id.clone(), key.clone());
         store.submit(move |db| log_failure("a continued session", records::session_reopened(db, &k, &run, &cwd, cols, rows)));
         match self.start_process(id, info, &spec, false) {
-            Ok(info) => Ok(info),
+            Ok(info) => {
+                // A continued shell is a plain shell tab: Claude started in it is looked for too.
+                self.watch_shell(id, &spec);
+                Ok(info)
+            }
             Err(e) => {
                 // Its shell did not start: it stays the restored session it was, in memory and in
                 // its row, so its tab still shows its screen and can be continued again.
@@ -3793,6 +3822,12 @@ impl SessionManager {
         };
         // Outside `sessions`: it may start a watch.
         self.links.shells.shell_started(id, &home, child.0, child.1);
+        // It may have ended meanwhile, its exit told before it was started: told again (it is
+        // idempotent), so no watch is left for a tab gone.
+        let gone = !self.sessions.lock().unwrap().get(&id).is_some_and(|s| s.info.alive && s.shells.is_some());
+        if gone {
+            self.links.shells.shell_ended(id);
+        }
     }
 
     /// Every change of a Claude tab's link goes to `backlog` from now on ([`ServerMsg::Link`]),
