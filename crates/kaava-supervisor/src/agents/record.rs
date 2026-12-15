@@ -149,11 +149,15 @@ pub fn prompt_hash(text: &str) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A tool call: `target` is its command's first line or its file, capped ([`TARGET_CAP`]).
-    ToolUse { id: String, name: String, target: Option<String>, sidechain: bool, at: Option<u64>, agent: Option<AgentCall>, todos: Option<Todos> },
+    /// `background`: a shell call run in the background (`run_in_background`), its label (its
+    /// description, else `target`).
+    ToolUse { id: String, name: String, target: Option<String>, sidechain: bool, at: Option<u64>, agent: Option<AgentCall>, todos: Option<Todos>, background: Option<String> },
     /// A tool call's result. `async_agent`: an `Agent` call launched in the background (its result
     /// says `status: "async_launched"` and names the agent). `agent`: the agent its result names,
     /// with its `status`, for a call that ran in the foreground.
-    ToolResult { id: String, is_error: bool, interrupted: bool, sidechain: bool, at: Option<u64>, async_agent: Option<String>, agent: Option<(String, Option<String>)> },
+    /// `background_task`: the task id a call run in the background was given (its result's
+    /// `backgroundTaskId`).
+    ToolResult { id: String, is_error: bool, interrupted: bool, sidechain: bool, at: Option<u64>, async_agent: Option<String>, agent: Option<(String, Option<String>)>, background_task: Option<String> },
     /// A background agent's end, as the lead was told (a `user` record `<task-notification>`):
     /// its `<task-id>`, `<tool-use-id>` and `<status>`.
     TaskNotification { task_id: String, tool_use_id: Option<String>, status: Option<String>, at: Option<u64> },

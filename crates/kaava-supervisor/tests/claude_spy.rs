@@ -84,6 +84,66 @@ fn meta(agent: &str, extra: &str) -> MetaRead {
 
 /// S1: a background subagent is Working from its launch, Done at the notification or the meta's
 /// `finished`, whichever first; its name is its description, its start its call's time.
+/// A shell call of the lead's run in the background, launched (its result names the task).
+fn background(id: &str, input: &str, task: &str) -> Vec<String> {
+    vec![tool_use(G, id, "Bash", input), tool_result(G, id, false, &format!("{{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"backgroundTaskId\":\"{task}\"}}"))]
+}
+
+/// A `<task-notification>` naming task `task` and call `call`.
+fn task_note(task: &str, call: &str, status: &str) -> String {
+    let text = format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<status>{status}</status>\n<summary>s</summary>\n</task-notification>");
+    rec("queue-operation", G, &format!("\"operation\":\"enqueue\",\"content\":{}", serde_json::to_string(&text).unwrap()))
+}
+
+fn jobs(s: &SpyState) -> Vec<(&str, &str, &str)> {
+    s.jobs.iter().map(|j| (j.id.as_str(), j.tool.as_str(), j.label.as_str())).collect()
+}
+
+/// A shell the lead runs in the background is a job from its launch to its notification (naming
+/// its task or only its call), labelled by its description, else its command's first line; the
+/// session's end ends every one. A foreground shell, a background launch that failed, and a
+/// background agent (a child) are no job.
+#[test]
+fn a_background_shell_is_a_job_until_its_notification() {
+    let mut lines = background("toolu_b1", r#"{"command":"cargo build --release\nsecret second line","description":"Build the installer","run_in_background":true}"#, "bt1");
+    lines.extend(background("toolu_b2", r#"{"command":"pnpm test","run_in_background":true}"#, "bt2"));
+    lines.extend(background("toolu_b3", r#"{"command":"npm run dev","run_in_background":true}"#, "bt3"));
+    lines.push(tool_use(G, "toolu_f", "Bash", r#"{"command":"ls"}"#));
+    lines.push(tool_result(G, "toolu_f", false, r#"{"stdout":"x","stderr":"","interrupted":false}"#));
+    lines.push(tool_use(G, "toolu_e", "Bash", r#"{"command":"bad","run_in_background":true}"#));
+    lines.push(tool_result(G, "toolu_e", true, r#"{"stdout":"","stderr":"no","interrupted":false}"#));
+    lines.extend(launch("a1b2c3", "An agent"));
+    let mut spy = Spy::new(None);
+    spy.lead(&events(&lines));
+    let s = spy.state();
+    assert_eq!(jobs(&s), [("bt1", "Bash", "Build the installer"), ("bt2", "Bash", "pnpm test"), ("bt3", "Bash", "npm run dev")]);
+    assert!(s.jobs.iter().all(|j| j.started_at > 0), "each from its launch's time");
+    assert_eq!(s.children.len(), 1, "the agent is a child, not a job");
+    assert!(!serde_json::to_string(&s).unwrap().contains("secret"), "a command's first line only");
+    assert_eq!(spy.current().jobs, s.jobs, "the kept state has them too");
+    // bt1 ends by its task, bt2 by its call alone (another task id), a notification for no job
+    // changes nothing.
+    spy.lead(&events(&[task_note("bt1", "toolu_x", "completed"), task_note("zz9", "toolu_b2", "failed"), task_note("nope", "toolu_nope", "completed")]));
+    assert_eq!(jobs(&spy.state()), [("bt3", "Bash", "npm run dev")]);
+    assert_eq!(jobs(spy.current()), [("bt3", "Bash", "npm run dev")]);
+    // The session ends: its shells end with it.
+    spy.ended(1_800_000_000_000);
+    assert!(spy.state().jobs.is_empty());
+    assert!(spy.current().jobs.is_empty());
+}
+
+/// The lead's transcript read again from its start rebuilds its jobs from it (none kept twice).
+#[test]
+fn a_reread_transcript_rebuilds_its_jobs() {
+    let lines = background("toolu_b1", r#"{"command":"cargo test","run_in_background":true}"#, "bt1");
+    let mut spy = Spy::new(None);
+    spy.lead(&events(&lines));
+    spy.lead_restarted();
+    assert!(spy.state().jobs.is_empty());
+    spy.lead(&events(&lines));
+    assert_eq!(jobs(&spy.state()), [("bt1", "Bash", "cargo test")]);
+}
+
 #[test]
 fn s1_a_background_subagent_from_launch_to_done() {
     let (before, after) = worktree_lead();

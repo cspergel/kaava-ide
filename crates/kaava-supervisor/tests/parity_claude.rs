@@ -107,7 +107,10 @@ fn a_profile_changes_the_environment_only() {
 ///   its own approved preview held for the lead's effort ("Decided 2026-11-28");
 /// - the file it writes is the constant `settings.local.json`, under the project's `.claude`; no code
 ///   names `settings.json` to write, and no other code names `settings.local.json`;
-/// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere.
+/// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere, but one:
+///   the missions' own title call (`mission_title.rs`, "Decided 2026-12-15": named by Claude
+///   Haiku), a separate `claude -p` of Kaava's, never the user's session, which names `--model`
+///   with its constant `MODEL` (`haiku`) and nothing else.
 ///
 /// `project_model_e2e.rs` checks it live: no write without the token, a committed and a global file
 /// refused, unchanged.
@@ -132,7 +135,9 @@ fn the_only_claude_settings_write_is_the_approved_one() {
                 found.push(format!("{rel}:{}: names settings.local.json", n + 1));
             }
             for typed in ["\"/model", "\"/effort", "\"--model", "\"--effort"] {
-                if line.contains(typed) {
+                // The title call's own model, its constant only (its args and their test).
+                let title_call = rel == "mission_title.rs" && typed == "\"--model" && (line.contains("\"--model\", MODEL,") || line.contains("at(\"--model\"), Some(\"haiku\")"));
+                if line.contains(typed) && !title_call {
                     found.push(format!("{rel}:{}: {typed}", n + 1));
                 }
             }

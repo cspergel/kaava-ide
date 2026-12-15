@@ -20,11 +20,11 @@ fn at(s: &str) -> Option<u64> {
 }
 
 fn tool(id: &str, name: &str, target: Option<&str>, t: &str) -> Event {
-    Event::ToolUse { id: id.into(), name: name.into(), target: target.map(Into::into), sidechain: false, at: at(t), agent: None, todos: None }
+    Event::ToolUse { id: id.into(), name: name.into(), target: target.map(Into::into), sidechain: false, at: at(t), agent: None, todos: None, background: None }
 }
 
 fn result(id: &str, t: &str) -> Event {
-    Event::ToolResult { id: id.into(), is_error: false, interrupted: false, sidechain: false, at: at(t), async_agent: None, agent: None }
+    Event::ToolResult { id: id.into(), is_error: false, interrupted: false, sidechain: false, at: at(t), async_agent: None, agent: None, background_task: None }
 }
 
 fn edit(id: &str, path: &str, cwd: &str, t: &str) -> FileEdit {

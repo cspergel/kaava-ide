@@ -232,7 +232,9 @@ fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<F
                 if let Some(s) = runs.as_deref_mut() {
                     s.open.tool_use(&id, &name, input, cwd.as_deref(), at, s.out);
                 }
-                out.push(Event::ToolUse { target: target(&name, input), id, name, sidechain, at, agent, todos });
+                let target = target(&name, input);
+                let background = (matches!(name.as_str(), "Bash" | "PowerShell") && flag(input, "run_in_background")).then(|| text(input, "description").map(|d| cap_line(&d)).filter(|d| !d.is_empty()).or_else(|| target.clone()).unwrap_or_else(|| name.clone()));
+                out.push(Event::ToolUse { target, id, name, sidechain, at, agent, todos, background });
             }
         }
         Some("user") => {
@@ -259,6 +261,7 @@ fn parse_value(r: &Value, session: &str, out: &mut Vec<Event>, edits: &mut Vec<F
                     at,
                     async_agent,
                     agent,
+                    background_task: tur.and_then(|t| text(t, "backgroundTaskId")).filter(|t| t.len() <= 64),
                 });
             }
             if !any && let Some(s) = content_text(r) {
@@ -363,6 +366,15 @@ fn notifications(s: &str, at: Option<u64>, out: &mut Vec<Event>) {
         if let Some(task_id) = tag("task-id") {
             out.push(Event::TaskNotification { task_id, tool_use_id: tag("tool-use-id"), status: tag("status"), at });
         }
+    }
+}
+
+/// A flag of a call's input: `true`, or the string `"true"`.
+fn flag(input: &Value, key: &str) -> bool {
+    match input.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        _ => false,
     }
 }
 

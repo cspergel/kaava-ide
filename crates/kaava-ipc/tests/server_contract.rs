@@ -547,6 +547,7 @@ fn spy_expected(name: &str) -> ServerMsg {
                 ],
                 folded: Folded { done: 3, failed: 0, lost: 2 },
                 plan: Some(PlanCount { done: 3, total: 7 }),
+                jobs: vec![kaava_ipc::Job { id: "b5k2q9x1z".into(), tool: "Bash".into(), label: "Build the installer".into(), started_at: 1_795_579_546_000 }],
             }),
         },
         "spy_empty" => ServerMsg::Spy { session_id: 5, spy: Box::default() },

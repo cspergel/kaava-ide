@@ -15,10 +15,13 @@
 //! - **Nesting** by the meta's `spawnDepth` and `parentAgentId`; at most [`DETAIL`] children in
 //!   detail, the oldest finished folded into counts; [`RECENT`] tool calls kept per child.
 //! - **The plan** from the lead's latest `TodoWrite` list, when it has one.
+//! - **The lead's background jobs** (shells it runs with `run_in_background`): from the result
+//!   that names its task (`backgroundTaskId`) to the notification naming its task or its call, or
+//!   the session's end. Labelled by the call's description, else its command's first line.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use kaava_ipc::{Child, ChildKind, ChildState, Folded, Lead, PlanCount, SpyState, ToolNow};
+use kaava_ipc::{Child, ChildKind, ChildState, Folded, Job, Lead, PlanCount, SpyState, ToolNow};
 use serde_json::Value;
 
 use crate::agents::record::{Event, cap_line};
@@ -31,6 +34,9 @@ pub const RECENT: usize = 8;
 const OPEN_MAX: usize = 64;
 /// The most ends kept of tasks that are no child (background shells).
 const NOTES_MAX: usize = 1024;
+/// The most background jobs kept (the oldest dropped first: a notification never written can't
+/// grow them without bound).
+pub const JOBS_MAX: usize = 16;
 
 /// A subagent's meta file's fields the Spy uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +140,10 @@ pub struct Spy {
     waiting: Option<String>,
     /// The lead's permission mode, as its transcript last recorded it (the controller plan, M2.9).
     mode: Option<kaava_ipc::PermissionMode>,
+    /// The lead's shell calls run in the background with no result yet: their label, by call id.
+    launching: HashMap<String, String>,
+    /// Its background jobs running, in launch order, each with its call's id.
+    jobs: Vec<(String, Job)>,
     /// Bumped by every change that may change [`Self::state`] (the watch's "nothing new" test).
     version: u64,
     /// The children whose rows may have changed since [`Self::current`] last built them (SM1: a
@@ -211,6 +221,8 @@ impl Spy {
         self.todos = None;
         self.notes.clear();
         self.mode = None;
+        self.launching.clear();
+        self.jobs.clear();
     }
 
     /// The permission mode the lead's transcript recorded last in a read (the controller plan,
@@ -231,8 +243,13 @@ impl Spy {
         for e in events {
             match e {
                 Event::ToolUse { sidechain: true, .. } | Event::ToolResult { sidechain: true, .. } => {}
-                Event::ToolUse { id, name, target, at, agent, todos, .. } => {
+                Event::ToolUse { id, name, target, at, agent, todos, background, .. } => {
                     self.lead_tools += 1;
+                    if let Some(label) = background
+                        && self.launching.len() < OPEN_MAX
+                    {
+                        self.launching.insert(id.clone(), label.clone());
+                    }
                     self.lead_open.push((id.clone(), ToolNow { name: name.clone(), target: target.clone(), since: at.unwrap_or(0), waiting: None }));
                     if self.lead_open.len() > OPEN_MAX {
                         self.lead_open.remove(0);
@@ -246,8 +263,20 @@ impl Spy {
                         self.todos = (t.total > 0).then_some(PlanCount { done: t.done, total: t.total });
                     }
                 }
-                Event::ToolResult { id, is_error, at, async_agent, agent, .. } => {
+                Event::ToolResult { id, is_error, at, async_agent, agent, background_task, .. } => {
+                    let launched = self.lead_open.iter().find(|(o, _)| o == id).map(|(_, t)| (t.name.clone(), t.since));
                     self.lead_open.retain(|(o, _)| o != id);
+                    if let Some(label) = self.launching.remove(id)
+                        && let Some(task) = background_task
+                        && !*is_error
+                    {
+                        let (tool, since) = launched.unwrap_or_else(|| ("Bash".to_owned(), 0));
+                        self.jobs.retain(|(_, j)| j.id != *task);
+                        self.jobs.push((id.clone(), Job { id: task.clone(), tool, label, started_at: if since > 0 { since } else { at.unwrap_or(0) } }));
+                        if self.jobs.len() > JOBS_MAX {
+                            self.jobs.remove(0);
+                        }
+                    }
                     let named = async_agent.clone().or_else(|| agent.as_ref().map(|(a, _)| a.clone()));
                     let Some(call) = self.calls.get_mut(id) else { continue };
                     self.all_dirty = true;
@@ -263,7 +292,11 @@ impl Spy {
                         c.tool_use_id = Some(id.clone());
                     }
                 }
-                Event::TaskNotification { task_id, status, at, .. } => self.noted(task_id, status.as_deref(), *at),
+                Event::TaskNotification { task_id, tool_use_id, status, at } => {
+                    // A background job's end, by its task or its call.
+                    self.jobs.retain(|(call, j)| j.id != *task_id && tool_use_id.as_deref() != Some(call.as_str()));
+                    self.noted(task_id, status.as_deref(), *at);
+                }
                 Event::Compacted { .. } => {}
             }
         }
@@ -353,6 +386,9 @@ impl Spy {
         self.ended_at.get_or_insert(at);
         self.lead_open.clear();
         self.waiting = None;
+        // Its background shells end with its process.
+        self.launching.clear();
+        self.jobs.clear();
     }
 
     /// What the pid file says the session waits for (its `waitingFor` while `status` is
@@ -480,7 +516,11 @@ impl Spy {
     pub fn state(&self) -> SpyState {
         let list: Vec<(u64, u64, Child)> = self.children.iter().map(|(id, c)| self.row(id, c)).collect();
         let (children, folded) = arrange(list);
-        SpyState { lead: self.lead_now(), children, folded, plan: self.todos }
+        SpyState { lead: self.lead_now(), children, folded, plan: self.todos, jobs: self.jobs_now() }
+    }
+
+    fn jobs_now(&self) -> Vec<Job> {
+        self.jobs.iter().map(|(_, j)| j.clone()).collect()
     }
 
     /// [`Self::state`], kept: only the rows of the children that changed since the last call are
@@ -496,9 +536,11 @@ impl Spy {
         self.dirty.clear();
         let lead = self.lead_now();
         let plan = self.todos;
+        let jobs = self.jobs_now();
         let built = self.built.as_mut().expect("built");
         built.state.lead = lead;
         built.state.plan = plan;
+        built.state.jobs = jobs;
         &built.state
     }
 
@@ -538,7 +580,7 @@ impl Spy {
         let keys = list.iter().map(|(started_at, seq, c)| (c.id.clone(), Placed { started_at: *started_at, seq: *seq, parent: c.parent.clone(), state: c.state })).collect();
         let (children, folded) = arrange(list);
         let at = children.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
-        self.built = Some(Built { state: SpyState { lead: Lead::default(), children, folded, plan: None }, keys, at });
+        self.built = Some(Built { state: SpyState { lead: Lead::default(), children, folded, plan: None, jobs: Vec::new() }, keys, at });
     }
 }
 

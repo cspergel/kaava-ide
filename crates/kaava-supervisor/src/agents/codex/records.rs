@@ -138,23 +138,23 @@ impl RecordParser for CodexRecords {
             ("response_item", Some("function_call")) => {
                 let (Some(name), Some(id)) = (p.name, p.call_id) else { return parsed };
                 let target = (name == "exec_command").then(|| p.arguments.as_deref().and_then(|a| serde_json::from_str::<ExecArgs>(a).ok()).and_then(|a| a.cmd)).flatten().map(|c| cap_line(&c));
-                out.events.push(Event::ToolUse { id, name, target, sidechain: false, at, agent: None, todos: None });
+                out.events.push(Event::ToolUse { id, name, target, sidechain: false, at, agent: None, todos: None, background: None });
             }
             ("response_item", Some("local_shell_call")) => {
                 let target = p.action.map(|a| a.command.join(" ")).filter(|c| !c.is_empty()).map(|c| cap_line(&c));
-                out.events.push(Event::ToolUse { id: p.call_id.unwrap_or_default(), name: "local_shell".into(), target, sidechain: false, at, agent: None, todos: None });
+                out.events.push(Event::ToolUse { id: p.call_id.unwrap_or_default(), name: "local_shell".into(), target, sidechain: false, at, agent: None, todos: None, background: None });
             }
             ("response_item", Some("custom_tool_call")) => {
                 let (Some(name), Some(id)) = (p.name, p.call_id) else { return parsed };
                 let files = if name == "apply_patch" { patch_files(p.input.as_deref().unwrap_or_default()) } else { Vec::new() };
-                out.events.push(Event::ToolUse { id: id.clone(), name, target: files.first().map(|f| cap_line(f)), sidechain: false, at, agent: None, todos: None });
+                out.events.push(Event::ToolUse { id: id.clone(), name, target: files.first().map(|f| cap_line(f)), sidechain: false, at, agent: None, todos: None, background: None });
                 for path in files {
                     out.edits.push(FileEdit { id: Some(id.clone()), path, cwd: self.cwd.clone(), sidechain: false, at });
                 }
             }
             ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
                 if let Some(id) = p.call_id {
-                    out.events.push(Event::ToolResult { id, is_error: false, interrupted: false, sidechain: false, at, async_agent: None, agent: None });
+                    out.events.push(Event::ToolResult { id, is_error: false, interrupted: false, sidechain: false, at, async_agent: None, agent: None, background_task: None });
                 }
             }
             ("event_msg", Some("user_message")) => {

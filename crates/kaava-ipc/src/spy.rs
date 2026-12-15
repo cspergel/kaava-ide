@@ -184,6 +184,20 @@ pub struct PlanCount {
     pub total: u32,
 }
 
+/// A job the lead runs in the background that is no agent (a shell call with
+/// `run_in_background`): from its launch to the notification of its end, or the session's end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    /// Its task id (Claude's `backgroundTaskId`).
+    pub id: String,
+    /// The tool that runs it (`Bash`, `PowerShell`).
+    pub tool: String,
+    /// Its call's description, else its command's first line (capped).
+    pub label: String,
+    /// When it was launched (Unix ms; 0 when nothing says).
+    pub started_at: u64,
+}
+
 /// Everything known of one session's agents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpyState {
@@ -193,4 +207,8 @@ pub struct SpyState {
     pub folded: Folded,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanCount>,
+    /// The lead's background jobs running now, in launch order (absent: none; an older supervisor
+    /// sends none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Job>,
 }
