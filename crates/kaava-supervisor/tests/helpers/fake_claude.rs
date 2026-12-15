@@ -48,6 +48,11 @@
 //!   `<task-notification>` (status `completed` or `failed`);
 //! - `tool <name> <target…>` and `result [failed]`: a lead tool call, and the result of the last
 //!   one still open;
+//! - `bg <task> <description…>`: a lead `Bash` call run in the background (`run_in_background`,
+//!   that description, the command `sleep 600`), and its result naming task `<task>`
+//!   (`backgroundTaskId`), as Claude Code 2.1.347 writes them;
+//! - `bgdone <task> [failed]`: that task's end, a `<task-notification>` as a `queue-operation`
+//!   enqueue (status `completed` or `failed`), as Claude Code writes it while the lead waits;
 //! - `blob`: a 300 KB `api-request-blob` line (the system prompt and tools of a turn);
 //! - `worktree-exit [<cwd>]`: as Claude's exit from a `--worktree` session with "Keep worktree":
 //!   the transcript and its folder moved to the main checkout's project folder (`<cwd>`, else
@@ -304,6 +309,24 @@ fn main() {
                 t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, name, &tool_input(name, &target.join(" ")))));
                 open_tools.push(tid);
                 println!("fake-claude tool {seq}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["bg", task, desc @ ..] => {
+                let tid = format!("toolu_bg_{task}");
+                let input = serde_json::json!({"command": "sleep 600", "description": desc.join(" "), "run_in_background": true});
+                t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, "Bash", &input)));
+                let tur = serde_json::json!({"stdout": "", "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false, "backgroundTaskId": task});
+                t.lead(&tool_result_rec(&id, &cwd, false, None, &tid, false, Some(tur)));
+                println!("fake-claude bg {task}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["bgdone", task, rest @ ..] => {
+                let status = if rest.first() == Some(&"failed") { "failed" } else { "completed" };
+                let note = format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_bg_{task}</tool-use-id>\n<output-file>[made up]</output-file>\n<status>{status}</status>\n<summary>Background command \"[made up]\" {status}</summary>\n</task-notification>");
+                t.lead(&serde_json::json!({"type": "queue-operation", "operation": "enqueue", "timestamp": timestamp(), "sessionId": id, "content": note}).to_string());
+                println!("fake-claude bgdone {task}");
                 std::io::stdout().flush().unwrap();
                 continue;
             }

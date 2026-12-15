@@ -330,6 +330,29 @@ fn tool_calls_results_and_a_blob() {
     assert_eq!(serde_json::from_str::<Value>(blob).unwrap()["type"], "api-request-blob");
 }
 
+/// `bg` and `bgdone`: a background shell's launch and its end, in the shapes the Spy reads as
+/// Claude Code's: a job from the launch, none after the notification.
+#[test]
+fn bg_and_bgdone_are_a_job_the_spy_reads() {
+    let mut f = Fake::start("work");
+    f.send("bg bk7q2 Build the installer", "fake-claude bg bk7q2");
+    let lead = records(&f.lead());
+    let call = lead.iter().find_map(|r| block(r, "tool_use")).expect("a call").clone();
+    assert_eq!((call["name"].as_str(), call["input"]["run_in_background"].as_bool()), (Some("Bash"), Some(true)));
+    let session = lead[0]["sessionId"].as_str().unwrap().to_string();
+    let read = |path: &Path| kaava_supervisor::agents::claude::tail::events(&std::fs::read(path).unwrap(), &session);
+    let mut spy = kaava_supervisor::agents::claude::spy::Spy::new(None);
+    spy.lead(&read(&f.lead()));
+    let jobs: Vec<(String, String)> = spy.state().jobs.iter().map(|j| (j.id.clone(), j.label.clone())).collect();
+    assert_eq!(jobs, [("bk7q2".to_string(), "Build the installer".to_string())]);
+    f.send("bgdone bk7q2", "fake-claude bgdone bk7q2");
+    let last = records(&f.lead()).last().unwrap().clone();
+    assert_eq!((last["type"].as_str(), last["operation"].as_str()), (Some("queue-operation"), Some("enqueue")));
+    let mut again = kaava_supervisor::agents::claude::spy::Spy::new(None);
+    again.lead(&read(&f.lead()));
+    assert!(again.state().jobs.is_empty(), "{:?}", again.state().jobs);
+}
+
 /// `worktree-exit`: the transcript and its folder move to the main checkout's project folder (the
 /// same file: what was written stays), `relocated` and `worktree-state: null` are appended, and the
 /// pid file is gone.
