@@ -137,6 +137,8 @@ pub struct HookHub {
     /// forgotten past [`AGENTS_COUNTED`]).
     tokens: Mutex<HashMap<String, HashMap<String, u64>>>,
     tokens_order: Mutex<std::collections::VecDeque<String>>,
+    /// Missions (kaava-native docs/PLAN-next-stretch.md, Step 2), fed from the same events.
+    missions: Arc<crate::mission_hub::MissionHub>,
 }
 
 /// Files counted per agent from the Spy's records.
@@ -159,7 +161,12 @@ fn now_ms() -> u64 {
 
 impl HookHub {
     pub fn new() -> Arc<Self> {
-        Arc::new_cyclic(|me| HookHub { me: me.clone(), inner: Mutex::default(), wake: Condvar::new(), book: Mutex::new(HookBook::new()), sessions: OnceLock::new(), touched: Mutex::default(), tokens: Mutex::default(), tokens_order: Mutex::default() })
+        Arc::new_cyclic(|me| HookHub { me: me.clone(), inner: Mutex::default(), wake: Condvar::new(), book: Mutex::new(HookBook::new()), sessions: OnceLock::new(), touched: Mutex::default(), tokens: Mutex::default(), tokens_order: Mutex::default(), missions: crate::mission_hub::MissionHub::new(true, crate::mission_hub::claude_runner()) })
+    }
+
+    /// The missions formed from this feed.
+    pub fn missions(&self) -> &Arc<crate::mission_hub::MissionHub> {
+        &self.missions
     }
 
     /// The session manager it asks (once).
@@ -254,6 +261,7 @@ impl HookHub {
             st.with_env.remove(&id);
         }
         lk(&self.book).ended(id);
+        self.missions.tab_gone(id);
     }
 
     /// Tab `id`'s Claude process ended (its link undone): its asks close, its turn is Ended.
@@ -538,7 +546,9 @@ impl HookHub {
             st.events += 1;
             st.events == 1
         };
-        let effects = lk(&self.book).apply(id, &taken, now_ms());
+        let now = now_ms();
+        let effects = lk(&self.book).apply(id, &taken, now);
+        self.missions.event(id, &taken, now);
         drop(taken);
         let sessions = self.sessions();
         for e in effects {

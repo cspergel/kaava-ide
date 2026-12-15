@@ -48,6 +48,9 @@ pub struct Taken {
     pub result_bytes: u32,
     /// The body was cut (by the forwarder, or it ended early).
     pub cut: bool,
+    /// `UserPromptSubmit`'s `prompt`, [`crate::missions::PROMPT_MAX`] bytes at most: held by the
+    /// mission book only until its turn is placed or named (missions), never sent.
+    pub prompt: Option<Box<str>>,
 }
 
 /// Scans `body`. `None` if it names no event (`hook_event_name` absent or empty).
@@ -67,6 +70,7 @@ pub fn scan(body: &[u8]) -> Option<Taken> {
             "reason" => t.reason = s.text(ID_MAX),
             "cwd" => t.cwd = s.text(PATH_MAX),
             "transcript_path" => t.transcript = s.text(PATH_MAX),
+            "prompt" => t.prompt = s.text_bytes(crate::missions::PROMPT_MAX).map(|(p, _)| p.into_boxed_str()),
             "last_assistant_message" => {
                 if let Some((text, bytes)) = s.text_bytes(RESULT_MAX) {
                     t.result = Some(text.into_boxed_str());

@@ -178,9 +178,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::PlanFind { .. } => 152,
         // The hook feed (M8): labels read; reports, details, status and test refused.
         M::WatchHooks => 153, M::AgentReport { .. } => 154, M::AskDetail { .. } => 155, M::HooksStatus => 156, M::HooksTest => 157,
+        // Missions (kaava-native Step 2): titles stay on the PC, every one refused.
+        M::WatchMissions => 158, M::RenameMission { .. } => 159, M::MergeMissions { .. } => 160, M::SplitMission { .. } => 161,
     }
 }
-const VARIANTS: usize = 158;
+const VARIANTS: usize = 162;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

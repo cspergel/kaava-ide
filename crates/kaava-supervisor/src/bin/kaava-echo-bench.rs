@@ -651,6 +651,8 @@ impl Bench {
                     | ServerMsg::AskDetail { .. }
                     | ServerMsg::HooksStatus(_)
                     | ServerMsg::HooksTest(_)
+                    | ServerMsg::Mission(_)
+                    | ServerMsg::MissionGone { .. }
                     // Start from phone (the phone companion plan).
                     | ServerMsg::StartOptions(_)
                     | ServerMsg::PhoneStarted { .. }

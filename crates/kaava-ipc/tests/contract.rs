@@ -53,6 +53,11 @@ fn expected(name: &str) -> ClientMsg {
         "ask_detail" => ClientMsg::AskDetail { session_id: 3, ask: 4 },
         "hooks_status" => ClientMsg::HooksStatus,
         "hooks_test" => ClientMsg::HooksTest,
+        // Missions (kaava-native Step 2).
+        "watch_missions" => ClientMsg::WatchMissions,
+        "rename_mission" => ClientMsg::RenameMission { id: 2, title: "Mine".into() },
+        "merge_missions" => ClientMsg::MergeMissions { from: 2, into: 1 },
+        "split_mission" => ClientMsg::SplitMission { session_id: 3 },
         "resume_check" => ClientMsg::ResumeCheck { session_id: 3 },
         "brief" => ClientMsg::Brief { session_id: 3 },
         "resume_agent" => ClientMsg::ResumeAgent { session_id: 3, mode: kaava_ipc::ResumeMode::Resume, folder: None, profile: None, conversation: None },
@@ -73,7 +78,7 @@ fn expected(name: &str) -> ClientMsg {
 #[test]
 fn client_messages_match_shared_fixture_in_both_directions() {
     let fx = fixture();
-    assert_eq!(fx.len(), 41, "every ClientMsg variant needs a fixture entry");
+    assert_eq!(fx.len(), 45, "every ClientMsg variant needs a fixture entry");
     for (name, json) in fx {
         let want = expected(&name);
         let parsed: ClientMsg =

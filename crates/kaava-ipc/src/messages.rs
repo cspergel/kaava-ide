@@ -415,6 +415,17 @@ pub enum ClientMsg {
     /// Optional ([`FEATURE_HOOKS`]): runs the shipped forwarder once with a made-up event.
     /// Answered by [`ServerMsg::HooksTest`].
     HooksTest,
+    // ---- Missions (FEATURE_MISSIONS; crates/kaava-ipc/src/missions.rs) ----
+    /// Optional ([`crate::missions::FEATURE_MISSIONS`]): every mission at once
+    /// ([`ServerMsg::Mission`] each), then each change, and [`ServerMsg::MissionGone`].
+    WatchMissions,
+    /// Optional ([`crate::missions::FEATURE_MISSIONS`]): the user's own title (60 characters).
+    RenameMission { id: u32, title: String },
+    /// Optional ([`crate::missions::FEATURE_MISSIONS`]): mission `from` joins `into`.
+    MergeMissions { from: u32, into: u32 },
+    /// Optional ([`crate::missions::FEATURE_MISSIONS`]): session `session_id`'s open turn (or its
+    /// next) starts a mission of its own ("New mission from here", or a pin).
+    SplitMission { session_id: SessionId },
     /// Optional ([`FEATURE_AGENT_LINK`]): whether session `session_id`'s conversation may be
     /// resumed. Answered by `resume_ready` or `resume_refused`.
     ResumeCheck { session_id: SessionId },
@@ -1660,6 +1671,11 @@ pub enum ServerMsg {
     Hook { session_id: SessionId, hook: crate::hooks::HookState },
     /// The reply to [`ClientMsg::AgentReport`] (to the connection that asked only).
     AgentReport(crate::hooks::AgentReport),
+    // ---- Missions (FEATURE_MISSIONS; crates/kaava-ipc/src/missions.rs) ----
+    /// After [`ClientMsg::WatchMissions`]: a mission, new or changed (the newest replaces it).
+    Mission(crate::missions::MissionInfo),
+    /// After [`ClientMsg::WatchMissions`]: mission `id` was merged into another or dropped.
+    MissionGone { id: u32 },
     /// The reply to [`ClientMsg::AskDetail`] (to the connection that asked only): `text` absent
     /// once the request closed.
     AskDetail {

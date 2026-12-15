@@ -48,6 +48,7 @@ pub mod frame;
 pub mod launcher;
 pub mod messages;
 pub mod hooks;
+pub mod missions;
 pub mod label;
 pub mod paths;
 pub mod spy;

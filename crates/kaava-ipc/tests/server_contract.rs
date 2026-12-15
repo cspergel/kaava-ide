@@ -164,6 +164,9 @@ fn expected(name: &str) -> ServerMsg {
             ..Default::default()
         }),
         "hooks_test" => ServerMsg::HooksTest(kaava_ipc::hooks::HooksTest { ran: true, exit: Some(0), ms: 7, arrived: true, error: None }),
+        // Missions (kaava-native Step 2).
+        "mission" => ServerMsg::Mission(kaava_ipc::missions::MissionInfo { id: 3, title: "Resume after restart".into(), title_from: kaava_ipc::missions::TitleFrom::Model, leads: vec![4], started_at: 1765700000000, last_at: 1765700000000, turns: 2, agents: 5, naming: false }),
+        "mission_gone" => ServerMsg::MissionGone { id: 2 },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

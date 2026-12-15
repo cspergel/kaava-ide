@@ -14,6 +14,7 @@ pub mod mockups;
 // Sessions grouped by goal (kaava-native docs/PLAN-next-stretch.md, Step 2).
 pub mod missions;
 pub mod mission_title;
+pub mod mission_hub;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
 pub mod compose;

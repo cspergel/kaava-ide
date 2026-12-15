@@ -421,7 +421,9 @@ fn cut(s: &str, max: usize) -> &str {
 mod tests {
     use super::*;
 
-    fn named(fx: &[Effect]) -> Option<(MissionId, String, Option<(MissionId, String)>)> {
+    type Asked = (MissionId, String, Option<(MissionId, String)>);
+
+    fn named(fx: &[Effect]) -> Option<Asked> {
         fx.iter().find_map(|e| match e {
             Effect::Name { mission, prompt, before } => Some((*mission, prompt.to_string(), before.clone())),
             _ => None,
