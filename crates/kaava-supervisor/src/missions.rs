@@ -417,10 +417,13 @@ impl MissionBook {
     }
 
     /// Forgets the prompt text of the turn in `mission`'s tabs.
+    /// Only a turn placed in it: a newer turn of the same tab, not yet a mission, keeps its own
+    /// (its mission is named from it).
     fn drop_prompt(&mut self, mission: MissionId) {
         for t in self.tabs.values_mut() {
             if t.mission == Some(mission)
                 && let Some(u) = &mut t.turn
+                && u.placed
             {
                 u.prompt = None;
             }
@@ -475,6 +478,21 @@ mod tests {
             Effect::Name { mission, prompt, before } => Some((*mission, prompt.to_string(), before.clone())),
             _ => None,
         })
+    }
+
+    /// The title for one mission arriving after the tab's next prompt (that turn not yet a
+    /// mission) leaves the next prompt alone: its mission is named from it (seen in the window
+    /// check: the twentieth mission came out "Mission", unnamed).
+    #[test]
+    fn a_late_title_never_takes_the_next_turns_prompt() {
+        let mut b = MissionBook::new(true);
+        b.prompt(1, "Fix the login loop", 0);
+        let first = named(&b.agent_started(1, 10)).expect("named").0;
+        b.prompt(1, "Write the release notes", 20);
+        b.named(first, Verdict { title: Some("Login loop".into()), same: false });
+        let (second, prompt, _) = named(&b.agent_started(1, 30)).expect("the second turn is named from its prompt");
+        assert_eq!(prompt, "Write the release notes");
+        assert_eq!(b.get(second).map(|m| m.title.as_str()), Some("Write the release notes"));
     }
 
     #[test]
