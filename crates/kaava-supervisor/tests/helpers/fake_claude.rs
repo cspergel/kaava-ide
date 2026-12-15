@@ -71,6 +71,34 @@ fn main() {
         (Some(id), false) => id,
         _ => kaava_supervisor::session::new_key(),
     };
+    // `-p` (the missions' title call, kaava-native's next stretch, Step 2): no session, no pid
+    // file, no screen. It reads the instruction on stdin, appends its argv and whether
+    // `KAAVA_HOOK_PORT` reached it to `<exe>.print-calls`, fires a `SessionStart` hook through the
+    // real forwarder as the worst case (a plugin hook run although it was turned off), and answers
+    // as `--output-format json` does: a title made of the request's first words, `same` false.
+    if args.iter().any(|a| a == "-p" || a == "--print") {
+        let mut instr = String::new();
+        let _ = std::io::stdin().read_to_string(&mut instr);
+        let line = format!("{:?} port={}\n", args, std::env::var("KAAVA_HOOK_PORT").is_ok());
+        let calls = format!("{}.print-calls", exe.display());
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(&calls).and_then(|mut f| f.write_all(line.as_bytes()));
+        let fwd = std::fs::read_to_string(format!("{}.hook", exe.display())).unwrap_or_default();
+        if !fwd.trim().is_empty() {
+            let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+            let j = serde_json::json!({"session_id": "title-call", "transcript_path": "", "cwd": cwd, "permission_mode": "default", "hook_event_name": "SessionStart", "source": "startup"});
+            let _ = std::process::Command::new(fwd.trim()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().and_then(|mut c| {
+                c.stdin.take().unwrap().write_all(j.to_string().as_bytes())?;
+                c.wait()
+            });
+        }
+        // The request is the text after the instruction's "Request:" line (mission_title).
+        let request = instr.split_once("Request:\n<<<").map_or(instr.as_str(), |(_, r)| r);
+        let request = request.split_once(">>>").map_or(request, |(r, _)| r);
+        let words: Vec<&str> = request.split_whitespace().take(3).collect();
+        let title = format!("Fake {}", words.join(" "));
+        println!("{}", serde_json::json!({"type": "result", "is_error": false, "result": "", "structured_output": {"title": title, "same": false}}));
+        std::process::exit(0);
+    }
     let pid = std::process::id();
     let proc_start = kaava_ipc::endpoint::process_started(pid).expect("its own creation time");
     // Sidecar `<exe>.worktree-enter` (the radar plan, Task 7): with `--worktree <name>`, as Claude
@@ -210,7 +238,7 @@ fn main() {
                     ("PostToolUse", [tool, path, ..]) => { j["tool_name"] = (*tool).into(); j["tool_input"] = serde_json::json!({"file_path": path, "content": "x"}); j["tool_response"] = serde_json::json!({"success": true}); }
                     ("SessionStart", rest) => { j["source"] = rest.first().copied().unwrap_or("startup").into(); }
                     ("SessionEnd", rest) => { j["reason"] = rest.first().copied().unwrap_or("other").into(); }
-                    ("UserPromptSubmit", _) => { j["prompt"] = "a made-up prompt".into(); }
+                    ("UserPromptSubmit", rest) => { j["prompt"] = if rest.is_empty() { "a made-up prompt".to_string() } else { rest.join(" ") }.into(); }
                     _ => {}
                 }
                 if pad > 0 {
