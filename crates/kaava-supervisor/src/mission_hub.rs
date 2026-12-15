@@ -10,7 +10,7 @@
 //!   bridge refuses `watch_missions`).
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -52,6 +52,8 @@ pub struct MissionHub {
     watchers: Mutex<Vec<Arc<Backlog>>>,
     queue: Mutex<Queue>,
     runner: Box<Runner>,
+    /// Where missions are kept (`mission_store`), once the supervisor has its state.
+    store: OnceLock<Arc<crate::state::Store>>,
 }
 
 fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -60,7 +62,34 @@ fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl MissionHub {
     pub fn new(titles: bool, runner: Box<Runner>) -> Arc<Self> {
-        Arc::new_cyclic(|me| MissionHub { me: me.clone(), book: Mutex::new(MissionBook::new(titles)), watchers: Mutex::default(), queue: Mutex::default(), runner })
+        Arc::new_cyclic(|me| MissionHub { me: me.clone(), book: Mutex::new(MissionBook::new(titles)), watchers: Mutex::default(), queue: Mutex::default(), runner, store: OnceLock::new() })
+    }
+
+    /// The missions kept in `store`, read back (before any event), and from now on each change
+    /// kept there.
+    pub fn load(&self, store: &Arc<crate::state::Store>) {
+        if self.store.set(Arc::clone(store)).is_err() {
+            return;
+        }
+        match store.exec(crate::mission_store::load) {
+            Ok(kept) => lk(&self.book).restore(kept),
+            Err(e) => eprintln!("the missions could not be read ({e:#}); none is listed"),
+        }
+    }
+
+    /// Hands mission `id`'s change (or its removal) to the state thread.
+    fn keep(&self, id: MissionId, gone: bool) {
+        let Some(store) = self.store.get() else { return };
+        let m = if gone { None } else { lk(&self.book).get(id).cloned() };
+        store.submit(move |db| {
+            let r = match &m {
+                Some(m) => crate::mission_store::save(db, m),
+                None => crate::mission_store::delete(db, id),
+            };
+            if let Err(e) = r {
+                eprintln!("a mission was not kept: {e:#}");
+            }
+        });
     }
 
     /// The setting [`kaava_ipc::missions::TITLES_SETTING`]: name new missions with the model.
@@ -130,11 +159,16 @@ impl MissionHub {
         for e in fx {
             match e {
                 Effect::Changed(id) => {
-                    if let Some(m) = lk(&self.book).get(id) {
-                        out.push(ServerMsg::Mission(info(m)));
+                    let m = lk(&self.book).get(id).map(info);
+                    if let Some(m) = m {
+                        out.push(ServerMsg::Mission(m));
+                        self.keep(id, false);
                     }
                 }
-                Effect::Removed(id) => out.push(ServerMsg::MissionGone { id }),
+                Effect::Removed(id) => {
+                    out.push(ServerMsg::MissionGone { id });
+                    self.keep(id, true);
+                }
                 Effect::Name { mission, prompt, before } => self.enqueue(Job { mission, prompt, before }),
             }
         }
@@ -351,6 +385,39 @@ mod tests {
         assert!(wait_until(|| hub.list().first().is_some_and(|m| !m.naming)));
         let m = &hub.list()[0];
         assert_eq!((m.title.as_str(), m.title_from), ("Fix the installer", WireFrom::Prompt));
+    }
+
+    /// Kept across a restart: a hub on the same store lists the missions as they were (renamed
+    /// title, merged one gone), with no leads, and a new mission takes the next id; the title is
+    /// never in the files in the clear.
+    #[test]
+    fn missions_come_back_after_a_restart_without_their_tabs() {
+        const MARKER: &str = "Zyxwvut marker title";
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::state::Store::open(dir.path()).unwrap());
+        let hub = MissionHub::new(false, Box::new(|_: &str, _| None));
+        hub.load(&store);
+        for tab in [1, 2, 3] {
+            hub.event(tab, &ev("UserPromptSubmit", None, Some("t")), 0);
+            hub.event(tab, &ev("SubagentStart", Some("a"), None), 1);
+        }
+        let ids: Vec<u32> = { let mut v: Vec<u32> = hub.list().iter().map(|m| m.id).collect(); v.sort(); v };
+        hub.rename(ids[0], MARKER);
+        hub.merge(ids[1], ids[2]);
+        store.exec(|_| Ok(())).unwrap();
+        for name in ["state.db", "state.db-wal", "state.db-shm"] {
+            let bytes = std::fs::read(dir.path().join(name)).unwrap_or_default();
+            assert!(memchr::memmem::find(&bytes, MARKER.as_bytes()).is_none(), "the title is in {name} in the clear");
+        }
+        let again = MissionHub::new(false, Box::new(|_: &str, _| None));
+        again.load(&store);
+        let mut back = again.list();
+        back.sort_by_key(|m| m.id);
+        assert_eq!(back.iter().map(|m| (m.id, m.title.as_str(), m.leads.is_empty())).collect::<Vec<_>>(), [(ids[0], MARKER, true), (ids[2], "t", true)]);
+        assert_eq!(back[0].title_from, WireFrom::User);
+        again.event(7, &ev("UserPromptSubmit", None, Some("new")), 5);
+        again.event(7, &ev("SubagentStart", Some("a"), None), 6);
+        assert_eq!(again.list().iter().map(|m| m.id).max(), Some(ids[2] + 1), "ids go on from the kept ones");
     }
 
     #[test]

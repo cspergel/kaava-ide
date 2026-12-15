@@ -109,6 +109,7 @@ pub fn run(db: &mut Db) -> Result<Expired> {
     };
     // The playbook runs (the controller plan, MC19): 7 days after each was last written.
     let frames = frames + crate::playbooks::store::expire(db, db.now_ms() - crate::playbooks::hub::RUN_KEEP_DAYS as i64 * DAY_MS)?;
+    let frames = frames + crate::mission_store::expire(db, db.now_ms() - crate::mission_store::KEEP_DAYS * DAY_MS)?;
     // Smart mode's routing ledger (the Chief of Staff plan, Part S): 90 days.
     let frames = frames + crate::cos::ledger::expire(db, db.now_ms())?;
 
@@ -259,6 +260,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM plan_versions", [])?;
         // The playbook runs (MC19); saved playbooks are the user's templates and stay.
         c.execute("DELETE FROM runs", [])?;
+        // Missions' titles and counts (Step 2: Clear all deletes them).
+        c.execute("DELETE FROM missions", [])?;
         // Smart mode's routing ledger (Part S, §S.5: Clear all deletes it).
         crate::cos::ledger::clear(c)?;
         // ACP sessions' ids and folders (the ACP plan, §2.6: Clear all deletes them).

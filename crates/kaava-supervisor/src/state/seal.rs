@@ -57,6 +57,8 @@ pub enum Kind {
     Run = 10,
     /// A capture of this PC's own page (the change-request plan, §3.7; mockups/capture.rs).
     Capture = 11,
+    /// A mission's title and branch (kaava-native's next stretch, Step 2; mission_store.rs).
+    Mission = 12,
 }
 
 /// A sealed record and the id of the key it is sealed under.

@@ -15,6 +15,7 @@ pub mod mockups;
 pub mod missions;
 pub mod mission_title;
 pub mod mission_hub;
+pub mod mission_store;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
 pub mod compose;

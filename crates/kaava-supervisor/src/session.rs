@@ -2797,6 +2797,8 @@ impl SessionManager {
         *self.links.store.lock().unwrap() = Some(Arc::clone(&store));
         // The playbook runs kept (the controller plan, M2.2), every tab of theirs gone.
         self.links.runs.load(&store);
+        // Missions kept (kaava-native's next stretch, Step 2): listed as they were.
+        self.links.hooks.missions().load(&store);
         let last_links = store.exec(records::latest_links).unwrap_or_default();
         // Remote Control links kept sealed (the phone companion plan, CP13): an ended or lost tab still
         // offers "Open in Claude".

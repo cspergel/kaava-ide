@@ -57,6 +57,43 @@ pub struct Mission {
     branch: Option<String>,
 }
 
+impl Mission {
+    /// A mission read back from the store (`mission_store`): no leads (the sessions it had are
+    /// gone with the supervisor that ran them), not naming.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restored(id: MissionId, title: String, title_from: TitleFrom, started_at: u64, last_at: u64, turns: u32, agents: u32, branch: Option<String>) -> Self {
+        Mission { id, title, title_from, leads: Vec::new(), started_at, last_at, turns, agents, naming: false, branch }
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
+    }
+}
+
+impl TitleFrom {
+    /// Its word in the store.
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleFrom::Prompt => "prompt",
+            TitleFrom::Branch => "branch",
+            TitleFrom::Plan => "plan",
+            TitleFrom::Model => "model",
+            TitleFrom::User => "user",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Self> {
+        Some(match w {
+            "prompt" => TitleFrom::Prompt,
+            "branch" => TitleFrom::Branch,
+            "plan" => TitleFrom::Plan,
+            "model" => TitleFrom::Model,
+            "user" => TitleFrom::User,
+            _ => return None,
+        })
+    }
+}
+
 /// What the hub does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -114,6 +151,16 @@ impl MissionBook {
 
     pub fn get(&self, id: MissionId) -> Option<&Mission> {
         self.missions.get(&id)
+    }
+
+    /// The missions kept from an earlier run, before any event: listed as they were, ids going on
+    /// from the highest. Nothing joins them by tab (none has leads); a turn joins one only as any
+    /// turn joins a mission before it of its own tab, so none does until it is in use again.
+    pub fn restore(&mut self, kept: Vec<Mission>) {
+        for m in kept {
+            self.next = self.next.max(m.id);
+            self.missions.insert(m.id, m);
+        }
     }
 
     /// Every mission, newest activity first.

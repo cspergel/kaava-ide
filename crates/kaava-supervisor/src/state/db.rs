@@ -101,6 +101,8 @@ pub const MIGRATIONS: &[&str] = &[
     // New project's record of each create (docs/plans/2026-11-29-new-project.md): file 0027, step 26
     // (written as 0026; renumbered at merge, ACP-S having taken 0026 first).
     include_str!("migrations/0027_project_creates.sql"),
+    // Missions (kaava-native's next stretch, Step 2): file 0028, step 27.
+    include_str!("migrations/0028_missions.sql"),
 ];
 
 /// The schema version this code writes.
@@ -456,8 +458,9 @@ mod tests {
         // 23: change requests and mockups (0024); 24: shell profiles' command (0025).
         // 25: ACP sessions (0026).
         // 26: New project's creates (0027).
-        assert_eq!(LATEST, 26);
-        assert_eq!(pragma::<u32>(&mut db, "user_version"), 26);
+        // 27: missions (0028).
+        assert_eq!(LATEST, 27);
+        assert_eq!(pragma::<u32>(&mut db, "user_version"), 27);
         assert_eq!(pragma::<String>(&mut db, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&mut db, "secure_delete"), 1, "deleted rows must be zeroed");
         assert_eq!(pragma::<i64>(&mut db, "auto_vacuum"), 2, "incremental");
@@ -468,7 +471,7 @@ mod tests {
         let tables: Vec<String> =
             db.conn().prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         // sqlite_sequence: SQLite's own, for keys' AUTOINCREMENT (a key id is never reused).
-        assert_eq!(tables, ["acp_sessions", "agent_file_entries", "agent_file_writes", "agent_links", "binder_roots", "binders", "capture_origins", "captures", "claude_setting_writes", "cos_folders", "cos_goals", "cos_offers", "cos_runs", "inbox", "keys", "layouts", "look_history", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_creates", "project_models", "project_profiles", "projects", "push_channels", "reviews", "routing_ledger", "runs", "secrets", "sessions", "settings", "snapshots", "spec_revs", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
+        assert_eq!(tables, ["acp_sessions", "agent_file_entries", "agent_file_writes", "agent_links", "binder_roots", "binders", "capture_origins", "captures", "claude_setting_writes", "cos_folders", "cos_goals", "cos_offers", "cos_runs", "inbox", "keys", "layouts", "look_history", "missions", "phone_devices", "phone_keys", "phone_push", "phone_starts", "phone_vapid", "plan_versions", "playbooks", "profiles", "project_creates", "project_models", "project_profiles", "projects", "push_channels", "reviews", "routing_ledger", "runs", "secrets", "sessions", "settings", "snapshots", "spec_revs", "sqlite_sequence", "tabs", "timeline_frames", "timeline_git", "usage_buckets", "usage_events", "usage_files", "usage_kaava", "windows"]);
     }
 
     #[test]
