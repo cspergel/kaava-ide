@@ -11,6 +11,9 @@ pub mod build_plan;
 // The controller plan, M2.8: Kaava's own plans as a Build Map source.
 pub mod kaava_plans;
 pub mod mockups;
+// Sessions grouped by goal (kaava-native docs/PLAN-next-stretch.md, Step 2).
+pub mod missions;
+pub mod mission_title;
 // Build and test facts from runs the tabs made (the Spy plan, Task 11).
 pub mod checks;
 pub mod compose;
