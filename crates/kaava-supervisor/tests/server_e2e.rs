@@ -428,6 +428,47 @@ async fn a_spawn_of_a_program_this_build_does_not_know_starts_nothing() {
     c.send(&ClientMsg::Kill { session_id: session.session_id }).await;
 }
 
+/// The answers to spawns sent together come back in the order they were sent, a refusal in its
+/// own place: the client gives each answer to the oldest spawn still owed one (no id to match), so
+/// an answer out of order puts a restored tab's shell in another tab (found 2026-12-15: after a
+/// restart every project's shell came back in another project). The spawns still run at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn spawn_answers_come_in_the_order_the_spawns_were_sent() {
+    let dirs: Vec<tempfile::TempDir> = (0..11).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut asked: Vec<Option<String>> = dirs.iter().map(|d| Some(d.path().to_string_lossy().into_owned())).collect();
+    // Two refused among them: one by its start (no such folder), one by the reader before any
+    // start (a Claude tab with a command), each answered in its turn.
+    asked.insert(3, None);
+    asked.insert(7, None);
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    let started = std::time::Instant::now();
+    for (i, a) in asked.iter().enumerate() {
+        let msg = match a {
+            Some(cwd) => ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd.clone()), cols: 80, rows: 24, profile: None, command: None },
+            None if i == 7 => ClientMsg::Spawn { program: Program::Claude, cwd: Some(dirs[0].path().to_string_lossy().into_owned()), cols: 80, rows: 24, profile: None, command: Some(Box::new(kaava_ipc::ShellCommand::new("cmd.exe", &[]))) },
+            None => ClientMsg::Spawn { program: Program::Shell, cwd: Some(r"C:\no\such\dir\kaava-order".into()), cols: 80, rows: 24, profile: None, command: None },
+        };
+        c.send(&msg).await;
+    }
+    let mut got: Vec<Option<String>> = Vec::new();
+    while got.len() < asked.len() {
+        match c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await {
+            ServerMsg::Spawned { session } => got.push(session.cwd.clone()),
+            ServerMsg::Error { message } => {
+                let expected = if got.len() == 7 { "a command is for a shell tab only" } else { "does not exist" };
+                assert!(message.contains(expected), "answer {}: {message}", got.len());
+                got.push(None);
+            }
+            _ => unreachable!(),
+        }
+    }
+    let took = started.elapsed();
+    srv.manager.kill_all();
+    assert_eq!(got, asked, "answered in the order sent");
+    eprintln!("13 spawns answered in {took:?}");
+}
+
 /// Each session reports the folder it runs in (`SessionInfo.cwd`): the one asked for, or, when the
 /// spawn named none, the profile folder its console was started in. A UI that reconnects groups
 /// sessions by it.

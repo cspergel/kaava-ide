@@ -775,7 +775,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false, in_order: InOrder::default() };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -787,13 +787,24 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                     Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                     Some(Ok(_)) => continue,
                 };
+                let mut spawn = false;
                 let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
                     // The role's allow-list first (the phone companion plan, §2.9): a refusal does nothing.
-                    Ok(m) => conn.role_allows(&m).and_then(|()| conn.handle(m)),
+                    Ok(m) => {
+                        spawn = spawns(&m);
+                        conn.role_allows(&m).and_then(|()| conn.handle(m))
+                    }
                     Err(e) => Err(anyhow!("bad message: {e}")),
                 };
                 if let Err(e) = result {
-                    conn.backlog.send(ServerMsg::Error { message: format!("{e:#}") });
+                    let error = ServerMsg::Error { message: format!("{e:#}") };
+                    // A spawn refused at once is answered in its turn, after the ones still running.
+                    if spawn {
+                        let (turn, backlog) = (conn.in_order.turn(), Arc::clone(&conn.backlog));
+                        tokio::spawn(async move { turn.send(&backlog, [error]).await });
+                    } else {
+                        conn.backlog.send(error);
+                    }
                 }
             }
             Some(lane) = overrun_rx.recv() => conn.overrun(&lane),
@@ -894,6 +905,56 @@ struct Conn {
     ends: Option<(SocketAddr, SocketAddr)>,
     /// It said it reads ACP agents (`client_features` with `acp`): `agents` lists them to it.
     reads_acp: bool,
+    /// Its spawns' answers, in the order the spawns came ([`InOrder`]).
+    in_order: InOrder,
+}
+
+/// The answers to a connection's spawns (`spawn`, `spawn_agent`, `spawn_isolated`, `resume_in`,
+/// `reopen`), each `spawned` or `error`, go out in the order those messages came, whatever order
+/// their work ends in: the client gives each answer to the oldest spawn still owed one (they carry
+/// no id to match), so an answer out of order would put one tab's process in another tab (found
+/// 2026-12-15: after a restart every project's shell came back in another project). The work
+/// itself still runs at once.
+#[derive(Default)]
+struct InOrder {
+    last: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl InOrder {
+    /// The next spawn's place in line.
+    fn turn(&mut self) -> Turn {
+        let (done, next) = tokio::sync::oneshot::channel();
+        Turn { before: self.last.replace(next), done }
+    }
+}
+
+/// The longest an answer waits for the one before it: a start that never ends (a hung
+/// `spawn_blocking`) holds the answers after it back no longer than this, then they go anyway.
+const TURN_WAIT: Duration = Duration::from_secs(30);
+
+/// One spawn's place: its answer waits for the one before it (at most [`TURN_WAIT`]).
+struct Turn {
+    before: Option<tokio::sync::oneshot::Receiver<()>>,
+    done: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Turn {
+    /// Sends `msgs` once every earlier answer went; then the next may go (also if this one is
+    /// dropped unsent: its own `error` then comes from the reader, in a later turn).
+    async fn send(self, backlog: &Backlog, msgs: impl IntoIterator<Item = ServerMsg>) {
+        if let Some(before) = self.before {
+            let _ = tokio::time::timeout(TURN_WAIT, before).await;
+        }
+        for m in msgs {
+            backlog.send(m);
+        }
+        let _ = self.done.send(());
+    }
+}
+
+/// A message answered by `spawned` (or `error`) in its turn ([`InOrder`]).
+fn spawns(msg: &ClientMsg) -> bool {
+    matches!(msg, ClientMsg::Spawn { .. } | ClientMsg::SpawnAgent { .. } | ClientMsg::SpawnIsolated { .. } | ClientMsg::ResumeIn { .. } | ClientMsg::Reopen { .. })
 }
 
 /// A session waiting to be resynced.
@@ -987,7 +1048,7 @@ impl Conn {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 // Building the environment and starting the process block for a while; run them off
                 // the runtime and keep reading this client's messages (its keystrokes) meanwhile.
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     let spawned = tokio::task::spawn_blocking(move || {
                         // Its launch profile (the adapters plan, AP7): the one named, else its
@@ -1011,7 +1072,7 @@ impl Conn {
                         Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
                         Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
                     };
-                    backlog.send(reply);
+                    turn.send(&backlog, [reply]).await;
                 });
             }
             // A tab of another agent CLI (the adapters plan, §4): as `spawn`, its program its
@@ -1019,7 +1080,7 @@ impl Conn {
             ClientMsg::SpawnAgent { agent, cwd, cols, rows, profile } => {
                 let Some(adapter) = crate::agents::adapter(&agent) else { bail!("no agent {agent:?}") };
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     let spawned = tokio::task::spawn_blocking(move || {
                         let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
@@ -1033,7 +1094,7 @@ impl Conn {
                         Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
                         Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
                     };
-                    backlog.send(reply);
+                    turn.send(&backlog, [reply]).await;
                 });
             }
             ClientMsg::Agents => {
@@ -1053,7 +1114,7 @@ impl Conn {
             }
             ClientMsg::SpawnIsolated { cwd, name, cols, rows, profile } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     let spawned = tokio::task::spawn_blocking(move || {
                         // A new Claude tab's own spec (the user's environment, Claude's path), in
@@ -1066,20 +1127,16 @@ impl Conn {
                     })
                     .await;
                     drop(guard);
-                    match spawned {
+                    let msgs = match spawned {
                         Ok(Ok((session, ask))) => {
-                            backlog.send(ServerMsg::Spawned { session });
-                            if let Some(path) = ask {
-                                backlog.send(ServerMsg::WorktreeIgnore { path });
-                            }
+                            let mut msgs = vec![ServerMsg::Spawned { session }];
+                            msgs.extend(ask.map(|path| ServerMsg::WorktreeIgnore { path }));
+                            msgs
                         }
-                        Ok(Err(e)) => {
-                            backlog.send(ServerMsg::Error { message: format!("{e:#}") });
-                        }
-                        Err(e) => {
-                            backlog.send(ServerMsg::Error { message: format!("spawn failed: {e}") });
-                        }
-                    }
+                        Ok(Err(e)) => vec![ServerMsg::Error { message: format!("{e:#}") }],
+                        Err(e) => vec![ServerMsg::Error { message: format!("spawn failed: {e}") }],
+                    };
+                    turn.send(&backlog, msgs).await;
                 });
             }
             ClientMsg::IgnoreWorktrees { path, add } => manager.answer_ignore(&path, add)?,
@@ -1581,16 +1638,17 @@ impl Conn {
             }
             ClientMsg::ResumeIn { cwd, conversation, mode, cols, rows } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     // The checks run here, under the spawn's own guard, as a tab's Resume.
                     let reply = tokio::task::spawn_blocking(move || manager.resume_in(cwd, conversation, mode, cols, rows)).await;
                     drop(guard);
-                    backlog.send(match reply {
+                    let reply = match reply {
                         Ok(Ok(m)) => m,
                         Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
                         Err(e) => ServerMsg::Error { message: format!("resume failed: {e}") },
-                    });
+                    };
+                    turn.send(&backlog, [reply]).await;
                 });
             }
             ClientMsg::LoadState { client } => {
@@ -1696,7 +1754,7 @@ impl Conn {
             ClientMsg::Reopen { session_id } => {
                 self.store()?;
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     let reopened = tokio::task::spawn_blocking(move || {
                         // Its own folder, or the profile folder if that is gone.
@@ -1713,7 +1771,7 @@ impl Conn {
                         Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
                         Err(e) => ServerMsg::Error { message: format!("reopen failed: {e}") },
                     };
-                    backlog.send(reply);
+                    turn.send(&backlog, [reply]).await;
                 });
             }
             // Repo watching (FEATURE_REPO; repo/watch.rs): answered from the cache, never a git run
