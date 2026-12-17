@@ -204,6 +204,8 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         .chain([kaava_ipc::FEATURE_SHELL_COMMAND])
         // ACP agents (the ACP plan, §4): with or without `state.db` (Resume needs it; a session doesn't).
         .chain([kaava_ipc::FEATURE_ACP])
+        // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
+        .chain([kaava_ipc::FEATURE_SPAWN_REQ])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -791,8 +793,20 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                 let result = match serde_json::from_str::<ClientMsg>(t.as_str()) {
                     // The role's allow-list first (the phone companion plan, §2.9): a refusal does nothing.
                     Ok(m) => {
-                        spawn = spawns(&m);
-                        conn.role_allows(&m).and_then(|()| conn.handle(m))
+                        // A request's spawn is handled as sent alone; its answer carries the id.
+                        let (req, m) = match conn.role_allows(&m).map(|()| m) {
+                            Ok(ClientMsg::Request { req, msg }) => (Some(req), Ok(*msg)),
+                            other => (None, other),
+                        };
+                        match m {
+                            Ok(ClientMsg::Request { .. }) => Err(anyhow!("a request inside a request")),
+                            Ok(m) => {
+                                spawn = spawns(&m);
+                                conn.in_order.req = req.filter(|_| spawn);
+                                conn.role_allows(&m).and_then(|()| conn.handle(m))
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
                     Err(e) => Err(anyhow!("bad message: {e}")),
                 };
@@ -806,6 +820,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                         conn.backlog.send(error);
                     }
                 }
+                conn.in_order.req = None;
             }
             Some(lane) = overrun_rx.recv() => conn.overrun(&lane),
             Some(id) = prepared_rx.recv() => conn.prepared(id),
@@ -915,16 +930,20 @@ struct Conn {
 /// no id to match), so an answer out of order would put one tab's process in another tab (found
 /// 2026-12-15: after a restart every project's shell came back in another project). The work
 /// itself still runs at once.
+/// A spawn sent inside a `request` (FEATURE_SPAWN_REQ) is answered with its id, so the client
+/// matches exactly; the order is kept for every client.
 #[derive(Default)]
 struct InOrder {
     last: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// The `request` id of the spawn being handled now, if it came in one.
+    req: Option<u64>,
 }
 
 impl InOrder {
     /// The next spawn's place in line.
     fn turn(&mut self) -> Turn {
         let (done, next) = tokio::sync::oneshot::channel();
-        Turn { before: self.last.replace(next), done }
+        Turn { before: self.last.replace(next), done, req: self.req }
     }
 }
 
@@ -936,6 +955,8 @@ const TURN_WAIT: Duration = Duration::from_secs(30);
 struct Turn {
     before: Option<tokio::sync::oneshot::Receiver<()>>,
     done: tokio::sync::oneshot::Sender<()>,
+    /// Its `request` id: its answer goes as `answer`.
+    req: Option<u64>,
 }
 
 impl Turn {
@@ -946,9 +967,17 @@ impl Turn {
             let _ = tokio::time::timeout(TURN_WAIT, before).await;
         }
         for m in msgs {
-            backlog.send(m);
+            backlog.send(answer(self.req, m));
         }
         let _ = self.done.send(());
+    }
+}
+
+/// `m` as the answer to request `req` (`spawned`, `error`, `resume_refused`), else as it is.
+fn answer(req: Option<u64>, m: ServerMsg) -> ServerMsg {
+    match (req, m) {
+        (Some(req), m @ (ServerMsg::Spawned { .. } | ServerMsg::Error { .. } | ServerMsg::ResumeRefused { .. })) => ServerMsg::Answer { req, msg: Box::new(m) },
+        (_, m) => m,
     }
 }
 
@@ -1032,6 +1061,8 @@ impl Conn {
         let manager = &self.shared.manager;
         match msg {
             ClientMsg::Hello { .. } => bail!("already authenticated"),
+            // Unwrapped by the reader loop: one here is a request inside a request.
+            ClientMsg::Request { .. } => bail!("a request inside a request"),
             // AP-B hook (lane AP-A's A5, `SpawnAgent { agent, profile, cwd, cols, rows }`): its `agent`
             // picks the adapter; its `profile` goes through `choose_profile` and
             // `spawn_spec_profiled` exactly as here, and `spawn_with` takes the `Launch`.
@@ -2635,9 +2666,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2647,8 +2678,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "hooks", "missions", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req"]);
     }
 
     #[test]

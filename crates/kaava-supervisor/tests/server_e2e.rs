@@ -152,7 +152,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE, kaava_ipc::FEATURE_PLAN_SURVEY, kaava_ipc::FEATURE_PLAN_FIND, kaava_ipc::FEATURE_AGENT_TEAMS, kaava_ipc::FEATURE_SHELL_COMMAND, kaava_ipc::FEATURE_ACP]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_HOOKS, kaava_ipc::missions::FEATURE_MISSIONS, kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE, kaava_ipc::FEATURE_PLAN_SURVEY, kaava_ipc::FEATURE_PLAN_FIND, kaava_ipc::FEATURE_AGENT_TEAMS, kaava_ipc::FEATURE_SHELL_COMMAND, kaava_ipc::FEATURE_ACP, kaava_ipc::FEATURE_SPAWN_REQ]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -467,6 +467,60 @@ async fn spawn_answers_come_in_the_order_the_spawns_were_sent() {
     srv.manager.kill_all();
     assert_eq!(got, asked, "answered in the order sent");
     eprintln!("13 spawns answered in {took:?}");
+}
+
+/// Found 2026-12-15 (FEATURE_SPAWN_REQ): a spawn sent inside `request` is answered by `answer` with
+/// the same id, its `spawned` or its refusal (by its start: no such folder; or by the reader before
+/// any start: a Claude tab with a command), so the client never needs the order; a spawn sent
+/// alone is answered as before, unwrapped; a request inside a request is refused, and so is the
+/// bridge role's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requests_spawn_is_answered_with_its_id() {
+    let dirs: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let dir = |i: usize| dirs[i].path().to_string_lossy().into_owned();
+    let shell = |cwd: String| ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd), cols: 80, rows: 24, profile: None, command: None };
+    let srv = start().await;
+    let mut c = Client::connect(srv.port, TOKEN).await;
+    // Ids out of order, and not counting from 0: the client's own numbers.
+    let sent: Vec<(u64, ClientMsg)> = vec![
+        (40, shell(dir(0))),
+        (7, shell(r"C:\no\such\dir\kaava-req".into())),
+        (12, ClientMsg::Spawn { program: Program::Claude, cwd: Some(dir(1)), cols: 80, rows: 24, profile: None, command: Some(Box::new(kaava_ipc::ShellCommand::new("cmd.exe", &[]))) }),
+        (99, shell(dir(2))),
+    ];
+    for (req, m) in &sent {
+        c.send(&ClientMsg::Request { req: *req, msg: Box::new(m.clone()) }).await;
+    }
+    // One alone, after them: unwrapped.
+    c.send(&shell(dir(3))).await;
+    let mut answers: Vec<(u64, Result<String, String>)> = Vec::new();
+    while answers.len() < sent.len() {
+        match c.expect(|m| matches!(m, ServerMsg::Answer { .. } | ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await {
+            ServerMsg::Answer { req, msg } => answers.push((
+                req,
+                match *msg {
+                    ServerMsg::Spawned { session } => Ok(session.cwd.unwrap_or_default()),
+                    ServerMsg::Error { message } => Err(message),
+                    other => panic!("answer {req}: {other:?}"),
+                },
+            )),
+            other => panic!("before the requests' answers: {other:?}"),
+        }
+    }
+    let ServerMsg::Spawned { session: alone } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Answer { .. } | ServerMsg::Error { .. })).await else { panic!("the spawn sent alone is answered unwrapped") };
+    assert_eq!(alone.cwd, Some(dir(3)));
+    let by = |req: u64| answers.iter().find(|(r, _)| *r == req).map(|(_, a)| a.clone()).unwrap();
+    assert_eq!(answers.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [40, 7, 12, 99], "each once, in the order sent");
+    assert_eq!(by(40), Ok(dir(0)));
+    assert!(by(7).is_err_and(|e| e.contains("does not exist")), "{:?}", by(7));
+    assert!(by(12).is_err_and(|e| e.contains("a command is for a shell tab only")), "{:?}", by(12));
+    assert_eq!(by(99), Ok(dir(2)));
+    // A request inside a request: refused, plainly.
+    let inner = ClientMsg::Request { req: 2, msg: Box::new(shell(dir(0))) };
+    c.send(&ClientMsg::Request { req: 1, msg: Box::new(inner) }).await;
+    let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. } | ServerMsg::Answer { .. } | ServerMsg::Spawned { .. })).await else { panic!("a nested request is refused unwrapped") };
+    assert!(message.contains("a request inside a request"), "{message}");
+    srv.manager.kill_all();
 }
 
 /// Each session reports the folder it runs in (`SessionInfo.cwd`): the one asked for, or, when the

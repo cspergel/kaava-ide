@@ -134,6 +134,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Error { .. } => true,
         // The hook feed's answers (M8): a result, a whole command, the status, the test: the PC's alone.
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
+        // Missions (Step 2) are the PC's sidebar's; an `answer` only ever answers the PC's own
+        // `request` (the bridge never sends one).
+        M::Mission(_) | M::MissionGone { .. } | M::Answer { .. } => false,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
         | M::Attached { .. }

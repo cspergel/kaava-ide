@@ -1152,6 +1152,13 @@ pub enum ClientMsg {
     /// holds and its shape, read-only and capped. Answered by [`ServerMsg::PlanFound`]. Never from
     /// the phone.
     PlanFind { path: String },
+    /// Optional ([`FEATURE_SPAWN_REQ`]; found 2026-12-15): `msg`, a spawn (`spawn`, `spawn_agent`,
+    /// `spawn_isolated`, `resume_in`, `reopen`), handled exactly as if sent alone, but its answer
+    /// (`spawned`, `error` or `resume_refused`) comes as [`ServerMsg::Answer`] with the same `req`,
+    /// so the client gives it to the tab that asked, whatever the order. `req` is the client's own
+    /// number. Any other `msg` is handled as sent alone, its answers not wrapped; a request inside
+    /// a request is refused.
+    Request { req: u64, msg: Box<ClientMsg> },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -1191,6 +1198,10 @@ pub const FEATURE_WORKTREE: &str = "worktree";
 /// messages ([`ClientMsg::WatchHooks`] and the rest, `crate::hooks`), whether its intake is on
 /// (the `agent_hooks` setting) or off.
 pub const FEATURE_HOOKS: &str = "hooks";
+
+/// In [`ServerMsg::Welcome`]'s `features` (found 2026-12-15): the supervisor understands
+/// [`ClientMsg::Request`] and answers it with [`ServerMsg::Answer`].
+pub const FEATURE_SPAWN_REQ: &str = "spawn_req";
 
 /// A Claude Code hook event, as the supervisor's hook intake passes it on (M8 spike): names and
 /// ids only. No tool input, prompt, message or report text crosses here: what the event carried
@@ -2037,4 +2048,7 @@ pub enum ServerMsg {
         more: u32,
         repo: crate::plan_find::RepoShape,
     },
+    /// ([`FEATURE_SPAWN_REQ`]) The answer to [`ClientMsg::Request`] `req`: its `spawned`, `error` or
+    /// `resume_refused`. Anything else the spawn brings (`worktree_ignore`) comes alone, after it.
+    Answer { req: u64, msg: Box<ServerMsg> },
 }

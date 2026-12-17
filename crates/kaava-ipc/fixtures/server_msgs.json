@@ -74,5 +74,6 @@
   { "name": "hooks_status",     "json": { "type": "hooks_status", "on": true, "listening": true, "plugin": { "version": "0.1.0", "protocol": 1, "at": 1765700000000 }, "shipped": "0.1.0", "events": 9, "refused": 0, "dropped": 0, "foreign": 0, "tabs_without": 1 } },
   { "name": "hooks_test",       "json": { "type": "hooks_test", "ran": true, "exit": 0, "ms": 7, "arrived": true } },
   { "name": "mission",          "json": { "type": "mission", "id": 3, "title": "Resume after restart", "title_from": "model", "leads": [4], "started_at": 1765700000000, "last_at": 1765700000000, "turns": 2, "agents": 5 } },
-  { "name": "mission_gone",     "json": { "type": "mission_gone", "id": 2 } }
+  { "name": "mission_gone",     "json": { "type": "mission_gone", "id": 2 } },
+  { "name": "answer",           "json": { "type": "answer", "req": 7, "msg": { "type": "error", "message": "folder C:\\no\\such does not exist" } } }
 ]

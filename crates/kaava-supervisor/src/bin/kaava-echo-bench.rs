@@ -567,6 +567,8 @@ impl Bench {
                     ServerMsg::Spy { .. } | ServerMsg::Spies { .. } | ServerMsg::SpyDetail { .. } => {}
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
+                    // The bench sends no `request`.
+                    ServerMsg::Answer { .. } => {}
                     ServerMsg::Review { .. } | ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
                     // The collision radar (FEATURE_COLLISIONS).
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}

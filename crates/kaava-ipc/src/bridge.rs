@@ -273,7 +273,10 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // `git init` there, on the user's click at the PC only; the phone never can.
         | M::ProjectCreate { .. }
         // Run plan… (the walkthrough): a read of a PC folder's plan files and shape, the PC's alone.
-        | M::PlanFind { .. } => Rule::Refused,
+        | M::PlanFind { .. }
+        // A spawn wrapped for its answer's id: the PC's own tabs (the phone starts sessions by
+        // `start_session`).
+        | M::Request { .. } => Rule::Refused,
     }
 }
 

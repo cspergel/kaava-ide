@@ -167,6 +167,8 @@ fn expected(name: &str) -> ServerMsg {
         // Missions (kaava-native Step 2).
         "mission" => ServerMsg::Mission(kaava_ipc::missions::MissionInfo { id: 3, title: "Resume after restart".into(), title_from: kaava_ipc::missions::TitleFrom::Model, leads: vec![4], started_at: 1765700000000, last_at: 1765700000000, turns: 2, agents: 5, naming: false }),
         "mission_gone" => ServerMsg::MissionGone { id: 2 },
+        // A spawn's answer, with its request's id (found 2026-12-15).
+        "answer" => ServerMsg::Answer { req: 7, msg: Box::new(ServerMsg::Error { message: r"folder C:\no\such does not exist".into() }) },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }
