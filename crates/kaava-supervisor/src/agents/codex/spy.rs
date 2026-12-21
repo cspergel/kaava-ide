@@ -49,6 +49,9 @@ struct Tab {
 #[derive(Default)]
 struct State {
     tabs: HashMap<SessionId, Tab>,
+    /// States to tell from the thread (an end's: never told on the caller's thread, which may
+    /// hold the session map's lock that telling takes).
+    outbox: Vec<(SessionId, SpyState)>,
     halted: bool,
 }
 
@@ -91,14 +94,16 @@ impl CodexSpy {
     }
 
     /// Tab `id`'s Codex ended (its process, or it left the shell): no call runs now; not followed.
+    /// Told from the thread: the caller may hold the session map's lock.
     pub fn ended(&self, id: SessionId) {
-        let gone = self.state.lock().unwrap().tabs.remove(&id);
-        if let Some(t) = gone
+        let mut s = self.state.lock().unwrap();
+        if let Some(t) = s.tabs.remove(&id)
             && t.last.as_ref().is_some_and(|l| l.lead.tool.is_some())
         {
             let mut done = t.last.unwrap_or_default();
             done.lead.tool = None;
-            (self.publish)(id, done);
+            s.outbox.push((id, done));
+            self.wake.notify_all();
         }
     }
 
@@ -128,12 +133,12 @@ fn run(me: &Weak<CodexSpy>) {
             return;
         }
         let due: Vec<SessionId> = s.tabs.iter().filter(|(_, t)| t.active || t.owed).map(|(id, _)| *id).collect();
-        if due.is_empty() {
+        if due.is_empty() && s.outbox.is_empty() {
             // Nothing works: asleep until a phase or a link wakes it (or the hub goes).
             drop(spy.wake.wait_timeout(s, Duration::from_secs(60)).unwrap());
             continue;
         }
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut s.outbox);
         for id in due {
             if let Some(t) = s.tabs.get_mut(&id)
                 && let Some(state) = read(t)
@@ -158,20 +163,23 @@ fn read(t: &mut Tab) -> Option<SpyState> {
         t.tail = Some(Tail::with_parser(path, Box::new(super::records::CodexRecords::new())));
     }
     let tail = t.tail.as_mut()?;
-    match tail.look() {
-        Look::Same => return None,
+    let events = match tail.look() {
+        Look::Same => Vec::new(),
         Look::Gone => {
             t.tail = None; // moved or not written yet: found again next time
-            return None;
+            Vec::new()
         }
-        Look::Changed(_) => {}
-    }
-    let batch = tail.read().ok()?;
-    if batch.restarted {
-        t.open.clear();
-        t.tools = 0;
-    }
-    apply(t, &batch.events);
+        Look::Changed(_) => {
+            let batch = tail.read().ok()?;
+            if batch.restarted {
+                t.open.clear();
+                t.tools = 0;
+            }
+            batch.events
+        }
+    };
+    // Nothing new is still read: a turn's end clears the call now even if its file did not grow.
+    apply(t, &events);
     let mut state = SpyState::default();
     state.lead.tool = t.open.last().map(|(_, now)| now.clone());
     state.lead.tools = t.tools;
@@ -260,6 +268,11 @@ mod tests {
         assert!(now.target.as_deref().is_some_and(|c| !c.is_empty()), "{now:?}");
         assert_eq!(s.lead.tools, 1);
         assert_eq!(read(&mut t), None, "nothing new: nothing told");
+        // Found 2026-12-20 (m9c): its turn ends with nothing new written: the call is over anyway.
+        let mut idle = Tab { home: t.home.clone(), conv: t.conv.clone(), ..tab() };
+        assert!(read(&mut idle).is_some_and(|s| s.lead.tool.is_some()));
+        idle.active = false;
+        assert_eq!(read(&mut idle).map(|s| s.lead.tool), Some(None), "at its prompt nothing runs");
         // It grew by a line that changes nothing (its reasoning): read, still nothing told.
         let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
         std::io::Write::write_all(&mut f, b"{\"timestamp\":\"2026-12-20T19:20:01.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[]}}\n").unwrap();
@@ -288,6 +301,26 @@ mod tests {
         spy.ended(7);
         assert_eq!(spy.tabs(), 0);
         assert!(told.lock().unwrap().is_empty(), "no rollout, no call: nothing to tell");
+        // An end while a call runs: told nothing runs, from the spy's own thread, never the caller's.
+        let caller = std::thread::current().id();
+        let on = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&on);
+        let spy2 = CodexSpy::new(Box::new(move |id, s: SpyState| sink.lock().unwrap().push((id, s.lead.tool.is_none(), std::thread::current().id()))));
+        {
+            let mut st = spy2.state.lock().unwrap();
+            let mut busy = SpyState::default();
+            busy.lead.tool = Some(ToolNow { name: "exec_command".into(), target: None, since: 0, waiting: None });
+            st.tabs.insert(8, Tab { last: Some(busy), active: false, ..tab() });
+        }
+        spy2.ended(8);
+        let t0 = std::time::Instant::now();
+        while on.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let got = on.lock().unwrap().clone();
+        assert_eq!(got.iter().map(|(id, none, _)| (*id, *none)).collect::<Vec<_>>(), [(8, true)]);
+        assert_ne!(got[0].2, caller, "told from its own thread");
         spy.halt();
+        spy2.halt();
     }
 }
