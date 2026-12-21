@@ -1,6 +1,6 @@
 # Kaava Remote: the design
 
-Date: 2026-12-21. Branch: `phone-remote`. Status: design and prototype only; nothing here is built.
+Date: 2026-12-21. Branch: `phone-remote`. Status: design approved by the user; being built.
 
 Kaava Remote is a web page on the user's iPhone that shows and controls the tabs running on their PC.
 The iPhone is the main target. Android differences are in section 13.
@@ -579,13 +579,13 @@ If v1 must be cut: Read for agents can ship later, with the wrapped screen text 
 
 ---
 
-## 17. Open questions
+## 17. Decided by the user (2026-12-21)
 
-1. **Automatic size instead of the PC's width by default?** Recommended: yes (section 5).
-2. **Tab and mission names on the phone,** which the roadmap forbids today? Recommended: yes on the phone, no in alerts.
-3. **PIN offered during first run, or only in Settings?** Recommended: offered, with "Not now".
-4. **"Needs you" after 5 seconds when the PC is idle,** instead of 60? Recommended: yes.
-5. **Turn off by itself:** never, 8 or 24 hours by default? Recommended: never. The phone is no use if it is off on the day it's needed, and the sign and Revoke cover the rest.
+1. **Automatic size** is the default (section 5).
+2. **Tab and mission names** show on the phone, never in alerts. This replaces the roadmap's rule.
+3. **The PIN** is offered during first run, with "Not now".
+4. **"Needs you"** is sent after 5 seconds when the PC is idle, 60 otherwise.
+5. **Turn off by itself:** never by default. It stays on until the user turns it off.
 
 ---
 
