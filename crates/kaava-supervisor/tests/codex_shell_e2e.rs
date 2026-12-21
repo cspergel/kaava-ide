@@ -106,8 +106,19 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     // Codex leaves: its report clears, its link is undone, nothing runs now, and the shell lives on.
     c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
     reported(&mut c, a, None).await;
-    c.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == a && spy.lead.tool.is_none())).await;
-    link(&mut c, a, LinkState::NotLinked).await;
+    // Both, in either order: the Spy tells the end from its own thread (90f808b), so the link's
+    // undoing may come first.
+    let (mut idle, mut unlinked) = (false, false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !(idle && unlinked) {
+        match tokio::time::timeout_at(deadline, c.next()).await {
+            Ok(Frame::Msg(ServerMsg::Spy { session_id, spy })) if session_id == a && spy.lead.tool.is_none() => idle = true,
+            Ok(Frame::Msg(ServerMsg::Link { session_id, link })) if session_id == a && link.state == LinkState::NotLinked => unlinked = true,
+            Ok(Frame::Output(sid, data)) => c.record(sid, &data),
+            Ok(_) => {}
+            Err(_) => panic!("after exit: no tool {idle}, not linked {unlinked} within 20 s"),
+        }
+    }
     c.send(&ClientMsg::Input { session_id: a, data: "echo still-here\r".into() }).await;
     c.output_until(a, "still-here").await;
     c.send(&ClientMsg::Kill { session_id: a }).await;
