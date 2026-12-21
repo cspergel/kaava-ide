@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+<meta name="theme-color" content="#05060a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kaava">
+<meta name="format-detection" content="telephone=no">
+<title>Kaava Remote prototype</title>
+<meta name="claude:search" content="A clickable prototype of a phone page that shows and controls terminal tabs running on a PC. Open tabs, read answers, answer a question with one tap, type, start and close tabs, and try a lost connection. Dark theme with gold and orange accents. All data is made up. Also: mobile terminal remote, companion app mockup.">
+<style>:root{
+  color-scheme:dark;
+  --canvas:#05060a;--chrome:#0e1016;--s2:#14161d;--s3:#1a1d26;--hover:#222632;--term:#0a0b10;
+  --b1:#1b1e27;--b2:#2a2f3c;--b3:#5d6577;
+  --tx:#ede6d6;--tx2:#b3bccb;--tx3:#8e99af;
+  --gold:#d6b25e;--gold2:#f0d48c;--on:#1a1206;--quiet:#2a2212;
+  --work:#5cb8f7;--done:#34e39c;--need:#ff9e5e;--fail:#ff6b6b;--idle:#8e99af;
+  --need-bg:#21160f;--need-b:#7a4a2a;--fail-bg:#1f1013;
+  --ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono","Roboto Mono","Noto Sans Mono",Consolas,monospace;
+  --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);
+  --sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px);
+  --kb:0px;--fs:13px;--lh:18px;--rs:17px;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body{margin:0;height:100%;background:var(--canvas);color:var(--tx);font:400 1rem/1.4 var(--ui);overflow:hidden;overscroll-behavior:none}
+button,textarea,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;margin:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--gold2);outline-offset:-2px}
+h1,h2,h3,p{margin:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+svg{display:block;flex:none}
+
+/* The app fills the visible viewport: its height follows the keyboard (JS sets --vvh and --vvt). */
+#stage{height:100%}
+#app{position:fixed;left:0;right:0;top:0;height:var(--vvh,100%);transform:translateY(var(--vvt,0px));display:flex;flex-direction:column;background:var(--canvas);overflow:hidden}
+.view{flex:1;min-height:0;display:flex;flex-direction:column;padding-left:var(--sal);padding-right:var(--sar)}
+
+/* ---- state marks: each its own shape, always beside its word ---- */
+.g{width:16px;height:16px;flex:none}
+.c-need{color:var(--need)}.c-work{color:var(--work)}.c-done{color:var(--done)}.c-fail{color:var(--fail)}.c-idle{color:var(--idle)}
+
+/* ---- home ---- */
+.hhead{display:flex;align-items:center;padding:calc(var(--sat) + 4px) 4px 4px 16px;min-height:calc(var(--sat) + 60px);flex:none}
+.hhead h1{font-size:1.375rem;font-weight:650;line-height:1.2;letter-spacing:-.01em}
+.hhead .who{flex:1;min-width:0}
+.link{display:flex;align-items:center;gap:7px;font-size:0.875rem;color:var(--tx2)}
+.link i{width:8px;height:8px;border-radius:50%;background:var(--done);flex:none}
+.link.bad i{background:none;border:2px solid var(--need)}
+.ib{width:48px;height:48px;display:grid;place-items:center;color:var(--tx2);border-radius:12px}
+.ib:active{background:var(--hover)}
+.scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.hbody{padding:0 0 24px}
+.sec{padding:16px 16px 8px;font-size:0.875rem;font-weight:600;color:var(--tx2)}
+.row{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:8px 16px;text-align:left}
+.row:active{background:var(--hover)}
+.row .t{flex:1;min-width:0}
+.row .n{display:block;font-size:1.0625rem;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .d{display:block;font-size:0.875rem;line-height:1.35;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .w{font-size:0.875rem;color:var(--tx2);flex:none;font-variant-numeric:tabular-nums}
+.row[aria-current=true]{background:var(--s3)}
+.asks{margin:4px 12px 4px;border:1px solid var(--need-b);border-radius:14px;background:var(--need-bg);overflow:hidden}
+.asks .row{min-height:68px;padding:10px 14px}
+.asks .row+.row{border-top:1px solid #3a2619}
+.asks .d{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;color:var(--tx)}
+.proj{margin-top:12px;border-top:1px solid var(--b1)}
+.phead{display:flex;align-items:center;padding-left:16px;min-height:52px}
+.phead h2{font-size:1.0625rem;font-weight:650}
+.phead .pc{flex:1;min-width:0;margin-left:10px;font-size:0.875rem;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mis{padding:4px 16px 2px 16px;font-size:0.875rem;color:var(--gold2);display:flex;gap:8px;align-items:center}
+.mis::before{content:"";width:10px;height:2px;background:var(--gold);flex:none}
+.hfoot{flex:none;display:flex;gap:8px;padding:8px 12px calc(8px + var(--sab));border-top:1px solid var(--b1);background:var(--chrome)}
+.btn{min-height:48px;padding:0 18px;border-radius:12px;font-size:1rem;font-weight:600;background:var(--s3);border:1px solid var(--b2);display:inline-flex;align-items:center;justify-content:center;gap:9px;text-align:center}
+.btn:active{background:var(--hover)}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:var(--on)}
+.btn.need{background:var(--need);border-color:var(--need);color:var(--on)}
+.btn.bad{border-color:#7d3a3f;color:#ffa0a0;background:var(--fail-bg)}
+.btn.grow{flex:1;min-width:0}
+.btn:disabled{background:var(--s2);border-color:var(--b2);color:var(--tx3);cursor:default}
+
+/* ---- strips: one line, says one true thing ---- */
+.strip{flex:none;display:flex;align-items:center;gap:10px;padding:0 6px 0 16px;min-height:48px;font-size:0.9375rem;background:var(--need-bg);border-top:1px solid var(--need-b);border-bottom:1px solid var(--need-b)}
+.strip.calm{background:var(--s2);border-color:var(--b2)}
+.strip span{flex:1;padding:7px 0;line-height:1.3}
+.strip button{min-height:44px;padding:0 12px;font-weight:600;color:var(--gold2);flex:none}
+.old .row,.old .phead,.old .mis{filter:saturate(.25)}
+
+/* ---- a tab ---- */
+.thead{flex:none;display:flex;align-items:center;padding:var(--sat) 0 0;min-height:calc(var(--sat) + 52px);background:var(--chrome);border-bottom:1px solid var(--b1);touch-action:pan-y}
+.back{width:44px;height:52px;display:grid;place-items:center;position:relative;color:var(--tx)}
+.back b{position:absolute;top:5px;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--need);color:var(--on);font-size:0.75rem;line-height:18px;text-align:center}
+.title{flex:1;min-width:0;height:52px;display:flex;flex-direction:column;justify-content:center;text-align:left;padding:0 6px}
+.title .n{font-size:1rem;font-weight:650;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title .d{display:flex;align-items:center;gap:5px;font-size:0.8125rem;color:var(--tx2);line-height:1.3;white-space:nowrap;overflow:hidden}
+.title .d span{overflow:hidden;text-overflow:ellipsis}
+.title .g{width:13px;height:13px}
+.seg{flex:none;display:flex;height:44px;align-items:center}
+.seg button{height:44px;padding:0 1px;font-size:0.875rem;color:var(--tx2)}
+.seg button span{display:block;padding:6px 10px;border:1px solid var(--b2);line-height:18px}
+.seg button:first-child span{border-radius:9px 0 0 9px}
+.seg button:last-child span{border-radius:0 9px 9px 0;margin-left:-2px}
+.seg button[aria-pressed=true]{color:var(--gold2)}
+.seg button[aria-pressed=true] span{background:var(--quiet);border-color:var(--gold);font-weight:600}
+.tmid{flex:1;min-height:0;position:relative;background:var(--term);display:flex;flex-direction:column}
+.term{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px;-webkit-overflow-scrolling:touch;-webkit-user-select:text;user-select:text}
+.grid{font:400 var(--fs)/var(--lh) var(--mono);font-variant-ligatures:none;color:#e6dfcf;white-space:pre;position:relative}
+.r{height:var(--lh);white-space:pre}
+.r span.x{display:inline-block;overflow:visible;height:var(--lh);vertical-align:top}
+.tdim{color:#8e99af}.tb{font-weight:700}.tgr{color:#34e39c}.tre{color:#ff6b6b}.tye{color:#e8c25e}.tbl{color:#5aaef5}.tcy{color:#5ee0e6}.tma{color:#b48cf2}.tsel{color:#8cc8ff;font-weight:700}.tu{background:#1b2438}
+.tcur{background:var(--gold);color:var(--term)}
+.grid a{color:#8cc8ff;text-decoration:underline;text-underline-offset:3px}
+.stale .grid{filter:saturate(.15)}
+.pill{position:absolute;right:10px;bottom:10px;min-height:44px;padding:0 16px;border-radius:22px;background:var(--s3);border:1px solid var(--b3);font-size:0.875rem;font-weight:600;display:flex;align-items:center;gap:8px;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+.pill.l{right:auto;left:10px}
+.pill+.pill:not(.l){bottom:62px}
+
+/* ---- read ---- */
+.read{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 18px 28px;-webkit-user-select:text;user-select:text;background:var(--term)}
+.read .in{max-width:38rem;margin:0 auto}
+.rsrc{font-size:0.875rem;color:var(--tx2);margin-bottom:12px}
+.ruser{border-left:0;background:var(--s2);border-radius:10px;padding:10px 13px;margin-bottom:16px;font-size:calc(var(--rs) - 1px);color:var(--tx2)}
+.rans{font-size:var(--rs);line-height:1.52;overflow-wrap:break-word}
+.rans h3{font-size:calc(var(--rs) + 1px);font-weight:680;margin:20px 0 6px}
+.rans p{margin:0 0 12px}
+.rans ul,.rans ol{margin:0 0 12px;padding-left:22px}.rans li{margin-bottom:6px}
+.rans code{font:.88em/1.4 var(--mono);background:var(--s3);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.rans pre{margin:0 0 14px;padding:12px;background:var(--s2);border:1px solid var(--b1);border-radius:10px;overflow-x:auto;font:calc(var(--rs) - 3px)/1.5 var(--mono)}
+.rtext{font:calc(var(--rs) - 3px)/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ---- the bottom of a tab: keys, then the text box ---- */
+.dock{flex:none;background:var(--chrome);border-top:1px solid var(--b1);padding-bottom:var(--sab)}
+.kbopen .dock{padding-bottom:0}
+.keys{display:flex}
+.keys button{flex:1 1 0;min-width:44px;height:46px;padding:3px 2px;position:relative}
+.keys button span{display:grid;place-items:center;height:100%;border-radius:8px;background:var(--s3);font:600 0.875rem/1 var(--ui);color:var(--tx)}
+.keys button:active span,.keys button.hit span{background:var(--gold);color:var(--on)}
+.keys .stop span{color:#ffa0a0;background:#26161a}
+.keys button:disabled span,.more button:disabled{color:var(--tx3);background:var(--s2)}
+.comp{display:flex;align-items:flex-end;padding:4px 4px 6px;gap:0}
+.comp .side{width:46px;height:46px;display:grid;place-items:center;color:var(--tx2);border-radius:12px;flex:none}
+.comp .side[aria-expanded=true]{color:var(--gold2);background:var(--quiet)}
+.box{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--canvas);border:1px solid var(--b3);border-radius:14px;min-height:46px;justify-content:center}
+.box:focus-within{border-color:var(--gold)}
+.box.direct{border-color:var(--work);background:#08121b}
+.box textarea{display:block;width:100%;border:0;outline:0;background:none;resize:none;font-size:1rem;line-height:22px;padding:11px 13px;max-height:132px;height:44px}
+.box.cmd textarea{font-family:var(--mono);font-size:1rem}
+.box textarea::placeholder{color:var(--tx3);opacity:1}
+.send{width:54px;height:46px;margin-left:4px;padding:1px 2px;flex:none}
+.send span{display:grid;place-items:center;height:100%;border-radius:13px;background:var(--gold);color:var(--on)}
+.send:disabled span{background:var(--s3);color:var(--tx3)}
+.note{display:flex;align-items:center;gap:8px;padding:6px 8px 4px 14px;font-size:0.875rem;line-height:1.35;color:var(--tx)}
+.note p{flex:1}
+.note button{min-height:44px;padding:0 10px;color:var(--gold2);font-weight:600;flex:none}
+.note.warn{background:var(--need-bg)}
+.more{padding:2px 4px 4px;display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.more button{height:46px;border-radius:9px;background:var(--s3);font-size:0.875rem;font-weight:600}
+.more button:active{background:var(--gold);color:var(--on)}
+.more .wide{grid-column:span 3;background:var(--s2);border:1px solid var(--b2)}
+.land .dock{display:flex;flex-wrap:wrap;align-items:flex-end}
+.land .dock .note,.land .dock .more{flex:0 0 100%}
+.land .keys{flex:0 0 366px;padding-bottom:6px}
+.land .comp{flex:1;min-width:0}
+.land .thead,.land .back,.land .title{min-height:44px;height:44px}
+.land .more{grid-template-columns:repeat(12,1fr)}
+
+/* ---- the question ---- */
+.ask{flex:none;display:flex;flex-direction:column;max-height:74%;background:var(--chrome);border-top:2px solid var(--need);padding-bottom:var(--sab)}
+.ask .ah{display:flex;align-items:center;gap:9px;padding:12px 16px 4px;font-size:0.9375rem;font-weight:600}
+.ask .ah .w{margin-left:auto;font-weight:400;color:var(--tx2);font-size:0.875rem}
+.ask .ab{flex:1 1 auto;min-height:60px;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 8px}
+.ask .qt{margin:0;font:15px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.ask .cs{flex:none;display:flex;flex-direction:column;gap:8px;padding:6px 12px 4px}
+.ch{min-height:54px;width:100%;border-radius:13px;background:var(--s3);border:1px solid var(--b3);text-align:left;padding:9px 14px;display:flex;gap:12px;align-items:center;font-size:1rem;line-height:1.3}
+.ch i{font-style:normal;font:600 0.9375rem/1 var(--mono);color:var(--gold2);flex:none;width:12px}
+.ch small{display:block;font-size:0.875rem;color:var(--tx2);margin-top:2px}
+.ch:active{background:var(--hover)}
+.ch.on{background:var(--gold);color:var(--on);border-color:var(--gold)}.ch.on i,.ch.on small{color:var(--on)}
+.ch:disabled:not(.on){color:var(--tx3);border-color:var(--b2)}
+.ask .af{display:flex;justify-content:space-between;padding:0 6px 4px}
+.ask .af button{min-height:46px;padding:0 12px;font-size:0.9375rem;color:var(--gold2);font-weight:600}
+.land .tmid.asking{flex-direction:row}
+.land .tmid.asking .term,.land .tmid.asking .read{flex:1 1 40%}
+.land .tmid.asking .ask{flex:0 0 56%;max-height:none;border-top:0;border-left:2px solid var(--need)}
+.land .ask .ah{padding-top:6px}
+.land .ch{min-height:46px;padding:6px 12px;font-size:0.9375rem}
+.land .ask .cs{gap:5px}
+.land .ask .qt{font-size:0.875rem}
+
+/* ---- sheets and toast ---- */
+.shade{position:absolute;inset:0;background:rgba(0,0,0,.6);z-index:20}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:86%;display:flex;flex-direction:column;background:var(--s2);border-radius:18px 18px 0 0;border-top:1px solid var(--b2);z-index:21;padding:0 var(--sar) var(--sab) var(--sal);outline:0}
+.sheet .sh{display:flex;align-items:center;padding:6px 4px 0 18px;flex:none;min-height:54px}
+.sheet .sh h2{flex:1;font-size:1.125rem;font-weight:650;line-height:1.25}
+.sheet .sb{overflow-y:auto;overscroll-behavior:contain;padding:2px 18px 18px}
+.sheet .sb.flush{padding:0 0 12px}
+.sheet p{color:var(--tx2);font-size:1rem;margin-bottom:14px}
+.sheet p b{color:var(--tx);font-weight:600}
+.stack{display:flex;flex-direction:column;gap:9px}
+.stack .btn{width:100%}
+.duo{display:flex;gap:9px}.duo .btn{flex:1}
+.fld{font-size:0.875rem;color:var(--tx2);margin:14px 0 7px}
+.fld:first-child{margin-top:0}
+.opts{display:flex;border:1px solid var(--b2);border-radius:12px;overflow:hidden}
+.opts button{flex:1;min-height:48px;font-size:0.9375rem;padding:4px 6px;line-height:1.2}
+.opts button+button{border-left:1px solid var(--b2)}
+.opts button[aria-pressed=true]{background:var(--quiet);color:var(--gold2);font-weight:650}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{min-height:44px;padding:0 15px;border-radius:22px;border:1px solid var(--b2);font-size:0.9375rem}
+.chips button[aria-pressed=true]{border-color:var(--gold);background:var(--quiet);color:var(--gold2);font-weight:600}
+.kind{display:flex;flex-direction:column;gap:8px}
+.kind .btn{justify-content:flex-start;min-height:58px;text-align:left}
+.kind .btn small{display:block;font-weight:400;font-size:0.875rem;color:var(--tx2)}
+.toast{position:absolute;left:12px;right:12px;z-index:15;display:flex;align-items:center;gap:8px;background:var(--s3);border:1px solid var(--b3);border-radius:13px;min-height:50px;padding:4px 6px 4px 15px;font-size:0.9375rem;box-shadow:0 6px 20px rgba(0,0,0,.55)}
+.toast span{flex:1;padding:6px 0}
+.toast button{min-height:44px;padding:0 12px;color:var(--gold2);font-weight:650}
+.set .li{display:flex;align-items:center;min-height:56px;gap:12px;padding:8px 16px;border-top:1px solid var(--b1);width:100%;text-align:left}
+.set .li .t{flex:1}.set .li small{display:block;color:var(--tx2);font-size:0.875rem;line-height:1.35;margin-top:1px}
+.sw{width:50px;height:30px;border-radius:15px;background:var(--s3);border:1px solid var(--b3);position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--tx2)}
+[aria-checked=true] .sw{background:var(--gold);border-color:var(--gold)}
+[aria-checked=true] .sw::after{left:23px;background:var(--on)}
+
+/* ---- full screens: pair, PIN, lock screen ---- */
+.full{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;padding:calc(var(--sat) + 18px) 22px calc(18px + var(--sab))}
+.full h1{font-size:1.625rem;line-height:1.2;font-weight:680;letter-spacing:-.01em;margin-bottom:10px}
+.full p{color:var(--tx2);margin-bottom:14px;font-size:1.0625rem;line-height:1.45}
+.full ol{margin:0 0 16px;padding-left:24px;font-size:1.0625rem;line-height:1.45}.full li{margin-bottom:10px}
+.full .sp{flex:1}
+.full input{width:100%;min-height:54px;border-radius:12px;border:1px solid var(--b3);background:var(--canvas);padding:0 16px;font:600 1.375rem var(--mono);letter-spacing:.1em;margin-bottom:12px}
+.sas{font:650 2.75rem/1.2 var(--mono);letter-spacing:.06em;color:var(--gold2);text-align:center;margin:22px 0}
+.dots{display:flex;gap:16px;justify-content:center;margin:26px 0}
+.dots i{width:15px;height:15px;border-radius:50%;border:2px solid var(--b3)}.dots i.f{background:var(--gold);border-color:var(--gold)}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:300px;margin:0 auto;width:100%}
+.pad button{height:62px;border-radius:14px;background:var(--s3);font-size:1.5rem;font-weight:500}
+.pad button:active{background:var(--gold);color:var(--on)}
+.lock{flex:1;display:flex;flex-direction:column;align-items:center;padding:calc(var(--sat) + 48px) 12px 0;background:#12151d}
+.lock .clk{font-size:4.875rem;font-weight:300;line-height:1;font-variant-numeric:tabular-nums}
+.lock .dt{font-size:1.125rem;color:var(--tx2);margin:8px 0 44px}
+.ntf{width:100%;text-align:left;background:#262b36;border-radius:18px;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
+.ntf .ic{width:38px;height:38px;border-radius:9px;background:var(--canvas);display:grid;place-items:center;color:var(--gold);font-weight:700;flex:none}
+.ntf b{display:block;font-size:1rem}.ntf span{font-size:0.9375rem;color:var(--tx)}
+.ntf em{margin-left:auto;font-style:normal;font-size:0.875rem;color:var(--tx2);flex:none}
+
+/* ---- demo only: not part of the design ---- */
+#fkb{display:none;flex:none;height:var(--kb);background:#1d2029;padding:8px 3px;flex-direction:column;gap:9px;color:var(--tx)}
+.simkb #fkb{display:flex}
+#fkb div{display:flex;gap:6px;justify-content:center;flex:1;min-height:0}
+#fkb u{text-decoration:none;flex:1;max-width:36px;background:#3a3f4d;border-radius:5px;display:grid;place-items:center;font-size:1.1875rem}
+#fkb u.w{max-width:none;flex:4;font-size:0.9375rem}#fkb u.m{max-width:50px;flex:1.5;font-size:0.9375rem}
+#sbar{display:none;position:absolute;top:0;left:0;right:0;height:var(--sat);z-index:30;padding:14px 32px 0;font-size:0.9375rem;font-weight:600;justify-content:space-between;pointer-events:none}
+.sim #sbar{display:flex}
+.land #sbar{display:none}
+#side{display:none}
+.framed{background:#101218}
+.framed #stage{display:flex;gap:44px;align-items:center;justify-content:center;height:100%;padding:16px}
+.framed #app{position:relative;left:auto;right:auto;width:390px;height:min(844px,calc(100vh - 32px));flex:none;border-radius:44px;outline:9px solid #20232d;transform:none}
+.framed #side{display:block;width:330px;max-height:calc(100vh - 32px);overflow:auto}
+#side h2{font-size:1.0625rem;margin:22px 0 8px}#side h2:first-child{margin-top:0}
+#side p{font-size:0.875rem;color:var(--tx2);margin-bottom:10px}
+.dgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dgrid button{min-height:46px;border:1px solid var(--b2);border-radius:10px;background:var(--s2);font-size:0.875rem;padding:4px 8px;line-height:1.2}
+.dgrid button[aria-pressed=true]{border-color:var(--gold);color:var(--gold2)}
+.pcw{border:1px solid var(--b2);border-radius:10px;overflow:hidden;background:var(--term);font-size:0.75rem}
+.pcw .a{padding:6px 10px;background:var(--chrome);color:var(--tx2);display:flex;gap:8px}
+.pcw .b{height:104px;padding:8px;display:flex}
+.pcw .b i{display:block;height:100%;border:1px dashed var(--b3);background:repeating-linear-gradient(#0a0b10 0 7px,#2a2f3c 7px 8px)}
+.pcw .c{padding:7px 10px;border-top:1px solid var(--b2);color:var(--gold2);line-height:1.35}
+@media (prefers-reduced-motion:no-preference){
+  .sheet{animation:up .18s cubic-bezier(.16,1,.3,1)}
+  @keyframes up{from{transform:translateY(28px);opacity:.4}}
+}
+/* ---- later rules ---- */
+#probe,#dyn{position:absolute;visibility:hidden;white-space:pre;left:0;top:0;pointer-events:none}
+#dyn{font:-apple-system-body}
+.mis.none{color:var(--tx2)}.mis.none::before{background:var(--b3)}
+.ask .ah h2{font:inherit}
+.ask .ab{padding:4px 12px 8px;position:relative}
+.ask .qt{padding:0 4px 10px}
+.ask .cs{padding:0}
+.ask .fold{flex:none;text-align:center;font-size:0.875rem;font-weight:600;color:var(--gold2);padding:5px 0;background:var(--s3);border-top:1px solid var(--b2)}
+.ask .fold[hidden]{display:none}
+.ask .af{display:block;padding:4px 12px}
+.ask .af p{font-size:0.875rem;color:var(--tx2);margin:2px 4px 10px}
+.ask .af>button{padding:0 4px}
+.opts .big{font-size:1.25rem}
+.pad1{padding:10px 16px 0}.full1{width:100%}.gap{margin:12px 0 0!important}
+.sheet .url{font-family:var(--mono);font-size:0.9375rem;color:var(--tx);overflow-wrap:anywhere}
+.ck{padding-left:22px;margin:0 0 16px;font-size:1rem;line-height:1.45}.ck li{margin-bottom:9px;color:var(--tx2)}.ck b{color:var(--tx)}
+.set{padding-bottom:calc(20px + var(--sab))}
+.in16{padding:0 16px 10px}.in16 p{font-size:0.875rem;color:var(--tx2);margin:9px 0 6px}
+.full.mid{text-align:center}
+.full .ntf{margin-bottom:18px}
+.ntf b+span{display:block}
+#fkb p{display:flex;flex:0 0 44px;margin:-8px 0 0;align-items:center;justify-content:space-between;padding:0 14px;color:#8cc8ff;font-size:1rem;border-bottom:1px solid #333845}
+.land.kbopen .thead,.land.kbopen .keys{display:none}
+.land.kbopen .comp{padding:3px 4px}
+.sheet{animation:none!important}
+@media (prefers-reduced-motion:no-preference){.sheet.in{animation:up .18s cubic-bezier(.16,1,.3,1)!important}}
+.sheet:focus-visible{outline:none}
+.ask .btn.gold{color:var(--on)}
+.dem{min-height:44px;min-width:56px;font-size:0.875rem;color:var(--tx3)}
+.framed .dem{display:none}
+.keys button:nth-child(n+4):nth-child(-n+7) span{font-size:1.1875rem}
+.endd{padding:10px 12px 10px}.endd p{font-size:0.9375rem;color:var(--tx2);margin:0 4px 10px}
+.land .endd{display:flex;gap:16px;align-items:center}.land .endd p{flex:1;margin:0}.land #note{flex:0 0 100%}
+.keys button span{font-size:min(.875rem,15px)}
+.btn{white-space:nowrap}.kind .btn,.stack .btn{white-space:normal}
+.rq{margin-top:16px;padding-top:12px;border-top:2px solid var(--need)}
+.kbopen.short .box textarea{max-height:88px}
+.land .ask .ab{padding-top:8px}
+.hfoot .btn{white-space:normal;line-height:1.2;padding:6px 12px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="app">
+    <div id="sbar" aria-hidden="true"><span>14:07</span><span>5G</span></div>
+    <div id="view" class="view"></div>
+    <div id="toast"></div>
+    <div id="sheets"></div>
+    <span id="probe" aria-hidden="true">MMMMMMMMMMMMMMMMMMMM</span>
+    <span id="dyn" aria-hidden="true">a</span>
+    <div id="live" class="sr" role="status" aria-live="polite"></div>
+    <div id="fkb" aria-hidden="true"></div>
+  </div>
+  <aside id="side" aria-label="Demo controls">
+    <h2>Kaava Remote, prototype</h2>
+    <p>All data is made up. The phone works: tap it, type in it, swipe a tab's title sideways. A real iPhone uses its own keyboard; this frame draws one.</p>
+    <h2>On the PC now</h2><div id="pc"></div>
+    <h2>Make something happen</h2><div id="dg"></div>
+  </aside>
+</div>
+<script>/* ===== 1. Text layout: programs drawn onto a real grid of cells ===== */
+const esc = t => t.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* `code` and **bold** in a program's text, as [text, class] runs. */
+function marks(t, base='') {
+  const out = []; let re = /`([^`]+)`|\*\*([^*]+)\*\*/g, at = 0, m;
+  while ((m = re.exec(t))) { if (m.index > at) out.push([t.slice(at, m.index), base]); out.push(m[1] != null ? [m[1], 'tsel'] : [m[2], 'tb']); at = re.lastIndex; }
+  if (at < t.length) out.push([t.slice(at), base]);
+  return out;
+}
+/* Greedy wrap of styled runs to `w` cells, with a first-line and a following-line indent. */
+function wrap(runs, w, first='', rest='') {
+  const rows = []; let row = [[first, '']], len = first.length, fresh = true;
+  const put = (s, c) => { const l = row[row.length-1]; if (l[1] === c) l[0] += s; else row.push([s, c]); len += s.length; };
+  const nl = () => { rows.push(row); row = [[rest, '']]; len = rest.length; fresh = true; };
+  for (const [t, c] of runs) for (let word of t.split(/(\s+)/)) {
+    if (!word) continue;
+    if (/^\s+$/.test(word)) { if (!fresh && len < w) put(word.slice(0, w - len), c); continue; }
+    if (len + word.length > w && !fresh) nl();
+    while (word.length > w - len) { const k = Math.max(1, w - len); put(word.slice(0, k), c); word = word.slice(k); nl(); }
+    if (word) { put(word, c); fresh = false; }
+  }
+  rows.push(row); return rows;
+}
+const text = row => row.map(r => r[0]).join('');
+const rule = (w, c='tdim') => [['─'.repeat(w), c]];
+const cut = (s, w) => s.length > w ? s.slice(0, w - 1) + '…' : s;
+
+/* One block of a conversation or a shell, laid out at `w` cells as its program would. */
+function block(b, w) {
+  switch (b.t) {
+    case 'user': return [[['', '']], ...wrap(marks(b.x), w, '> ', '  ').map(r => [[text(r).padEnd(w), 'tu']]), [['', '']]];
+    case 'say': { const out = []; b.x.forEach((p, i) => {
+        const dot = i === 0 ? '● ' : '  ';
+        if (p.h) out.push([['', '']], ...wrap([[p.h, 'tb']], w, dot, '  '));
+        else if (p.p) out.push(...(i ? [[['', '']]] : []), ...wrap(marks(p.p), w, dot, '  '));
+        else if (p.ul) p.ul.forEach(li => out.push(...wrap(marks(li), w, '  - ', '    ')));
+        else if (p.ol) p.ol.forEach((li, n) => out.push(...wrap(marks(li), w, `  ${n+1}. `, '     ')));
+        else if (p.pre) out.push([['', '']], ...p.pre.split('\n').flatMap(l => wrap([[l, 'tcy']], w, '    ', '    ')));
+      }); return [...out, [['', '']]]; }
+    case 'tool': return [
+      ...wrap([[b.n, 'tb'], ['(' + b.a + ')', '']], w, '● ', '  ').map((r, i) => i ? r : [['●', b.bad ? 'tre' : b.out ? 'tgr' : 'tdim'], [r[0][0].slice(1), ''], ...r.slice(1)]),
+      ...(b.out || []).flatMap((l, i) => wrap([[l, b.bad ? 'tre' : 'tdim']], w, i ? '     ' : '  ⎿  ', '     ')), [['', '']]];
+    case 'run': return [...wrap([[b.a, 'tcy']], w, '• Ran ', '  │ '), ...(b.out || []).flatMap((l, i) => wrap([[l, 'tdim']], w, i ? '    ' : '  └ ', '    ')), [['', '']]];
+    case 'line': return wrap(b.r || [[b.x, b.c || '']], w).map(r => r[0][0] === '' && r.length > 1 ? r.slice(1) : r);
+  }
+  return [];
+}
+/* The question a program is asking, drawn as it draws it: a highlighted row and numbered choices. */
+function askRows(q, w, codex) {
+  const mark = codex ? '›' : '❯', out = [codex ? [['', '']] : rule(w, 'tbl')];
+  if (!codex) out.push([[' ' + q.head, 'tbl tb']], [['', '']]);
+  else out.push(...wrap([[q.ask, 'tb']], w, '  ', '  '), [['', '']]);
+  q.body.forEach(l => out.push(...wrap([[l, l.startsWith('$') ? 'tcy' : '']], w, codex ? '  ' : '   ', codex ? '  ' : '   ')));
+  out.push([['', '']]);
+  if (!codex) out.push(...wrap([[q.ask, '']], w, ' ', ' '));
+  q.opts.forEach((o, i) => { const on = i === q.at, c = on ? 'tsel' : '';
+    out.push(...wrap([[o[0], c]], w, (codex ? '' : ' ') + (on ? mark : ' ') + ` ${i+1}. `, codex ? '     ' : '      ').map((r, k) => k || !on ? r : [[r[0][0], 'tsel'], ...r.slice(1)]));
+    if (o[1]) out.push(...wrap([[o[1], 'tdim']], w, '      ', '      ')); });
+  if (codex) out.push([['', '']], [['  Press enter to confirm or esc to cancel', 'tdim']]);
+  return out;
+}
+
+/* ===== 2. The menu reader. It knows no program: only "numbered rows, one of them marked".
+   It gives null unless it is sure, and then the phone shows the plain keys instead. ===== */
+const MARK = '❯›>▸➤●';
+function readMenu(rows) {
+  const R = rows.map(r => typeof r === 'string' ? r : text(r));
+  let end = R.length - 1; while (end >= 0 && !R[end].trim()) end--;
+  const strip = s => s.replace(/^\s*[│┃|]/, m => ' '.repeat(m.length)).replace(/[│┃|]\s*$/, '');
+  const re = new RegExp(`^(\\s*)([${MARK}]?)(\\s*)(\\d{1,2})[.)]\\s+(\\S.*?)\\s*$`);
+  const hits = [];
+  for (let i = Math.max(0, end - 40); i <= end; i++) { const m = re.exec(strip(R[i])); if (m) hits.push({ i, n: +m[4], mark: !!m[2], x: m[5], ind: strip(R[i]).search(/\d/) }); }
+  /* the last run 1, 2, 3… of rows whose numbers sit in one column */
+  let run = null;
+  for (let s = hits.length - 1; s >= 0; s--) if (hits[s].n === 1) { run = [hits[s]]; for (let k = s + 1; k < hits.length && hits[k].n === run.length + 1 && hits[k].ind === hits[s].ind; k++) run.push(hits[k]); break; }
+  if (!run || run.length < 2 || run.length > 9) return null;
+  if (run.filter(h => h.mark).length !== 1) return null;                 // exactly one is highlighted
+  if (end - run[run.length-1].i > 6) return null;                        // the menu is the last thing on screen
+  const opts = run.map((h, k) => { const to = k + 1 < run.length ? run[k+1].i : end + 1; let x = h.x, sub = '';
+    for (let i = h.i + 1; i < to; i++) { const l = strip(R[i]); if (!l.trim() || l.search(/\S/) <= h.ind) break; 
+      const dim = rows[i].some && rows[i].some(q => /tdim/.test(q[1]) && q[0].trim()); if (dim) sub += (sub ? ' ' : '') + l.trim(); else x += ' ' + l.trim(); }
+    return { x, sub, row: h.i }; });
+  /* the words above it: up to a drawn line, 24 rows, or a paragraph that starts further left than the
+     one next to the choices (the end of what came before). What is left out is shown above the card. */
+  let top = run[0].i - 1, near = null; const from = Math.max(0, run[0].i - 24);
+  while (top >= from) {
+    if (/[─━═]{8,}/.test(R[top])) break;
+    if (!strip(R[top]).trim()) { top--; continue; }
+    let a = top, ind = 99; while (a >= from && strip(R[a]).trim() && !/[─━═]{8,}/.test(R[a])) { ind = Math.min(ind, strip(R[a]).search(/\S/)); a--; }
+    if (near == null) near = ind; else if (ind < near) break;
+    top = a;
+  }
+  const body = joinRows(rows.slice(top + 1, run[0].i)).replace(/^\n+|\s+$/g, '').replace(/\n{3,}/g, '\n\n');
+  return { body, opts, at: run.findIndex(h => h.mark), top: top + 1, seen: R.slice(top + 1, end + 1).join('\n') };
+}
+/* Rows back to paragraphs: a row is joined to the next only if the next row's first word would not
+   have fitted on it (what a greedy wrap leaves behind), at the same indent, and neither is drawn. */
+function joinRows(rows, w) {
+  const R = rows.map(r => (typeof r === 'string' ? r : text(r)).replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, '').trimEnd());
+  w = w || Math.max(0, ...R.map(r => r.length)); let out = '';
+  R.forEach((l, i) => { const p = R[i-1]; const ind = s => s.search(/\S/);
+    const fits = p != null && l.trim() && p.trim() && p.length + 1 + l.trim().split(/\s/)[0].length <= w;
+    const list = /^\s*([-•*●⎿$]|\d+[.)])\s/.test(l) || /[─━│┌└├╭╰]/.test(l) || /[─━│┌└├╭╰]/.test(p || '');
+    if (p != null && p.trim() && l.trim() && !fits && !list && ind(l) >= ind(p)) out += ' ' + l.trim(); else out += (i ? '\n' : '') + l; });
+  const lines = out.split('\n'), least = Math.min(...lines.filter(l => l.trim()).map(l => l.search(/\S/)), 99);
+  return lines.map(l => l.slice(least)).join('\n');
+}
+
+/* ===== 3. Made-up workspace ===== */
+const NOW = () => clock.now, clock = { now: 14 * 60 + 7 };
+const hhmm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.floor(m) % 60).padStart(2, '0')}`;
+const S = (id, project, mission, name, kind, o) => ({ id, project, mission, name, kind, doc: [], draft: '', ver: 1, pc: [148, 42], size: 'pc', state: 'idle', since: NOW(), step: 0, t: 0, ...o });
+const TRIAGE = [
+  { p: 'I ran the suite 40 times. **Two tests are flaky, and both have the same cause**: they read the clock twice and assume both reads fall in the same second.' },
+  { h: 'What fails' },
+  { ul: ['`cart.expiry.test.ts`, "keeps an item for 15 minutes": 6 of 40 runs.', '`session.renew.test.ts`, "renews once": 3 of 40 runs.'] },
+  { p: 'Neither failure is a product bug. The code under test takes the time as an argument; only the tests call `Date.now()` for the expected value.' },
+  { h: 'The fix I suggest' },
+  { p: 'Give both tests a fixed clock. Vitest has one built in, so nothing new is installed:' },
+  { pre: "beforeEach(() => {\n  vi.useFakeTimers();\n  vi.setSystemTime(new Date('2026-03-02T10:00:00Z'));\n});\nafterEach(() => vi.useRealTimers());" },
+  { h: 'What I did not change' },
+  { ul: ['`checkout.e2e.ts` failed once in 40 runs with a network timeout. One failure is too few to call a pattern, so I left it alone and noted the run number (27).', 'The retry setting in `vitest.config.ts`. Raising it would hide this kind of fault.'] },
+  { h: 'Before you say yes' },
+  { p: 'The change touches 2 files and 9 lines. After it I would run the suite another 40 times, about 6 minutes, and report the count. Should I go ahead?' },
+];
+function fresh() { return [
+  S(1, 'shop', 'Checkout flow', 'Checkout form', 'claude', { state: 'need', since: NOW() - 4, label: 'asks to run npm install', doc: [
+    { t: 'user', x: 'Validate the checkout form on the server too, and share the rules with the client.' },
+    { t: 'tool', n: 'Read', a: 'src\\checkout\\form.tsx', out: ['Read 184 lines'] },
+    { t: 'tool', n: 'Search', a: 'pattern: "validate(", path: "src"', out: ['Found 7 files'] },
+    { t: 'say', x: [{ p: 'The client checks each field by hand in `form.tsx`, and the server trusts the result. I will move the rules into one schema in `src\\checkout\\rules.ts` and use it on both sides. That needs one library.' }] }],
+    q: { head: 'Bash command', body: ['npm install zod@4 --save-exact', 'Add the schema library both sides will share'], ask: 'Do you want to proceed?', at: 0,
+      opts: [['Yes'], ["Yes, and don't ask again for npm install commands in C:\\work\\shop"], ['No, and tell Claude what to do differently (esc)']] } }),
+  S(2, 'shop', 'Checkout flow', 'API contract', 'codex', { state: 'work', since: NOW() - 9, doc: [
+    { t: 'user', x: 'Write the contract tests for /orders and /refunds from the OpenAPI file.' },
+    { t: 'run', a: 'rg -n "refund" openapi.yaml', out: ['412:  /refunds:', '418:      operationId: createRefund'] },
+    { t: 'say', x: [{ p: 'The refund route is in the file, but its 409 response has no schema. I will write that test against the code and note the gap.' }] }] }),
+  S(3, 'shop', 'Flaky tests', 'Test triage', 'claude', { state: 'done', since: NOW() - 16, unseen: true, answered: NOW() - 16, answer: TRIAGE, doc: [
+    { t: 'user', x: 'Which tests are flaky, and why? Do not change anything yet.' },
+    { t: 'tool', n: 'Bash', a: 'npx vitest run --reporter=json  (40 times)', out: ['40 runs · 9 failures in 2 tests · 1 timeout'] },
+    { t: 'say', x: TRIAGE }] }),
+  S(4, 'shop', null, 'dev server', 'shell', { cwd: 'C:\\work\\shop', pc: [120, 30], doc: [
+    { t: 'line', r: [['PS C:\\work\\shop> ', 'tdim'], ['npm run dev', '']] }, { t: 'line', x: '' }, { t: 'line', x: '  VITE v8.1.0  ready in 412 ms', c: 'tgr' }, { t: 'line', x: '' }, { t: 'line', x: '  ➜  Local:   http://localhost:5173/', c: 'tcy' },
+    { t: 'line', x: '  ➜  Docs:    https://example.com/shop/dev', c: 'tcy' }, { t: 'line', x: '13:51:20 [vite] hmr update /src/checkout/form.tsx', c: 'tdim' }], busy: true, sub: 'npm run dev' }),
+  S(5, 'field-notes', 'Offline sync', 'Sync rewrite', 'claude', { state: 'work', since: NOW() - 23, answered: NOW() - 41, answer: [{ p: 'The queue now survives a restart. Each change is written to disk before it is sent, and removed only when the server confirms it.' }, { p: 'Next I will handle two devices that edit the same note.' }], doc: [
+    { t: 'user', x: 'Continue with the conflict case. Keep both versions when in doubt.' },
+    { t: 'tool', n: 'Read', a: 'src\\sync\\merge.rs', out: ['Read 96 lines'] },
+    { t: 'say', x: [{ p: 'Two devices can edit one note while both are offline. I will keep both texts and mark the newer one, so nothing is lost.' }] }] }),
+  S(6, 'field-notes', 'Release 1.4', 'Release checks', 'codex', { state: 'need', since: NOW() - 1, label: 'asks to run cargo publish', doc: [
+    { t: 'user', x: 'Go through the release checklist.' }, { t: 'run', a: 'cargo test --workspace', out: ['test result: ok. 214 passed; 0 failed'] }],
+    q: { head: '', ask: 'Would you like to run the following command?', body: ['Reason: check the package without uploading it', '', '$ cargo publish --dry-run --allow-dirty -p field-notes-core'], at: 0,
+      opts: [['Yes, proceed (y)'], ["Yes, and don't ask again for commands that start with `cargo publish` (p)"], ['No, and tell Codex what to do differently (esc)']] } }),
+  S(7, 'field-notes', null, 'import', 'shell', { cwd: 'C:\\work\\field-notes', pc: [120, 30], flood: true, busy: true, sub: 'python import.py · printing fast', doc: [{ t: 'line', r: [['PS C:\\work\\field-notes> ', 'tdim'], ['python import.py --all', '']] }] }),
+  S(8, 'homelab', null, 'backup', 'shell', { cwd: 'D:\\homelab', state: 'fail', unseen: true, dead: true, code: 1, since: NOW() - 52, doc: [
+    { t: 'line', r: [['PS D:\\homelab> ', 'tdim'], ['.\\backup.ps1', '']] }, { t: 'line', x: 'Copying 18,204 files to \\\\nas\\backup' }, { t: 'line', x: 'Copy-Item: The network path was not found.', c: 'tre' }, { t: 'line', x: '    at line 41: Copy-Item $src $dst -Recurse', c: 'tre' }] }),
+  S(9, 'homelab', null, 'PowerShell', 'shell', { cwd: 'D:\\homelab', pc: [120, 30], sub: 'D:\\homelab', doc: [] }),
+]; }
+const PROJECTS = ['shop', 'field-notes', 'homelab'];
+const PROGRAM = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
+const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
+const STEPS = { 5: [
+  { t: 'tool', n: 'Edit', a: 'src\\sync\\merge.rs', out: ['Added 31 lines, removed 8 lines'] }, { t: 'tool', n: 'Bash', a: 'cargo test sync', out: ['running 18 tests', 'test result: FAILED. 17 passed; 1 failed'], bad: true },
+  { t: 'say', x: [{ p: 'One test still expects the older text to win. It describes the old rule, so I am updating the test, not the code.' }] },
+  { t: 'tool', n: 'Edit', a: 'tests\\sync_conflict.rs', out: ['Added 6 lines, removed 5 lines'] }, { t: 'tool', n: 'Bash', a: 'cargo test sync', out: ['running 18 tests', 'test result: ok. 18 passed; 0 failed'] } ],
+  2: [{ t: 'run', a: 'npx vitest run contract/orders', out: ['11 passed'] }, { t: 'say', x: [{ p: 'Orders are covered. Moving on to refunds.' }] }, { t: 'run', a: 'npx vitest run contract/refunds', out: ['6 passed, 1 skipped'] }] };
+
+/* The program's screen at its size now: every row, history first. */
+function screen(s) {
+  const w = s.cols;
+  if (s.cache && s.cache.k === s.ver + '/' + w) return s.cache.rows;
+  let rows = s.doc.flatMap(b => block(b, w));
+  if (s.kind !== 'shell') {
+    if (s.state === 'need') rows.push(...askRows(s.q, w, s.kind === 'codex'));
+    else { if (s.state === 'work') { const n = Math.floor(s.t); rows.push(...wrap([[`${s.kind === 'codex' ? '• Working' : '✻ ' + (s.verb || 'Reworking')}… `, 'tye'], [`(${Math.floor(n / 60)}m ${n % 60}s · esc to interrupt)`, 'tdim']], w), [['', '']]); }
+      if (!s.dead) rows.push(rule(w), [['> ', ''], [' ', 'tcur']], rule(w), [[cut('  ? for shortcuts', w), 'tdim']]); }
+  } else if (s.dead) rows.push([['', '']], [['[process exited with code ' + s.code + ']', 'tdim']]);
+  else if (s.busy) rows.push([[' ', 'tcur']]);
+  else rows.push([['PS ' + s.cwd + '> ', 'tdim'], [s.typed || '', ''], [' ', 'tcur']]);
+  s.cache = { k: s.ver + '/' + w, rows }; return rows;
+}
+
+/* ===== 4. The app ===== */
+const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
+const app = $('#app');
+const st = { conn: 'live', at: null, slow: false, pcBusy: false, policy: 'auto', fsi: 2, rsi: 1, pin: false, alerts: true, sessions: fresh(), pend: null, unsure: null };
+const FS = [[11, 15], [12, 17], [13, 18], [15, 21], [17, 24], [20, 28]], RS = [15, 17, 19, 22, 25];
+const by = id => st.sessions.find(s => s.id === +id), bump = s => { s.ver++; };
+const live = () => st.conn === 'live';
+const needs = () => st.sessions.filter(s => s.state === 'need').sort((a, b) => a.since - b.since);
+const ago = m => { const d = Math.max(0, Math.floor(NOW() - m)); return d < 1 ? 'now' : d < 60 ? d + ' min' : Math.floor(d / 60) + ' h'; };
+const cap = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
+
+const I = (p, s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const IC = {
+  back: I('<path d="M15 4l-8 8 8 8"/>', 26), plus: I('<path d="M12 5v14M5 12h14"/>'), x: I('<path d="M6 6l12 12M18 6L6 18"/>'), up: I('<path d="M12 19V5M5 12l7-7 7 7"/>', 24),
+  dots: I('<g fill="currentColor"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></g>'),
+  keys: I('<rect x="2.5" y="6" width="19" height="12.5" rx="2.5"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/>', 25),
+  gear: I('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', 24),
+  fit: I('<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>', 18), down: I('<path d="M12 5v14M5 12l7 7 7-7"/>', 18),
+};
+function mark(k) {
+  const p = {
+    need: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor"/>',
+    work: '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>',
+    done: '<path d="M2.5 8.5l3.6 3.7L13.5 4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    fail: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+    idle: '<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/>',
+  }[k];
+  return `<svg class="g c-${k}" viewBox="0 0 16 16" aria-hidden="true">${p}</svg>`;
+}
+function saying(s) {
+  if (s.state === 'need') return `${PROGRAM[s.kind]} ${s.label || 'is asking'}`;
+  if (s.dead) return `Shell · exited with code ${s.code}`;
+  if (s.kind === 'shell') return s.sub && s.busy ? s.sub : 'Shell · ' + s.cwd;
+  return `${PROGRAM[s.kind]} · ${WORD[s.state]}`;
+}
+
+/* ---- navigation. Only Home -> a screen is a history entry, pushed inside the tap: iOS skips
+   entries that a page adds by itself. A sheet is not one; Back closes it first. ---- */
+const nav = {
+  /* Inside another page's frame the history is that page's: Back then works in the app alone. */
+  stack: [{ v: 'home' }], hist: window.self === window.top,
+  get top() { return this.stack[this.stack.length - 1]; },
+  get base() { return [...this.stack].reverse().find(x => !x.sheet); },
+  mark() { if (this.hist) try { history.pushState({ kaava: 1 }, ''); } catch { this.hist = false; } },
+  push(s) { this.stack.push(s); if (!s.sheet) this.mark(); paint(); },
+  swap(s) { this.stack[this.stack.length - 1] = s; paint(); },
+  pop() { if (this.stack.length > 1) this.stack.pop(); paint(); },
+  back() { if (this.hist) history.back(); else this.pop(); },
+  reset(s) { this.stack = [s]; paint(); },
+};
+addEventListener('popstate', () => { const sheetUp = nav.top.sheet; nav.pop(); if (sheetUp) nav.mark(); });
+
+let shown = '';
+function paint() {
+  const b = nav.base, key = b.v + (b.id || '') + (b.n || '');
+  if (key !== shown) { shown = key; drawView(); }
+  drawSheet();
+}
+function drawView() {
+  const b = nav.base, h = $('#view');
+  h.className = 'view'; h.innerHTML = ''; homeKey = ''; $('#toast').innerHTML = '';
+  ({ home, tab, set: settings, pair, pin: pinView, lock })[b.v](h, b);
+  sizeUp(); pcPane();
+}
+const say = t => { $('#live').textContent = t; };
+
+/* ---- home ---- */
+function tabRow(s, sub, cur) {
+  const when = s.state === 'work' || s.state === 'need' || s.unseen ? ago(s.since) : '';
+  return `<button class="row" data-tab="${s.id}" ${cur ? 'aria-current="true"' : ''}>${mark(s.state)}<span class="t"><span class="n">${esc(s.name)}</span><span class="d">${esc(sub || saying(s))}</span></span><span class="w">${when}</span></button>`;
+}
+function linkLine() {
+  if (live()) return '<span class="link"><i></i>Live</span>';
+  return `<span class="link bad"><i></i>${st.conn === 'asleep' ? 'PC asleep' : 'Not connected'} · showing ${hhmm(st.at)}</span>`;
+}
+function offline() {
+  if (live()) return '';
+  return st.conn === 'asleep'
+    ? `<div class="strip" role="status"><span>PC asleep since ${hhmm(st.at)}. It can't be woken from here.</span><button data-do="retry">Try now</button></div>`
+    : `<div class="strip" role="status"><span>Can't reach the PC since ${hhmm(st.at)}. Trying again.</span><button data-do="why">Why?</button></div>`;
+}
+function home(h) {
+  h.innerHTML = `<header class="hhead"><div class="who"><h1>Studio PC</h1><div id="ll"></div></div><button class="dem" data-do="demo">Demo</button><button class="ib" data-do="settings" aria-label="Settings">${IC.gear}</button></header><div id="off"></div><main class="scroll hbody" id="hb"></main><footer class="hfoot" id="hf"></footer>`;
+  homeFill();
+}
+let homeKey = '';
+function homeFill() {
+  const hb = $('#hb'); if (!hb) return;
+  const n = needs(), fin = st.sessions.filter(s => s.unseen && (s.state === 'done' || s.state === 'fail'));
+  const asks = n.length ? `<h2 class="sec">Needs you</h2><div class="asks">${n.map(s => tabRow(s, `${s.project} · ${saying(s)}`)).join('')}</div>` : '';
+  const done = fin.length ? `<h2 class="sec">Finished, not seen yet</h2>${fin.map(s => tabRow(s, `${s.project} · ${s.state === 'fail' ? 'exited with code ' + s.code : PROGRAM[s.kind] + ' finished'}`)).join('')}` : '';
+  const pr = PROJECTS.map(p => {
+    const all = st.sessions.filter(s => s.project === p), c = k => all.filter(s => s.state === k).length;
+    const words = [c('need') && c('need') + ' needs you', c('work') && c('work') + ' working', c('fail') && c('fail') + ' failed'].filter(Boolean).join(' · ') || (all.length ? 'Idle' : 'No tabs');
+    const ms = [...new Set(all.filter(s => s.mission).map(s => s.mission))], rest = all.filter(s => !s.mission);
+    return `<section class="proj" aria-label="${p}"><div class="phead"><h2>${p}</h2><span class="pc">${words}</span><button class="ib" data-new="${p}" aria-label="New tab in ${p}">${IC.plus}</button></div>${ms.map(m => `<h3 class="mis">${m}</h3>${all.filter(s => s.mission === m).map(s => tabRow(s)).join('')}`).join('')}${ms.length && rest.length ? '<h3 class="mis none">No mission</h3>' : ''}${rest.map(s => tabRow(s)).join('')}</section>`;
+  }).join('');
+  const html = asks + done + pr;
+  const foot = `${n.length ? `<button class="btn need grow" data-tab="${n[0].id}">${n.length > 1 ? 'Answer the first of ' + n.length : 'Answer ' + esc(n[0].name)}</button>` : ''}<button class="btn ${n.length ? '' : 'grow'}" data-do="new">${IC.plus}New tab</button>`;
+  const k = html + foot + st.conn + st.at; if (k === homeKey) return; homeKey = k;
+  $('#ll').innerHTML = linkLine(); $('#off').innerHTML = offline(); hb.className = 'scroll hbody' + (live() ? '' : ' old');
+  hb.innerHTML = html; $('#hf').innerHTML = foot;
+}
+
+/* ---- a tab ---- */
+const order = () => PROJECTS.flatMap(p => { const a = st.sessions.filter(s => s.project === p); return [...a.filter(s => s.mission), ...a.filter(s => !s.mission)]; });
+function openTab(id) {
+  const s = by(id); if (!s) return;
+  s.view = s.state === 'need' || (s.state === 'done' && s.answer) ? 'read' : s.view || 'screen';
+  Object.assign(s, { keysOnly: false, more: false, direct: false, stick: true, armAt: Date.now() + 500 });
+  const go = { v: 'tab', id: s.id };
+  if (nav.base.v === 'tab') nav.swap(go); else nav.push(go);
+  setTimeout(() => autoFit(s), 350);
+}
+function autoFit(s) {
+  if (nav.base.id !== s.id || s.size === 'phone' || s.dead || s.state === 'need' || s.view === 'read' || !live()) return;
+  if (st.policy === 'phone' || (st.policy === 'auto' && !st.pcBusy)) fit(s, true);
+}
+const cells = {};
+function cell() {
+  const k = FS[st.fsi][0]; if (cells[k]) return cells[k];
+  const p = $('#probe'); p.style.font = `400 ${k}px/${k}px ${getComputedStyle(app).getPropertyValue('--mono')}`;
+  return (cells[k] = p.getBoundingClientRect().width / 20);
+}
+function fit(s, quiet) {
+  const m = $('#mid'), wide = m ? m.clientWidth : app.clientWidth;
+  s.size = 'phone'; s.cols = Math.max(20, Math.floor((wide - 16) / cell())); bump(s); tabFill(true); pcPane();
+  if (!quiet) toast(`Fitted: ${s.cols} columns, on the PC too, until someone uses this tab there.`);
+}
+function unfit(s, why) { s.size = 'pc'; s.cols = s.pc[0]; bump(s); tabFill(true); pcPane(); if (why) toast(why); }
+
+const KEYS = [['ctrlc', 'Ctrl C', 'Control C, stop'], ['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['right', '→', 'Right'], ['enter', 'Enter', 'Enter']];
+const MORE = ['y', 'n', '1', '2', '3', '4', 'PgUp', 'PgDn', 'Home', 'End', '⌫', 'Del', '⇧Tab', '^D', '^Z', '^L', '^R', '^O'];
+function tab(h, b) {
+  const s = by(b.id); if (s.size === 'pc') s.cols = s.pc[0];
+  h.innerHTML = `<header class="thead" id="th"><button class="back" data-do="back">${IC.back}<b id="bn" hidden></b></button><button class="title" data-do="tabs" id="ti"></button><div class="seg" role="group" aria-label="Show"><button data-seg="read"><span>Read</span></button><button data-seg="screen"><span>Screen</span></button></div><button class="back" data-do="menu" aria-label="Tab options">${IC.dots}</button></header><div id="off"></div>
+  <div class="tmid" id="mid"><div class="term" id="term" role="group" aria-label="Screen of ${esc(s.name)}" tabindex="0"><div class="grid" id="grid"></div></div><div class="read" id="read" tabindex="0"></div><div id="pills"></div></div>
+  <div class="dock" id="dock"><div id="note"></div><div class="keys" id="keys" role="group" aria-label="Keys">${KEYS.map(k => `<button data-key="${k[0]}" class="${k[0] === 'ctrlc' ? 'stop' : ''}" aria-label="${k[2]}"><span>${k[1]}</span></button>`).join('')}</div>
+  <div class="comp"><button class="side" data-do="more" id="mk" aria-label="More keys">${IC.keys}</button><div class="box" id="box"><textarea id="ta" rows="1"></textarea></div><button class="send" data-do="send" id="send"><span>${IC.up}</span></button></div>
+  <div class="more" id="more">${MORE.map(k => `<button data-key="${k}" aria-label="${({ '⇧Tab': 'Shift Tab', '⌫': 'Backspace', PgUp: 'Page up', PgDn: 'Page down', Del: 'Delete' })[k] || k.replace('^', 'Control ')}">${k}</button>`).join('')}<button class="wide" data-do="insert">Insert without Enter</button><button class="wide" data-do="direct" id="dir"></button></div></div>`;
+  const ta = $('#ta'), shell = s.kind === 'shell', term = $('#term'), th = $('#th');
+  ta.value = s.draft; $('#box').classList.toggle('cmd', shell);
+  /* A shell gets a plain box: no capitals, no corrections. An agent gets a normal one: it is prose. */
+  for (const [a, v] of shell ? [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'], ['spellcheck', 'false']] : [['autocapitalize', 'sentences'], ['autocorrect', 'on'], ['spellcheck', 'true']]) ta.setAttribute(a, v);
+  ta.addEventListener('input', e => typed(s, e)); ta.addEventListener('compositionend', () => s.direct && typed(s, {}));
+  ta.addEventListener('focus', () => { s.more = false; dock(s); kb(true); }); ta.addEventListener('blur', () => kb(false));
+  term.addEventListener('scroll', () => { s.stick = term.scrollTop + term.clientHeight >= term.scrollHeight - 30; pills(s); }, { passive: true });
+  /* Swipe the title sideways for the next tab. It never starts at the screen's edge: that is Back. */
+  let x0 = null;
+  th.addEventListener('pointerdown', e => { const r = th.getBoundingClientRect(); x0 = e.clientX - r.left > 30 && r.right - e.clientX > 30 ? e.clientX : null; });
+  th.addEventListener('pointerup', e => { if (x0 == null) return; const d = e.clientX - x0; x0 = null; if (Math.abs(d) > 60) { swiped = Date.now(); const o = order(), i = o.indexOf(s); openTab(o[(i + (d < 0 ? 1 : -1) + o.length) % o.length].id); } });
+  s.askKey = null; tabFill(true);
+}
+let swiped = 0;
+
+function tabFill(jump) {
+  const b = nav.base; if (b.v !== 'tab' || !$('#term')) return;
+  const s = by(b.id), others = needs().filter(x => x !== s).length, read = s.view === 'read';
+  if (s.unseen && !document.hidden) s.unseen = false;
+  const bn = $('#bn'); bn.hidden = !others; bn.textContent = others;
+  $('#th .back').setAttribute('aria-label', 'All tabs' + (others ? `. ${others} more need${others > 1 ? '' : 's'} you` : ''));
+  const word = s.dead ? 'Ended' : s.kind === 'shell' ? (s.busy ? 'Running' : 'Shell') : WORD[s.state];
+  const ti = `<span class="n">${esc(s.name)}</span><span class="d">${mark(s.state)}<span>${word} · ${esc(s.project)}</span></span>`;
+  if ($('#ti').k !== ti) { $('#ti').innerHTML = ti; $('#ti').k = ti; $('#ti').setAttribute('aria-label', `${s.name}, ${s.project}, ${word}. Switch tab`); }
+  const of = offline(); if ($('#off').k !== of) { $('#off').innerHTML = of; $('#off').k = of; }
+  $$('[data-seg]').forEach(x => x.setAttribute('aria-pressed', x.dataset.seg === s.view));
+  $('#term').style.display = read ? 'none' : ''; $('#read').style.display = read ? '' : 'none'; $('#mid').classList.toggle('stale', !live());
+  drawAsk(s); dock(s);
+  if (read) drawRead(s); else drawGrid(s, jump);
+  pills(s);
+}
+/* Only rows that changed are touched, and none at all while text is selected in the screen. */
+function drawGrid(s, jump) {
+  const sel = getSelection(), g = $('#grid'), term = $('#term');
+  if (!jump && sel && !sel.isCollapsed && g.contains(sel.anchorNode)) { s.held = true; return; }
+  s.held = false;
+  const rows = screen(s), cw = cell(); g.style.width = Math.ceil(s.cols * cw) + 'px';
+  while (g.children.length > rows.length) g.lastChild.remove();
+  rows.forEach((r, i) => {
+    let el = g.children[i]; if (!el) { el = document.createElement('div'); el.className = 'r'; g.append(el); }
+    /* a character the font may draw wider or narrower gets a box of whole cells, so columns hold */
+    const h = r.map(([t, c]) => [...t.matchAll(/[\x20-\x7e]+|[^\x20-\x7e]+/g)].map(([m]) => /[^\x20-\x7e]/.test(m) ? `<span class="x ${c}" style="width:${([...m].length * cw).toFixed(2)}px">${esc(m)}</span>` : c ? `<span class="${c}">${esc(m)}</span>` : esc(m)).join('')).join('').replace(/https?:\/\/[^\s<]+/g, u => `<a href="#" data-url="${u}">${u}</a>`);
+    if (el.k !== h) { el.innerHTML = h || ' '; el.k = h; }
+  });
+  if (jump || s.stick) term.scrollTop = term.scrollHeight;
+  if (jump) term.scrollLeft = 0;
+}
+const rich = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+const toHtml = a => a.map(p => p.h ? `<h3>${rich(p.h)}</h3>` : p.p ? `<p>${rich(p.p)}</p>` : p.ul ? `<ul>${p.ul.map(x => `<li>${rich(x)}</li>`).join('')}</ul>` : p.ol ? `<ol>${p.ol.map(x => `<li>${rich(x)}</li>`).join('')}</ol>` : `<pre>${esc(p.pre)}</pre>`).join('');
+/* Text of a screen, wrapped: each line keeps its own indent, and hangs under its bullet. */
+const hang = t => t.split('\n').map(l => { const m = /^(\s*)([●•⎿└>$✻*-]\s+)?/.exec(l), k = (m[2] || '').length; return `<div style="padding-left:${m[1].length + k}ch;text-indent:-${k}ch">${esc(l.slice(m[1].length)) || '<br>'}</div>`; }).join('');
+const isLand = () => app.classList.contains('land');
+function drawRead(s) {
+  const el = $('#read'); let h;
+  /* While something is asked, the space above the card holds what came just before it. */
+  if (s.state === 'need' && !s.keysOnly) h = `<div class="rsrc">${s.menu || !isLand() ? 'Before the question' : 'The screen, wrapped'}</div><div class="rtext">${hang(joinRows(screen(s).slice(0, s.menu ? s.menu.top : isLand() ? undefined : -18).filter(r => !/^─+$/.test(text(r)))).trim())}</div>${isLand() && s.menu ? `<div class="rq"><div class="rsrc">The question</div><div class="rtext">${hang(s.menu.body)}</div></div>` : ''}`;
+  else if (s.kind === 'shell') h = `<div class="rsrc">The screen's text, wrapped to this phone</div><div class="rtext">${hang(s.doc.slice(-200).map(b => b.r ? text(b.r) : b.x || '').join('\n'))}</div>`;
+  else if (s.answer) {
+    const u = [...s.doc].reverse().find(b => b.t === 'user');
+    h = `<div class="rsrc">${PROGRAM[s.kind]}'s last answer · ${hhmm(s.answered)}${s.state === 'work' ? ' · working on the next one' : ''}</div>${u && s.state !== 'work' ? `<div class="ruser">You: ${rich(u.x)}</div>` : ''}<div class="rans">${toHtml(s.answer)}</div>`;
+  } else h = `<div class="rsrc">No finished answer yet. This is the screen's text, wrapped to this phone.</div><div class="rtext">${hang(joinRows(screen(s)).trim())}</div>`;
+  if (el.k === h) return;
+  const near = !el.k || el.scrollTop + el.clientHeight >= el.scrollHeight - 30, at = el.scrollTop;
+  el.innerHTML = `<div class="in">${h}</div>`; el.k = h; el.scrollTop = (s.kind === 'shell' && near) || (s.state === 'need' && !s.keysOnly) ? el.scrollHeight : at;
+  /* a long question opens at its start, never past it */
+  const q = $('.rq', el); if (q) el.scrollTop = Math.min(el.scrollTop, q.offsetTop - el.offsetTop);
+}
+function pills(s) {
+  const p = $('#pills'); if (!p) return; let h = '';
+  if (s.view === 'screen' && s.state !== 'need') {
+    if (s.held) h += '<button class="pill l" data-do="unhold">Paused while you select</button>';
+    else if (s.size === 'pc' && !s.dead && live() && s.cols * cell() > $('#term').clientWidth + 8) h += `<button class="pill l" data-do="fit">${IC.fit}Fit to phone</button>`;
+    if (!s.held && !s.stick) h += `<button class="pill" data-do="bottom">${IC.down}Latest</button>`;
+  }
+  if (p.k !== h) { p.innerHTML = h; p.k = h; }
+}
+function dock(s) {
+  const d = $('#dock'); if (!d) return;
+  const asking = s.state === 'need', ta = $('#ta'), ok = live() && !s.dead;
+  d.style.display = asking && !s.keysOnly ? 'none' : ''; $('#more').style.display = s.more ? '' : 'none';
+  $('#mk').setAttribute('aria-expanded', !!s.more); $('#box').classList.toggle('direct', !!s.direct);
+  $('#dir').setAttribute('aria-pressed', !!s.direct); $('#dir').textContent = s.direct ? 'Stop typing directly' : 'Type directly';
+  for (const x of [$('#keys'), $('.comp')]) x.style.display = s.dead ? 'none' : '';
+  $$('#keys button,#more button').forEach(b => { b.disabled = !ok; });
+  ta.placeholder = s.dead ? 'This tab has ended' : s.direct ? 'Keys go straight to ' + s.name : 'To ' + s.name; ta.setAttribute('aria-label', ta.placeholder);
+  $('#send').disabled = !ok || asking || s.direct || !ta.value.trim() || !!st.pend; $('#send').setAttribute('aria-label', 'Send to ' + s.name);
+  let n = '';
+  if (s.dead) n = `<div class="endd"><p>Ended at ${hhmm(s.since)} with code ${s.code}. Its text stays until you close the tab.</p><div class="duo"><button class="btn" data-do="close" ${live() ? '' : 'disabled'}>Close tab…</button><button class="btn" data-do="again" ${live() ? '' : 'disabled'}>Start again</button></div></div>`;
+  else if (st.unsure && st.unsure.id === s.id) n = '<div class="note warn" role="alert"><p>The connection dropped while this was being sent. It may have arrived. Check the screen before you send it again.</p><button data-do="sure">OK</button></div>';
+  else if (!live() && ta.value.trim()) n = '<div class="note"><p>Your text is kept here. It is never sent by itself.</p></div>';
+  else if (asking) n = `<div class="note warn"><p>${PROGRAM[s.kind]} is asking. Send is off, because Enter would pick the marked answer.</p><button data-do="card">Show</button></div>`;
+  else if (st.pend && st.pend.id === s.id && Date.now() - st.pend.at > 400) n = `<div class="note"><p>Sending… ${((Date.now() - st.pend.at) / 1000).toFixed(1)} s</p></div>`;
+  else if (s.flood) n = '<div class="note"><p>Printing fast. You see 2 pictures a second; the PC keeps every line.</p></div>';
+  else if (s.direct) n = '<div class="note"><p>Each key goes at once. There is no Send and no undo.</p></div>';
+  if ($('#note').k !== n) { $('#note').innerHTML = n; $('#note').k = n; }
+  grow();
+}
+function grow() { const ta = $('#ta'); if (!ta || ta.v === ta.value + ta.clientWidth) return; ta.style.height = '0'; ta.style.height = Math.min(132, Math.max(44, ta.scrollHeight)) + 'px'; ta.v = ta.value + ta.clientWidth; }
+
+/* ---- typing ---- */
+const PLAIN = { '“': '"', '”': '"', '„': '"', '‘': "'", '’': "'", '—': '--', '–': '-', '…': '...' };
+const plain = t => t.replace(/[“”„‘’—–…]/g, c => PLAIN[c]);
+function typed(s, e) {
+  const ta = $('#ta');
+  /* Direct: only finished text goes, so a keyboard that builds a syllable in steps is not cut up. */
+  if (s.direct) { if (e.isComposing) return; const v = ta.value; ta.value = ''; if (v) keyText(s, plain(v)); return; }
+  /* iOS turns " into curly quotes and -- into a dash, and a page can't switch that off. One typed
+     character is put back at once. Dictated and pasted text is not touched while it goes in. */
+  if (e.inputType === 'insertText' && e.data && [...e.data].length === 1 && PLAIN[e.data] && !e.isComposing) { const at = ta.selectionStart; ta.setRangeText(PLAIN[e.data], at - 1, at, 'end'); }
+  if (e.inputType === 'insertFromPaste') s.pasted = true;
+  s.draft = ta.value; if (st.unsure && st.unsure.id === s.id) st.unsure = null;
+  dock(s);
+}
+function send(s, enter = true) {
+  const ta = $('#ta'); let t = ta.value.replace(/\s+$/, '');
+  if (!t || !live() || st.pend || Date.now() < s.armAt || (s.state === 'need' && enter)) return;
+  if (!s.pasted) t = plain(t); s.pasted = false;
+  st.pend = { id: s.id, at: Date.now(), t }; ta.value = ''; s.draft = ''; dock(s);
+  later(() => { st.pend = null; if (enter) deliver(s, t); else { s.typed = (s.typed || '') + t; bump(s); toast(`Typed into ${s.name}, without Enter.`); } s.stick = true; refresh(); });
+}
+/* What the PC would do once it has the bytes. If the line drops first, nothing more happens. */
+function later(f) { clearTimeout(st.pt); const g = st.pf; if (g) g(); st.pf = f; st.pt = setTimeout(() => { st.pf = null; if (live()) f(); }, st.slow ? 1600 : 130); }
+function deliver(s, t) {
+  if (s.kind === 'shell') return shellRun(s, (s.typed || '') + t);
+  s.doc.push({ t: 'user', x: t.replace(/\n/g, ' ') });
+  if (s.state === 'work') return bump(s);
+  Object.assign(s, { state: 'work', since: NOW(), t: 0, verb: 'Thinking' }); bump(s);
+  setTimeout(() => { if (s.state === 'work') finish(s, [{ p: `I read: "${cap(t, 120)}"` }, { p: 'This is a demo, so nothing ran. In Kaava the real answer appears here.' }]); }, 5200);
+}
+function finish(s, a) { Object.assign(s, { state: 'done', since: NOW(), answer: a, answered: NOW(), unseen: !(nav.base.v === 'tab' && nav.base.id === s.id) }); s.doc.push({ t: 'say', x: a }); bump(s); say(`${s.name} is done`); refresh(); }
+function shellRun(s, cmd) {
+  s.typed = ''; s.doc.push({ t: 'line', r: [['PS ' + s.cwd + '> ', 'tdim'], [cmd, '']] });
+  const L = (x, c) => s.doc.push({ t: 'line', x, c }), c = cmd.trim();
+  if (!c) { /* only Enter */ }
+  else if (/^git status/.test(c)) { L('On branch main'); L('Changes not staged for commit:'); L('        modified:   src/checkout/form.tsx', 'tre'); L('        modified:   src/checkout/rules.ts', 'tre'); }
+  else if (/^(ls|dir)\b/.test(c)) ['Mode    Length Name', 'd----          src', 'd----          tests', '-a---     1,204 package.json', '-a---     3,310 README.md'].forEach((x, i) => L(x, i ? '' : 'tgr'));
+  else if (/^(cls|clear)$/.test(c)) s.doc = [];
+  else if (/^npm (t|test)/.test(c)) { s.busy = true; s.sub = c; L('> vitest run', 'tdim'); setTimeout(() => { L(' ✓ 214 tests passed (3.1 s)', 'tgr'); s.busy = false; bump(s); refresh(); }, 2600); }
+  else if (/^(ping|python|node|npm)/.test(c)) { s.busy = true; s.flood = true; s.sub = c + ' · printing fast'; }
+  else if (/^exit/.test(c)) { s.dead = true; s.code = 0; s.since = NOW(); }
+  else L(`${c.split(' ')[0]}: this demo knows ls, git status, npm test, ping and exit`, 'tye');
+  bump(s);
+}
+function keyText(s, t) { if (!live() || s.dead) return; for (const c of t) if (c === '\n') { if (s.kind === 'shell') shellRun(s, s.typed || ''); } else s.typed = (s.typed || '') + c; bump(s); s.stick = true; tabFill(); }
+function interrupted(s) { s.state = 'idle'; s.doc.push({ t: 'line', x: '  ⎿  Interrupted. What should it do instead?', c: 'tre' }); }
+function key(s, k) {
+  if (!live() || s.dead) return;
+  if (navigator.vibrate) navigator.vibrate(8);
+  const agent = s.kind !== 'shell'; s.stick = true;
+  if (k === 'ctrlc') {
+    if (agent && Date.now() - (s.cc || 0) < 3000) return sheet('quit', { id: s.id });
+    s.cc = Date.now();
+    return later(() => {
+      if (s.state === 'need') return answer(s, s.q.opts.length - 1);
+      if (agent) { if (s.state === 'work') interrupted(s); }
+      else { if (s.busy) s.doc.push({ t: 'line', x: '^C' }, { t: 'line', x: '' }); s.busy = s.flood = false; s.typed = ''; }
+      bump(s); toast('Ctrl+C sent to ' + s.name); refresh();
+    });
+  }
+  later(() => {
+    if (s.state === 'need') { const n = s.q.opts.length; if (k === 'down') s.q.at = Math.min(n - 1, s.q.at + 1); if (k === 'up') s.q.at = Math.max(0, s.q.at - 1); if (k === 'enter') return answer(s, s.q.at); if (k === 'esc') return answer(s, n - 1); }
+    else if (k === 'esc' && s.state === 'work') interrupted(s);
+    else if (!agent) { if (k === 'enter' && !s.busy) shellRun(s, s.typed || ''); else if (k === '⌫') s.typed = (s.typed || '').slice(0, -1); else if (k.length === 1) s.typed = (s.typed || '') + k; else if (k === '^D') { s.dead = true; s.code = 0; s.since = NOW(); } else if (k === '^L') s.doc = []; }
+    bump(s); refresh();
+  });
+}
+
+/* ---- the question card: the program's own words, read from its screen ---- */
+function drawAsk(s) {
+  const mid = $('#mid'); let card = $('.ask');
+  if (s.state !== 'need' || s.keysOnly) { if (card) card.remove(); mid.classList.remove('asking'); s.askKey = null; s.lastBody = null; return; }
+  const m = s.garble ? null : readMenu(screen(s)), k = (m ? m.body + m.opts.map(o => o.x).join('|') : 'none') + live() + (s.pick ?? '') + ago(s.since) + isLand();
+  if (card && s.askKey === k) return;
+  const moved = s.lastBody && m && s.lastBody !== m.body; if (moved || !card) s.armAt = Date.now() + 500;
+  s.askKey = k; s.lastBody = m && m.body; s.menu = m;
+  if (!card) { card = document.createElement('section'); card.className = 'ask'; }
+  if (isLand()) { if (card.parentNode !== mid) mid.append(card); } else if (card.previousSibling !== mid) mid.after(card);
+  mid.classList.add('asking');
+  const off = !live() || s.pick != null ? 'disabled' : '', who = PROGRAM[s.kind] + ' is asking', at = $('.ab', card) ? $('.ab', card).scrollTop : 0;
+  const body = m
+    ? `${isLand() ? '' : `<div class="qt">${hang(m.body)}</div>`}<div class="cs">${m.opts.map((o, i) => `<button class="ch ${s.pick === i ? 'on' : ''}" data-pick="${i}" ${off}><i>${i + 1}</i><span>${esc(s.pick === i ? 'Choosing: ' + o.x : o.x)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span></button>`).join('')}</div>`
+    : isLand() ? '' : `<div class="qt">${hang(joinRows(screen(s).slice(-18)).trim())}</div>`;
+  const foot = m ? '<button data-do="keysonly">Use the keys instead</button>'
+    : `<p>Kaava can't tell these choices apart, so it shows no buttons for them. Move with the arrows, then Enter.</p><div class="duo">${[['up', '↑', 'Up'], ['down', '↓', 'Down'], ['esc', 'Esc', 'Escape'], ['enter', 'Enter', 'Enter']].map(x => `<button class="btn ${x[0] === 'enter' ? 'gold' : ''}" data-key="${x[0]}" aria-label="${x[2]}" ${off}>${x[1]}</button>`).join('')}</div><button data-do="keysonly">All the keys</button>`;
+  card.setAttribute('aria-label', who);
+  card.innerHTML = `<div class="ah">${mark('need')}<h2>${who}</h2><span class="w">${ago(s.since) === 'now' ? 'just now' : ago(s.since)}</span></div><div class="ab" tabindex="0">${body}</div><div class="fold" hidden>More below</div><div class="af">${foot}</div>`;
+  const ab = $('.ab', card), fold = $('.fold', card), look = () => { const under = ab.scrollHeight - ab.scrollTop - ab.clientHeight > 12, over = !m && ab.scrollTop > 12; fold.hidden = !under && !over; fold.textContent = under ? 'More below' : 'More above'; };
+  ab.scrollTop = !m && !at ? ab.scrollHeight : moved ? 0 : at; ab.addEventListener('scroll', look, { passive: true }); look(); requestAnimationFrame(look);
+  if (moved) toast('The question changed. Read it again.');
+  if (s.pick == null) say(`${who}. ${m ? cap(m.body, 200) : ''}`);
+}
+/* Arrows to the row; the screen says that row is now marked; only then Enter. */
+function pick(s, i) {
+  if (!live() || Date.now() < s.armAt || s.pick != null || !s.menu) return;
+  const now = readMenu(screen(s)); if (!now || now.body !== s.menu.body) return tabFill();
+  s.pick = i; tabFill();
+  const step = () => {
+    if (!live() || !s.q) { s.pick = null; return tabFill(); }
+    const m = readMenu(screen(s)); if (!m || m.body !== s.menu.body) { s.pick = null; return tabFill(); }
+    if (m.at === i) { s.pick = null; return answer(s, i); }
+    s.q.at += Math.sign(i - m.at); bump(s); setTimeout(step, st.slow ? 700 : 110);
+  };
+  setTimeout(step, st.slow ? 700 : 130);
+}
+function answer(s, i) {
+  const q = s.q, o = q.opts[i][0], no = /^No/.test(o), cx = s.kind === 'codex';
+  Object.assign(s, { keysOnly: false, q: null, since: NOW(), t: 0, verb: 'Working', view: 'screen' });
+  if (no) { s.doc.push({ t: 'line', x: '  ⎿  You said no. What should it do instead?', c: 'tre' }); s.state = 'idle'; }
+  else {
+    const cmd = (q.body.find(l => /^(\$ )?(npm|cargo|git|rm)/.test(l)) || q.body[0]).replace('$ ', ''), b = cx ? { t: 'run', a: cmd } : { t: 'tool', n: 'Bash', a: cmd };
+    s.state = 'work'; s.doc.push(b);
+    setTimeout(() => { b.out = cx ? ['Packaged 48 files, 212.4KiB', 'warning: aborting upload due to dry run'] : ['added 1 package in 2s']; bump(s); refresh(); }, 1500);
+    setTimeout(() => s.state === 'work' && finish(s, cx ? [{ p: 'The dry run is clean. The package holds 48 files and nothing unexpected.' }, { p: 'Version 1.4.0 is ready to publish. I have not published it.' }] : [{ p: 'The form and the server now share `rules.ts`. All 61 checkout tests pass.' }, { p: 'I kept the error texts as they were, so nothing changes for someone filling in the form.' }]), 9000);
+  }
+  bump(s); const nx = needs()[0]; refresh();
+  toast(no ? `Said no. Type what ${PROGRAM[s.kind]} should do instead.` : `Answered: ${cap(o, 34)}`, nx ? ['Next question', () => openTab(nx.id)] : null);
+  setTimeout(() => autoFit(s), 900);
+}
+
+/* ---- sheets ---- */
+function sheet(k, o = {}) { nav.push({ sheet: k, ...o }); }
+const shut = () => { if (nav.top.sheet) nav.pop(); };
+let sheetKey = '';
+function drawSheet() {
+  const t = nav.top, h = $('#sheets'), k = t.sheet ? JSON.stringify(t) : ''; if (k === sheetKey) return;
+  const first = !h.innerHTML; sheetKey = k; $('#view').inert = !!t.sheet;
+  if (!t.sheet) { h.innerHTML = ''; return; }
+  const [title, body, cls = ''] = SHEETS[t.sheet](t);
+  h.innerHTML = `<div class="shade" data-do="shut"></div><div class="sheet ${first ? 'in' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1"><div class="sh"><h2>${esc(title)}</h2><button class="ib" data-do="shut" aria-label="Close this panel">${IC.x}</button></div><div class="sb ${cls}">${body}</div></div>`;
+  if (first) $('.sheet').focus({ preventScroll: true });
+}
+const opt = (name, cur, list) => `<div class="opts" role="group">${list.map(([v, l]) => `<button data-opt="${name}" data-v="${v}" aria-pressed="${v === cur}">${l}</button>`).join('')}</div>`;
+const SIZES = '<div class="opts"><button data-do="fs-" aria-label="Smaller text">A−</button><button data-do="fs+" class="big" aria-label="Larger text">A+</button></div>';
+const SHEETS = {
+  tabs: () => { const cur = nav.base.id; return ['Tabs', [...needs(), ...order().filter(s => s.state !== 'need')].map(s => tabRow(s, `${s.project} · ${saying(s)}`, s.id === cur)).join('') + `<div class="pad1"><button class="btn full1" data-do="new">${IC.plus}New tab</button></div>`, 'flush']; },
+  new: t => ['New tab', `<div class="fld">Project</div><div class="chips">${PROJECTS.map(p => `<button data-opt="proj" data-v="${p}" aria-pressed="${p === t.p}">${p}</button>`).join('')}</div><div class="fld">Start</div><div class="kind">${[['shell', 'Shell', 'PowerShell in this project\'s folder'], ['claude', 'Claude', 'Runs claude'], ['codex', 'Codex', 'Runs codex']].map(([k, n, d]) => `<button class="btn" data-start="${k}" ${live() ? '' : 'disabled'}><span>${n}<small>${d}</small></span></button>`).join('')}</div>${live() ? '' : '<p class="gap">Not connected, so nothing can be started.</p>'}`],
+  menu: t => { const s = by(t.id); return [s.name, `<div class="fld">Size</div>${opt('size', s.size, [['phone', 'Phone size'], ['pc', `PC size, ${s.pc[0]} wide`]])}<div class="fld">Text size</div>${SIZES}<div class="fld">Copy</div><div class="duo"><button class="btn" data-copy="answer" ${s.answer ? '' : 'disabled'}>Last answer</button><button class="btn" data-copy="screen">Screen</button></div><div class="fld">Tab</div><button class="btn bad full1" data-do="close">Close tab…</button><div class="fld">Prototype only</div><button class="btn full1" data-do="demo">Demo controls</button>`]; },
+  close: t => { const s = by(t.id); return [`Close ${s.name}?`, `<p>${s.dead ? 'It has already ended. Closing removes its text.' : s.state === 'work' || s.busy ? `<b>${s.kind === 'shell' ? esc(s.sub.split(' ·')[0]) : PROGRAM[s.kind]} is still running.</b> Closing ends it on the PC.` : 'Closing ends its program on the PC.'} It is in ${esc(s.project)}.</p><div class="stack"><button class="btn bad" data-do="closeyes">Close ${esc(s.name)}</button><button class="btn" data-do="shut">Keep it open</button></div>`]; },
+  quit: t => ['Send Ctrl+C again?', `<p>The first Ctrl+C was sent. A second one can make ${PROGRAM[by(t.id).kind]} exit.</p><div class="stack"><button class="btn bad" data-do="quityes">Send it again</button><button class="btn" data-do="shut">Don't send</button></div>`],
+  link: t => { const loc = /localhost|127\.0\.0\.1/.test(t.u); return ['Open this link?', `<p class="url">${esc(t.u)}</p>${loc ? '<p>This address is on the PC. It won\'t open on your phone.</p>' : ''}<div class="stack">${loc ? '' : '<button class="btn gold" data-do="shut">Open in the browser</button>'}<button class="btn" data-copy="url">Copy link</button></div>`]; },
+  why: () => ['Can\'t reach the PC', '<p>Check these in order.</p><ol class="ck"><li><b>Tailscale is off on this phone.</b> Open the Tailscale app and connect.</li><li><b>The phone has no internet.</b></li><li><b>The PC is asleep or off.</b> It can\'t be woken from here.</li><li><b>Kaava Remote was turned off on the PC.</b></li></ol><p>If the PC is on, your tabs keep running there.</p><div class="stack"><button class="btn gold" data-do="retry">Try now</button></div>'],
+  demo: () => ['Demo controls', demoGrid()],
+};
+function toast(t, act) {
+  clearTimeout(st.tt); const el = $('#toast'); st.tact = act && act[1];
+  el.innerHTML = `<div class="toast" role="status"><span>${esc(t)}</span>${act ? `<button data-do="tact">${act[0]}</button>` : ''}</div>`;
+  place(); st.tt = setTimeout(() => { el.innerHTML = ''; }, act ? 9000 : 4200);
+}
+function place() { const t = $('.toast'); if (!t) return; const e = [$('.ask'), $('#dock'), $('.hfoot')].find(x => x && x.offsetHeight && !(x.classList.contains('ask') && app.classList.contains('land'))); t.style.bottom = (e ? app.getBoundingClientRect().bottom - e.getBoundingClientRect().top + 10 : 24) + 'px'; }
+
+/* ---- settings on the phone ---- */
+function settings(h) {
+  const sw = (k, on, t, d) => `<button class="li" role="switch" aria-checked="${on}" data-sw="${k}"><span class="t">${t}<small>${d}</small></span><span class="sw"></span></button>`;
+  h.innerHTML = `<header class="thead"><button class="back" data-do="back" aria-label="Back">${IC.back}</button><div class="title"><h1 class="n">Settings</h1></div></header><main class="scroll set">
+  <h2 class="sec">When I open a tab</h2><div class="in16">${opt('policy', st.policy, [['auto', 'Automatic'], ['pc', 'PC size'], ['phone', 'Phone size']])}<p>${{ auto: 'Fits a tab to this phone when nobody has used the PC for 5 minutes. Otherwise the tab keeps the PC\'s width.', pc: 'Keeps the PC\'s width. You can still fit one tab at a time.', phone: 'Always fits the tab to this phone, even while someone is at the PC. The PC shows it narrow too.' }[st.policy]}</p></div>
+  <h2 class="sec">Text size</h2><div class="in16">${SIZES}</div>
+  ${sw('alerts', st.alerts, 'Alerts', 'When a tab needs you, finishes or fails. The lock screen names the project, never a command.')}
+  ${sw('pin', st.pin, 'Ask for a PIN', 'After the app has been closed for 5 minutes. The PC checks it. Five wrong tries lock this phone out until you allow it at the PC.')}
+  <div class="li"><span class="t">Studio PC<small>Paired 2 March · through Tailscale</small></span><button class="btn" data-do="unpair">Unpair…</button></div>
+  <div class="li"><span class="t">Demo<small>First run, a lost connection and more</small></span><button class="btn" data-do="demo">Open</button></div></main>`;
+}
+
+/* ---- first run on an iPhone: install, then pair inside the installed app, then alerts ---- */
+const PAIR = [
+  '<h1>Put Kaava on your Home Screen first</h1><p>Alerts work only from there. It also keeps its own storage, apart from Safari, so if you pair here you would have to pair again.</p><ol><li>Tap <b>Share</b> in Safari. It may be behind the <b>⋯</b> button.</li><li>Tap <b>Add to Home Screen</b>.</li><li>Leave <b>Open as Web App</b> on and tap <b>Add</b>.</li><li>Open <b>Kaava</b> from your Home Screen.</li></ol><div class="sp"></div><button class="btn gold" data-pair="1">Demo: I opened it from there</button>',
+  '<h1>Pair with your PC</h1><p>On the PC, press <b>Next</b>. Type the code it shows, or scan it.</p><label for="pcode" class="sr">Code from the PC</label><input id="pcode" placeholder="K7QF-2M9DX4" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false" maxlength="12"><div class="stack"><button class="btn gold" data-pair="2">Pair</button><button class="btn" data-pair="2">Scan the code</button></div><div class="sp"></div><p>Scan with this button, not with the Camera app. The Camera app would open Safari.</p>',
+  '<h1>Same six digits on the PC?</h1><p>If they match, press <b>Pair</b> on the PC. If they don\'t, press <b>Cancel</b> there.</p><div class="sas" role="text" aria-label="4 8 2 9 1 7">482 917</div><div class="sp"></div><button class="btn gold" data-pair="3">Demo: the PC says Paired</button>',
+  '<h1>Get told when a tab needs you</h1><p>Your iPhone asks once. An alert names the project and nothing else:</p><div class="ntf"><span class="ic">K</span><span><b>Kaava</b><span>shop needs you</span></span></div><div class="sp"></div><div class="stack"><button class="btn gold" data-pair="done">Turn on alerts</button><button class="btn" data-pair="done">Not now</button></div>',
+];
+function pair(h, b) { h.innerHTML = `<main class="full">${PAIR[b.n - 1]}</main>`; }
+function pinView(h) { st.pinv = ''; h.innerHTML = `<main class="full mid"><h1>Enter your PIN</h1><p id="pmsg" role="status">Demo PIN: 123456</p><div class="dots" id="dots" aria-hidden="true">${'<i></i>'.repeat(6)}</div><div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-pin="${n}">${n}</button>`).join('')}<span></span><button data-pin="0">0</button><button data-pin="x" aria-label="Delete">⌫</button></div></main>`; }
+function pinKey(k) {
+  st.pinv = k === 'x' ? st.pinv.slice(0, -1) : (st.pinv + k).slice(0, 6);
+  const dots = () => $$('#dots i').forEach((d, i) => d.classList.toggle('f', i < st.pinv.length)); dots();
+  if (st.pinv.length < 6) return;
+  if (st.pinv === '123456') { const g = st.after; st.after = null; nav.reset({ v: 'home' }); if (g) openTab(g); }
+  else { st.pinv = ''; $('#pmsg').textContent = 'Wrong PIN. 4 tries left.'; setTimeout(dots, 150); }
+}
+function lock(h) { const s = needs()[0] || by(1); h.innerHTML = `<main class="lock"><div class="clk">${hhmm(NOW())}</div><div class="dt">Monday 2 March</div><button class="ntf" data-ntf="${s.id}"><span class="ic">K</span><span><b>Kaava</b><span>${s.project} needs you</span></span><em>now</em></button></main>`; }
+
+/* ---- taps ---- */
+document.addEventListener('mousedown', e => { if (e.target.closest('.keys,.more,.comp button')) e.preventDefault(); }); // keeps the keyboard up
+const DO = {
+  back: () => nav.back(), shut: () => shut(), settings: () => nav.push({ v: 'set' }), why: () => sheet('why'), demo: () => { shut(); sheet('demo'); },
+  tabs: () => { if (Date.now() - swiped > 300) sheet('tabs'); }, menu: s => sheet('menu', { id: s.id }),
+  new: s => { shut(); sheet('new', { p: s ? s.project : PROJECTS[0] }); },
+  more: s => { s.more = !s.more; if (s.more) $('#ta').blur(); dock(s); sizeUp(); },
+  send: s => send(s), insert: s => send(s, false),
+  direct: s => { s.direct = !s.direct; s.more = false; $('#ta').value = s.direct ? '' : s.draft; dock(s); $('#ta').focus({ preventScroll: true }); },
+  fit: s => fit(s), bottom: s => { s.stick = true; $('#term').scrollTop = 1e7; pills(s); }, unhold: () => { getSelection().removeAllRanges(); tabFill(); },
+  keysonly: s => { s.keysOnly = true; s.view = 'screen'; tabFill(true); }, card: s => { s.keysOnly = false; tabFill(true); },
+  close: s => { shut(); sheet('close', { id: s.id }); },
+  closeyes: s => { shut(); st.sessions = st.sessions.filter(q => q !== s); nav.stack = [{ v: 'home' }]; paint(); toast(`Closed ${s.name}.`); },
+  quityes: s => { shut(); Object.assign(s, { dead: true, code: 0, state: 'idle', since: NOW() }); bump(s); tabFill(true); },
+  again: s => { s.dead = false; s.state = 'idle'; s.doc.push({ t: 'line', x: '' }); bump(s); tabFill(true); }, sure: s => { st.unsure = null; dock(s); },
+  'fs+': () => { st.fsi = Math.min(5, st.fsi + 1); st.rsi = Math.min(4, st.rsi + 1); sizes(); }, 'fs-': () => { st.fsi = Math.max(0, st.fsi - 1); st.rsi = Math.max(0, st.rsi - 1); sizes(); },
+  retry: () => { shut(); setTimeout(() => demo('live'), 500); }, tact: () => { const f = st.tact; $('#toast').innerHTML = ''; f && f(); }, unpair: () => toast('Demo: nothing to unpair.'),
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('button,a,.shade'); if (!b || b.disabled) return;
+  const d = b.dataset, s = nav.base.v === 'tab' ? by(nav.base.id) : null;
+  if (d.url) { e.preventDefault(); return sheet('link', { u: d.url }); }
+  if (d.key) { b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 140); return key(s, d.key); }
+  if (d.pick) return pick(s, +d.pick);
+  if (d.tab) { shut(); return openTab(+d.tab); }
+  if (d.seg) { s.view = d.seg; if (d.seg === 'screen') s.stick = true; tabFill(d.seg === 'screen'); return autoFit(s); }
+  if (d.new) return sheet('new', { p: d.new });
+  if (d.start) { const p = nav.top.p; shut(); return startTab(p, d.start); }
+  if (d.opt === 'proj') { nav.top.p = d.v; return drawSheet(); }
+  if (d.opt === 'size') { shut(); return d.v === 'phone' ? fit(s) : unfit(s, 'Back to the PC\'s size.'); }
+  if (d.opt === 'policy') { st.policy = d.v; shown = ''; return paint(); }
+  if (d.sw) { st[d.sw] = !st[d.sw]; shown = ''; return paint(); }
+  if (d.pair) return d.pair === 'done' ? nav.reset({ v: 'home' }) : nav.swap({ v: 'pair', n: +d.pair + 1 });
+  if (d.pin) return pinKey(d.pin);
+  if (d.ntf) { if (st.pin) { st.after = +d.ntf; return nav.reset({ v: 'pin' }); } nav.reset({ v: 'home' }); return openTab(+d.ntf); }
+  if (d.copy) {
+    const t = d.copy === 'url' ? nav.top.u : d.copy === 'screen' ? screen(s).map(r => text(r).trimEnd()).join('\n') : s.answer.map(p => p.h || p.p || p.pre || (p.ul || p.ol).map(x => '- ' + x).join('\n')).join('\n\n');
+    shut(); return (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied.'), () => toast('Copying was refused. Press and hold the text instead.'));
+  }
+  if (d.demo) return demo(d.demo);
+  if (DO[d.do]) DO[d.do](s);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && nav.top.sheet) return shut();
+  const s = nav.base.v === 'tab' && by(nav.base.id); if (!s || e.target.id !== 'ta') return;
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return send(s);
+  const k = s.direct && !e.isComposing && { Enter: 'enter', Backspace: '⌫', Escape: 'esc', Tab: 'tab', ArrowUp: 'up', ArrowDown: 'down' }[e.key]; if (k) { e.preventDefault(); key(s, k); }
+});
+document.addEventListener('selectionchange', () => { const s = nav.base.v === 'tab' && by(nav.base.id); if (s && s.held && getSelection().isCollapsed) tabFill(); });
+function sizes() {
+  for (const [k, v] of [['fs', FS[st.fsi][0]], ['lh', FS[st.fsi][1]], ['rs', RS[st.rsi]]]) app.style.setProperty('--' + k, v + 'px');
+  const s = nav.base.v === 'tab' && $('#mid') && by(nav.base.id); if (s) { if (s.size === 'phone') fit(s, true); else tabFill(true); }
+}
+function startTab(p, kind) {
+  const id = Math.max(...st.sessions.map(s => s.id)) + 1, cwd = p === 'homelab' ? 'D:\\homelab' : 'C:\\work\\' + p, sh = kind === 'shell';
+  st.sessions.push(S(id, p, null, sh ? 'PowerShell' : PROGRAM[kind], kind, { cwd, size: 'phone', cols: Math.floor((app.clientWidth - 16) / cell()), doc: sh ? [] : [{ t: 'line', x: PROGRAM[kind] + ' in ' + cwd, c: 'tye' }, { t: 'line', x: '' }] }));
+  openTab(id); by(id).armAt = 0;
+  $('#ta').focus({ preventScroll: true }); // inside the tap: iOS opens the keyboard for nothing else
+}
+
+/* ---- the clock: one step every 250 ms ---- */
+const refresh = () => { if (nav.base.v === 'home') homeFill(); else if (nav.base.v === 'tab') tabFill(); };
+let n = 0;
+setInterval(() => {
+  n++; if (!live()) return; clock.now += 1 / 240;
+  for (const s of st.sessions) {
+    if (s.state === 'work') { s.t += .25; if (n % 4 === 0) bump(s); const list = STEPS[s.id]; if (list && n % 22 === 0) { s.doc.push({ ...list[s.step++ % list.length] }); if (s.doc.length > 60) s.doc.splice(3, 1); bump(s); } }
+    if (s.flood && n % 2 === 0) { for (let i = 0; i < 40; i++) { s.k = (s.k || 0) + 1; s.doc.push({ t: 'line', x: `${String(s.k).padStart(6)}  note-${(s.k * 7919 % 99991).toString(16).padStart(5, '0')}.md  imported  ${(s.k * 37 % 900) + 80} B` }); } s.doc.splice(1, Math.max(0, s.doc.length - 220)); bump(s); }
+  }
+  refresh();
+}, 250);
+
+/* ---- the visible viewport: iOS shrinks it for the keyboard, and may shift it ---- */
+const vv = window.visualViewport; let fullH = innerHeight, lastW = innerWidth;
+const framed = () => document.body.classList.contains('framed');
+function sizeUp() {
+  if (!framed() && vv) {
+    app.style.setProperty('--vvh', vv.height + 'px'); app.style.setProperty('--vvt', vv.offsetTop + 'px');
+    if (vv.height > fullH || Math.abs(innerWidth - lastW) > 40) fullH = vv.height; lastW = innerWidth;
+  } else fullH = app.clientHeight;
+  app.classList.toggle('kbopen', app.classList.contains('simkb') || (!framed() && vv && fullH - vv.height > 120));
+  const seen = app.clientHeight - (parseFloat(getComputedStyle(app).getPropertyValue('--kb')) || 0) * app.classList.contains('simkb'); app.classList.toggle('short', seen < 420);
+  const land = app.clientWidth > 560 && fullH < 520, s = nav.base.v === 'tab' && $('#mid') && by(nav.base.id);
+  if (land !== app.classList.contains('land')) { app.classList.toggle('land', land); if (s) { s.askKey = null; if ($('.ask')) $('.ask').remove(); if (s.size === 'phone') fit(s, true); else tabFill(true); } }
+  if (s && s.stick) requestAnimationFrame(() => { const t = $('#term'); if (t) t.scrollTop = t.scrollHeight; place(); });
+}
+/* A known iOS fault: after the keyboard closes the height can stay short. Ask again a little later. */
+function kb(on) {
+  if (framed()) { app.style.setProperty('--kb', '380px'); app.classList.toggle('simkb', on); }
+  sizeUp(); setTimeout(sizeUp, 350); if (!on) setTimeout(() => { if (!framed()) scrollTo(0, 0); sizeUp(); }, 600);
+}
+function frame() {
+  const f = innerWidth >= 900 && innerHeight >= 600; document.body.classList.toggle('framed', f); app.classList.toggle('sim', f);
+  if (f) { app.style.setProperty('--sat', '47px'); app.style.setProperty('--sab', '34px'); }
+  sizeUp();
+}
+if (vv) { vv.addEventListener('resize', sizeUp); vv.addEventListener('scroll', sizeUp); }
+addEventListener('resize', frame);
+/* Dynamic Type: the size iOS gives its own body text, against its usual 17 px. Capped at 1.35 for
+   the controls, so the keys still fit; the reading text follows it further. */
+function dynamicType() {
+  const v = parseFloat(getComputedStyle($('#dyn')).fontSize) || 17, k = CSS.supports('font', '-apple-system-body') ? v / 17 : 1;
+  document.documentElement.style.fontSize = 16 * Math.min(1.35, Math.max(.9, k)) + 'px'; st.rsi = k > 1.7 ? 4 : k > 1.35 ? 3 : k > 1.12 ? 2 : 1;
+}
+
+/* ===== 5. Demo controls (not part of the design) ===== */
+const DEMO = [['lock', 'Alert on the lock screen'], ['pair', 'First run on an iPhone'], ['lost', 'Lose the connection'], ['lost5', 'Lose it in 5 seconds'], ['live', 'Reconnect'], ['asleep', 'PC goes to sleep'], ['slow', 'Slow network'], ['pcbusy', 'Someone is at the PC'], ['garble', 'A question it can\'t read'], ['swapq', 'The question changes'], ['pinnow', 'PIN screen'], ['reset', 'Start over']];
+const demoGrid = () => `<div class="dgrid">${DEMO.map(([k, l]) => `<button data-demo="${k}" ${{ slow: 1, pcbusy: 1 }[k] ? `aria-pressed="${k === 'slow' ? st.slow : st.pcBusy}"` : ''}>${l}</button>`).join('')}</div>`;
+function demo(k) {
+  shut(); if (k === 'lost5') { setTimeout(() => demo('lost'), 5000); return toast('Start typing. The connection drops in 5 seconds.'); }
+  const s = nav.base.v === 'tab' ? by(nav.base.id) : null, ask = needs()[0];
+  if ((k === 'lost' || k === 'asleep') && live()) {
+    st.conn = k; st.at = NOW(); $('#toast').innerHTML = ''; clearTimeout(st.pt); st.pf = null;
+    if (st.pend) { const p = st.pend, x = by(p.id); st.pend = null; x.draft = p.t; if (s === x) $('#ta').value = p.t; st.unsure = { id: p.id }; }
+    st.sessions.forEach(x => { x.pick = null; });
+  }
+  if (k === 'live' && !live()) { st.conn = 'live'; if (s) s.stick = true; toast('Connected again.'); }
+  if (k === 'slow') st.slow = !st.slow;
+  if (k === 'pcbusy') { st.pcBusy = !st.pcBusy; if (st.pcBusy) { st.sessions.forEach(x => { if (x.size === 'phone') { x.size = 'pc'; x.cols = x.pc[0]; bump(x); } }); if (s) { tabFill(true); toast('This tab was used on the PC, so it has the PC\'s size again.'); } } }
+  if (k === 'lock') { if (!ask) st.sessions = fresh(); st.conn = 'live'; return nav.reset({ v: 'lock' }); }
+  if (k === 'pair') return nav.reset({ v: 'pair', n: 1 });
+  if (k === 'pinnow') return nav.reset({ v: 'pin' });
+  if (k === 'garble' || k === 'swapq') {
+    const x = s && s.q ? s : ask; if (!x) return toast('Nothing is asking now. Use Start over first.');
+    if (k === 'garble') { x.garble = !x.garble; x.askKey = null; } else { x.q = { ...x.q, body: ['rm -r node_modules && npm install', 'Install again from nothing'], at: 0, opts: [['Yes'], [`No, and tell ${PROGRAM[x.kind]} what to do differently (esc)`]] }; bump(x); }
+    if (s !== x) openTab(x.id);
+  }
+  if (k === 'reset') { Object.assign(st, { conn: 'live', sessions: fresh(), pend: null, unsure: null, slow: false, pcBusy: false, pin: false }); shown = ''; nav.reset({ v: 'home' }); }
+  $('#dg').innerHTML = demoGrid(); refresh(); pcPane();
+}
+function pcPane() {
+  const el = $('#pc'); if (!el) return; const s = nav.base.v === 'tab' && by(nav.base.id);
+  el.innerHTML = s ? `<div class="pcw"><div class="a">${esc(s.name)}</div><div class="b"><i style="width:${s.size === 'phone' ? Math.round(100 * s.cols / 148) : 100}%"></i></div><div class="c">${s.size === 'phone' ? `Phone connected. This tab is ${s.cols} wide for it. Click or type here and it's yours again.` : 'Phone connected.'}</div></div>` : '<div class="pcw"><div class="c">Phone connected.</div></div>';
+}
+window.kaava = { st, nav, openTab, demo, fit, unfit, by, screen, readMenu, frame, sizeUp, sheet, shut, sizes, refresh, by_: by,
+  safe(t, b, l = 0, r = 0) { for (const [k, v] of [['sat', t], ['sab', b], ['sal', l], ['sar', r]]) app.style.setProperty('--' + k, v + 'px'); app.classList.toggle('sim', t > 40); },
+  simkb(h) { app.style.setProperty('--kb', h + 'px'); app.classList.toggle('simkb', h > 0); sizeUp(); } };
+$('#fkb').innerHTML = '<p><span>⌃ &nbsp; ⌄</span><span>Done</span></p>' + ['qwertyuiop', 'asdfghjkl', '⇧zxcvbnm⌫'].map(r => `<div>${[...r].map(c => `<u>${c}</u>`).join('')}</div>`).join('') + '<div><u class="m">123</u><u class="w">space</u><u class="m">return</u></div>';
+$('#dg').innerHTML = demoGrid();
+dynamicType(); sizes(); frame(); paint(); pcPane();
+</script>
+</body>
+</html>
