@@ -16,7 +16,7 @@ fn entries(side: &str) -> Vec<(String, Value)> {
 fn client(name: &str) -> ClientMsg {
     match name {
         "conversations" => ClientMsg::Conversations { cwd: r"C:\Work\Shop".into() },
-        "resume_in" => ClientMsg::ResumeIn { cwd: r"C:\Work\Shop".into(), conversation: A.into(), mode: ResumeMode::Resume, cols: 120, rows: 30 },
+        "resume_in" => ClientMsg::ResumeIn { cwd: r"C:\Work\Shop".into(), conversation: A.into(), mode: ResumeMode::Resume, cols: 120, rows: 30, agent: None },
         "resume_agent_conversation" => ClientMsg::ResumeAgent { session_id: 4, mode: ResumeMode::Resume, folder: None, profile: None, conversation: Some(A.into()) },
         other => panic!("fixture entry {other:?} has no expected value"),
     }

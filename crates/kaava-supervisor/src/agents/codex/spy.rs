@@ -1,0 +1,293 @@
+//! Codex's Spy (2026-12-20, the adapters plan, Task C3 cut to the agents card's line): for each
+//! linked Codex tab, its rollout read as it grows, read-only, by the neutral tailer and Codex's own
+//! records ([`super::records`]), and the call it runs now told as a [`SpyState`] (its lead's `tool`
+//! and `tools`; Codex has no children Kaava reads).
+//!
+//! - **What is read:** only the linked conversation's rollout (`rollout::find`), from where the last
+//!   read stopped. Never its first read's whole history again: the first read of a tab's rollout
+//!   counts its calls and keeps only one still open.
+//! - **When:** one thread for every Codex tab. It sleeps while none works; while one works or waits
+//!   for its user (its own report, OSC 7501: [`CodexSpy::phase`]), it looks at that rollout's size
+//!   every [`EVERY`] and reads only when it grew. A turn's end reads once more, then nothing runs.
+//! - **Told:** through `publish`, only on a change (the call now, or the count).
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, Weak},
+    time::Duration,
+};
+
+use kaava_ipc::{SessionId, SpyState, ToolNow};
+
+use crate::agents::{
+    record::Event,
+    tail::{Look, Tail},
+};
+
+/// How often a working tab's rollout is looked at.
+pub const EVERY: Duration = Duration::from_secs(1);
+
+/// Where a tab's state goes (the Spy's hub, to every `watch_spy` connection).
+pub type Publish = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
+
+struct Tab {
+    home: PathBuf,
+    conv: String,
+    /// Its rollout, once found.
+    tail: Option<Tail>,
+    /// Calls made and not answered yet, in order (call id, what it is).
+    open: Vec<(String, ToolNow)>,
+    tools: u32,
+    /// Working or waiting for its user: looked at every [`EVERY`].
+    active: bool,
+    /// One more read is owed (its turn ended, or it was just linked).
+    owed: bool,
+    last: Option<SpyState>,
+}
+
+#[derive(Default)]
+struct State {
+    tabs: HashMap<SessionId, Tab>,
+    halted: bool,
+}
+
+pub struct CodexSpy {
+    state: Mutex<State>,
+    wake: Condvar,
+    publish: Publish,
+}
+
+impl CodexSpy {
+    pub fn new(publish: Publish) -> Arc<Self> {
+        let spy = Arc::new(Self { state: Mutex::new(State::default()), wake: Condvar::new(), publish });
+        let me = Arc::downgrade(&spy);
+        let _ = std::thread::Builder::new().name("codex-spy".into()).spawn(move || run(&me));
+        spy
+    }
+
+    /// Tab `id` is linked to Codex conversation `conv` of home `home`: followed from now on (a new
+    /// conversation, `/new`: from its own rollout).
+    pub fn linked(&self, id: SessionId, home: &Path, conv: &str) {
+        let mut s = self.state.lock().unwrap();
+        if s.tabs.get(&id).is_some_and(|t| t.conv == conv) {
+            return;
+        }
+        let active = s.tabs.get(&id).is_some_and(|t| t.active);
+        s.tabs.insert(id, Tab { home: home.to_path_buf(), conv: conv.to_string(), tail: None, open: Vec::new(), tools: 0, active, owed: true, last: None });
+        self.wake.notify_all();
+    }
+
+    /// Tab `id`'s phase, by Codex's own report: `busy` while it works or waits for its user.
+    pub fn phase(&self, id: SessionId, busy: bool) {
+        let mut s = self.state.lock().unwrap();
+        if let Some(t) = s.tabs.get_mut(&id) {
+            if t.active && !busy {
+                t.owed = true; // its turn's end: the last calls' results
+            }
+            t.active = busy;
+            self.wake.notify_all();
+        }
+    }
+
+    /// Tab `id`'s Codex ended (its process, or it left the shell): no call runs now; not followed.
+    pub fn ended(&self, id: SessionId) {
+        let gone = self.state.lock().unwrap().tabs.remove(&id);
+        if let Some(t) = gone
+            && t.last.as_ref().is_some_and(|l| l.lead.tool.is_some())
+        {
+            let mut done = t.last.unwrap_or_default();
+            done.lead.tool = None;
+            (self.publish)(id, done);
+        }
+    }
+
+    /// Tabs followed (a test's).
+    pub fn tabs(&self) -> usize {
+        self.state.lock().unwrap().tabs.len()
+    }
+
+    pub fn halt(&self) {
+        self.state.lock().unwrap().halted = true;
+        self.wake.notify_all();
+    }
+}
+
+impl Drop for CodexSpy {
+    fn drop(&mut self) {
+        self.state.get_mut().map(|s| s.halted = true).ok();
+        self.wake.notify_all();
+    }
+}
+
+fn run(me: &Weak<CodexSpy>) {
+    loop {
+        let Some(spy) = me.upgrade() else { return };
+        let mut s = spy.state.lock().unwrap();
+        if s.halted {
+            return;
+        }
+        let due: Vec<SessionId> = s.tabs.iter().filter(|(_, t)| t.active || t.owed).map(|(id, _)| *id).collect();
+        if due.is_empty() {
+            // Nothing works: asleep until a phase or a link wakes it (or the hub goes).
+            drop(spy.wake.wait_timeout(s, Duration::from_secs(60)).unwrap());
+            continue;
+        }
+        let mut out = Vec::new();
+        for id in due {
+            if let Some(t) = s.tabs.get_mut(&id)
+                && let Some(state) = read(t)
+            {
+                out.push((id, state));
+            }
+        }
+        drop(s);
+        for (id, state) in out {
+            (spy.publish)(id, state);
+        }
+        let s = spy.state.lock().unwrap();
+        drop(spy.wake.wait_timeout(s, EVERY).unwrap());
+    }
+}
+
+/// Reads tab `t`'s rollout if it grew; its new state if that changed.
+fn read(t: &mut Tab) -> Option<SpyState> {
+    t.owed = false;
+    if t.tail.is_none() {
+        let path = super::rollout::find(&t.home, &t.conv)?;
+        t.tail = Some(Tail::with_parser(path, Box::new(super::records::CodexRecords::new())));
+    }
+    let tail = t.tail.as_mut()?;
+    match tail.look() {
+        Look::Same => return None,
+        Look::Gone => {
+            t.tail = None; // moved or not written yet: found again next time
+            return None;
+        }
+        Look::Changed(_) => {}
+    }
+    let batch = tail.read().ok()?;
+    if batch.restarted {
+        t.open.clear();
+        t.tools = 0;
+    }
+    apply(t, &batch.events);
+    let mut state = SpyState::default();
+    state.lead.tool = t.open.last().map(|(_, now)| now.clone());
+    state.lead.tools = t.tools;
+    if t.last.as_ref() == Some(&state) {
+        return None;
+    }
+    t.last = Some(state.clone());
+    Some(state)
+}
+
+/// Events into the open calls and the count. A call that an interrupt left unanswered stays open
+/// until the turn's end clears it ([`CodexSpy::phase`] owes a read; a call older than the newest
+/// answered one is done).
+fn apply(t: &mut Tab, events: &[Event]) {
+    for e in events {
+        match e {
+            Event::ToolUse { id, name, target, at, .. } => {
+                t.tools += 1;
+                t.open.push((id.clone(), ToolNow { name: name.clone(), target: target.clone(), since: at.unwrap_or(0), waiting: None }));
+            }
+            Event::ToolResult { id, .. } => {
+                if let Some(i) = t.open.iter().position(|(c, _)| c == id) {
+                    // Answered: it, and any call before it that was never answered, are done.
+                    t.open.drain(..=i);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !t.active {
+        t.open.clear(); // at its prompt nothing runs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab() -> Tab {
+        Tab { home: PathBuf::new(), conv: "c".into(), tail: None, open: Vec::new(), tools: 0, active: true, owed: false, last: None }
+    }
+
+    fn call(id: &str, cmd: &str) -> Event {
+        Event::ToolUse { id: id.into(), name: "exec_command".into(), target: Some(cmd.into()), sidechain: false, at: Some(5), agent: None, todos: None, background: None }
+    }
+
+    fn result(id: &str) -> Event {
+        Event::ToolResult { id: id.into(), is_error: false, interrupted: false, sidechain: false, at: None, async_agent: None, agent: None, background_task: None }
+    }
+
+    /// The call it runs now is its newest unanswered one; an answer closes it and any older one
+    /// left open; at its prompt nothing runs.
+    #[test]
+    fn the_call_now_is_the_newest_unanswered_and_none_at_its_prompt() {
+        let mut t = tab();
+        apply(&mut t, &[call("a", "git status"), result("a"), call("b", "cargo test")]);
+        assert_eq!((t.open.last().map(|(_, n)| n.target.as_deref()), t.tools), (Some(Some("cargo test")), 2));
+        apply(&mut t, &[call("c", "python calc.py"), result("c")]);
+        assert!(t.open.is_empty(), "c answered: b, older and never answered, is done too");
+        apply(&mut t, &[call("d", "npm run build")]);
+        t.active = false;
+        apply(&mut t, &[]);
+        assert!(t.open.is_empty(), "at its prompt nothing runs");
+        assert_eq!(t.tools, 4);
+    }
+
+    /// The recorded Codex CLI 0.179 turns (H-P1): read from a rollout, its commands are counted
+    /// and the one running is named; a read with nothing new tells nothing.
+    #[test]
+    fn a_recorded_rollout_names_its_command_and_tells_only_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("sessions").join("2026").join("12").join("20");
+        std::fs::create_dir_all(&day).unwrap();
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex/recorded-0.179-turns.rollout")).unwrap();
+        let first = src.lines().next().unwrap();
+        let conv = serde_json::from_str::<serde_json::Value>(first).unwrap()["payload"]["id"].as_str().unwrap().to_string();
+        let file = day.join(format!("rollout-2026-12-20T19-20-00-{conv}.jsonl"));
+        // Up to its first command, unanswered.
+        let lines: Vec<&str> = src.lines().collect();
+        let upto = lines.iter().position(|l| l.contains("\"custom_tool_call\"") && l.contains("\"exec\"")).expect("a command in the recording");
+        std::fs::write(&file, lines[..=upto].join("\n") + "\n").unwrap();
+        let mut t = Tab { home: dir.path().to_path_buf(), conv: conv.clone(), ..tab() };
+        let s = read(&mut t).expect("its first state");
+        let now = s.lead.tool.expect("a command runs");
+        assert_eq!(now.name, "exec_command");
+        assert!(now.target.as_deref().is_some_and(|c| !c.is_empty()), "{now:?}");
+        assert_eq!(s.lead.tools, 1);
+        assert_eq!(read(&mut t), None, "nothing new: nothing told");
+        // It grew by a line that changes nothing (its reasoning): read, still nothing told.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut f, b"{\"timestamp\":\"2026-12-20T19:20:01.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[]}}\n").unwrap();
+        drop(f);
+        assert_eq!(read(&mut t), None, "the same state: not told again");
+        // The rest: every command answered by the turn's end.
+        std::fs::write(&file, src.clone()).unwrap();
+        t.active = false;
+        let s = read(&mut t).expect("its turn's end");
+        assert_eq!(s.lead.tool, None);
+        assert!(s.lead.tools >= 1);
+    }
+
+    /// Followed by link, woken by its phase, told at its end; nothing told for a tab not followed.
+    #[test]
+    fn a_tab_is_followed_from_its_link_until_its_end() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        let spy = CodexSpy::new(Box::new(move |id, s| sink.lock().unwrap().push((id, s))));
+        let dir = tempfile::tempdir().unwrap();
+        spy.phase(7, true);
+        assert_eq!(spy.tabs(), 0, "not linked: not followed");
+        spy.linked(7, dir.path(), "none-yet");
+        spy.phase(7, true);
+        assert_eq!(spy.tabs(), 1);
+        spy.ended(7);
+        assert_eq!(spy.tabs(), 0);
+        assert!(told.lock().unwrap().is_empty(), "no rollout, no call: nothing to tell");
+        spy.halt();
+    }
+}

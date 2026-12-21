@@ -180,7 +180,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
     let kitty = matches!(host, Some(ConsoleHost::Bundled(_)));
     // The review's marks are rows in `state.db`: offered only with it (the review cards plan, Task 5).
     // So is the timeline (its frames and git points are rows there too).
-    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_PROJECT_MODEL, kaava_ipc::FEATURE_AGENT_FILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_HOOKS, kaava_ipc::missions::FEATURE_MISSIONS]
+    [FEATURE_FOCUS, FEATURE_KITTY, FEATURE_PAUSE, FEATURE_SNAPSHOT, FEATURE_SIGNALS, FEATURE_PERSIST, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_REVIEW, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_TIMELINE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_BINDERS, kaava_ipc::FEATURE_PROFILES, kaava_ipc::FEATURE_PROJECT_MODEL, kaava_ipc::FEATURE_AGENT_FILES, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_RESUME_IN_AGENT, kaava_ipc::FEATURE_HOOKS, kaava_ipc::missions::FEATURE_MISSIONS]
         .into_iter()
         // The Build Map's timeline, evidence and sources, and the shown permission mode (the
         // controller plan, M2.6-M2.9).
@@ -1667,12 +1667,12 @@ impl Conn {
                     });
                 });
             }
-            ClientMsg::ResumeIn { cwd, conversation, mode, cols, rows } => {
+            ClientMsg::ResumeIn { cwd, conversation, mode, cols, rows, agent } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
                 let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
                 tokio::spawn(async move {
                     // The checks run here, under the spawn's own guard, as a tab's Resume.
-                    let reply = tokio::task::spawn_blocking(move || manager.resume_in(cwd, conversation, mode, cols, rows)).await;
+                    let reply = tokio::task::spawn_blocking(move || manager.resume_in(cwd, conversation, mode, cols, rows, agent.as_deref())).await;
                     drop(guard);
                     let reply = match reply {
                         Ok(Ok(m)) => m,

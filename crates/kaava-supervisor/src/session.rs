@@ -1550,6 +1550,9 @@ impl Session {
         {
             use timeline::capture::Phase;
             let phase = crate::agents::phase_of(&self.info, &m.facts);
+            if phase != self.codex_phase {
+                h.codex_spy.phase(self.info.session_id, matches!(phase, Some(Phase::Working | Phase::NeedsYou)));
+            }
             if phase == Some(Phase::Idle)
                 && matches!(self.codex_phase, Some(Phase::Working | Phase::NeedsYou))
                 && let (Some(u), Some(home)) = (h.usage.get(), self.codex_home.clone().or_else(|| crate::agents::codex::codex_home(None)))
@@ -2168,6 +2171,10 @@ pub struct LinkHub {
     shell_gate: Mutex<()>,
     /// Plain shell tabs a Codex typed at their prompt is followed in (Codex's own report).
     codex_shells: Mutex<std::collections::HashSet<SessionId>>,
+    /// Each Codex tab's Codex home, from its spawn or its adoption (its Spy finds its rollout there).
+    codex_homes: Mutex<HashMap<SessionId, std::path::PathBuf>>,
+    /// Codex's Spy: each linked Codex tab's call now (2026-12-20).
+    pub codex_spy: Arc<crate::agents::codex::spy::CodexSpy>,
     /// The hook feed (M8, `crate::hook_hub`): its intake listens while the `agent_hooks`
     /// setting is on.
     pub(crate) hooks: Arc<crate::hook_hub::HookHub>,
@@ -2243,6 +2250,13 @@ impl LinkHub {
         let hooks_hub = crate::hook_hub::HookHub::new();
         let hub = Arc::new_cyclic(|me: &Weak<LinkHub>| {
             let spy = claude_agent::spy_watch::SpyHub::new();
+            // Codex's tabs' calls, told through the same hub (2026-12-20).
+            let to_spy = Arc::downgrade(&spy);
+            let codex_spy = crate::agents::codex::spy::CodexSpy::new(Box::new(move |id, state| {
+                if let Some(s) = to_spy.upgrade() {
+                    s.publish_other(id, state);
+                }
+            }));
             let radar = crate::radar::Radar::new();
             let feed = Arc::downgrade(&radar);
             let hooks_feed = Arc::downgrade(&hooks_hub);
@@ -2295,7 +2309,7 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -2355,6 +2369,7 @@ impl LinkHub {
             return;
         }
         self.set(id, AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None });
+        self.codex_homes.lock().unwrap().insert(id, home.to_path_buf());
         if let Some(linker) = self.linker(&crate::agents::codex::adapter::CODEX) {
             let spawned = Instant::now().checked_sub(CODEX_SHELL_SLACK).unwrap_or_else(Instant::now);
             linker.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned, cwd }, home, None);
@@ -2371,6 +2386,8 @@ impl LinkHub {
         for l in self.linkers_now() {
             l.untrack(id);
         }
+        self.codex_homes.lock().unwrap().remove(&id);
+        self.codex_spy.ended(id);
         if let Some(u) = self.usage.get() {
             u.ended(id);
         }
@@ -2444,6 +2461,12 @@ impl LinkHub {
                 u.linked(id, conv);
             }
         }
+        if agent.id() == "codex" {
+            self.codex_homes.lock().unwrap().insert(id, dir.to_path_buf());
+            if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
+                self.codex_spy.linked(id, dir, conv);
+            }
+        }
         if let Some(linker) = self.linker(agent) {
             linker.track(crate::agents::link::TabProcess { id, pid, proc_start, spawned: now, cwd }, dir, known);
         }
@@ -2508,6 +2531,10 @@ impl LinkHub {
             LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
         };
         if let LinkChange::Linked { id: conv, cwd, .. } = &change {
+            let codex_home = self.codex_homes.lock().unwrap().get(&id).cloned();
+            if let Some(home) = codex_home {
+                self.codex_spy.linked(id, &home, conv);
+            }
             self.spy.linked(id, conv, cwd.clone());
             self.radar.linked(id, cwd.as_deref());
             if let Some(u) = self.usage.get() {
@@ -2673,6 +2700,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                     l.untrack(id);
                 }
                 links.spy.ended(id);
+                links.codex_spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
                 // M8: its hooks' asks close and its turn is Ended (a process that ended asks nothing).
@@ -3880,21 +3908,30 @@ impl SessionManager {
     /// with no tab to resume from): Phase 1's checks with `cwd` as the start folder, then exactly
     /// `resume::args(mode, conv)` in the checked folder, the project's launch profile, `cols` ×
     /// `rows`. `spawned` (linked from the start for a Resume), or `resume_refused` with session 0.
-    pub fn resume_in(&self, cwd: String, conv: String, mode: kaava_ipc::ResumeMode, cols: u16, rows: u16) -> Result<kaava_ipc::ServerMsg> {
+    pub fn resume_in(&self, cwd: String, conv: String, mode: kaava_ipc::ResumeMode, cols: u16, rows: u16, agent: Option<&str>) -> Result<kaava_ipc::ServerMsg> {
         use kaava_ipc::{ResumeMode, ServerMsg};
         if mode == ResumeMode::Choose {
             bail!("resume_in resumes a conversation: Choose is Claude's own picker");
         }
-        // Session 0 is no tab: the checks' refusals name it, and its adapter is Claude's.
-        let folder = match self.checked(0, mode, Some(&conv), None, Some(&cwd)) {
+        // Session 0 is no tab: the checks' refusals name it. Its adapter is the one named (Codex's
+        // conversation by Codex), else Claude's.
+        let agent = match agent {
+            Some(id) => crate::agents::adapter(id).filter(|a| a.caps().resume).ok_or_else(|| anyhow!("no agent named {id:?} resumes a conversation"))?,
+            None => self.resumer(0),
+        };
+        let folder = match self.checked_as(agent, 0, mode, Some(&conv), None, Some(&cwd)) {
             Ok(f) => f,
             Err(refused) => return Ok(*refused),
         };
-        let agent = self.resumer(0);
         let chosen = self.choose_profile(None, Some(&cwd))?;
         let args = agent.resume_args(resume_mode(mode), &conv).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
         let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
-        let (spec, keys) = crate::programs::resume_spec_profiled(folder.clone(), cols, rows, args, chosen.as_ref(), &self.secrets()).map_err(|e| anyhow!(e))?;
+        // Its own program, as a tab's Resume starts it (Codex's CLI in a shell, not Claude Code).
+        let (spec, keys) = match agent.program() {
+            Program::Claude => crate::programs::resume_spec_profiled(folder.clone(), cols, rows, args, chosen.as_ref(), &self.secrets()),
+            _ => crate::programs::agent_resume_spec_profiled(agent, folder.clone(), cols, rows, args, chosen.as_ref(), &self.secrets()),
+        }
+        .map_err(|e| anyhow!(e))?;
         let known = (mode == ResumeMode::Resume).then(|| (conv.clone(), Some(folder)));
         let session = self.spawn_linked_as(Some(agent), agent.program(), spec, known, None, found, crate::profiles::Launch::new(chosen.as_ref(), keys))?;
         Ok(ServerMsg::Spawned { session })
@@ -3925,12 +3962,16 @@ impl SessionManager {
     /// The checks for `mode` (Fork's are Resume's without the live check: another writer is why it
     /// forks; Choose needs only its start folder). The folder, or the refusal to send.
     fn checked(&self, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
+        self.checked_as(self.resumer(id), id, mode, conv, link_cwd, start)
+    }
+
+    /// [`Self::checked`], by adapter `agent`'s rules.
+    fn checked_as(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
         use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
         let refuse = |reason, live_session, folder| Box::new(ServerMsg::ResumeRefused { session_id: id, reason, live_session, folder });
         if mode == ResumeMode::Choose {
             return start.filter(|f| std::path::Path::new(f).is_dir()).map(str::to_owned).ok_or_else(|| refuse(ResumeRefusal::FolderMissing, None, start.map(str::to_owned)));
         }
-        let agent = self.resumer(id);
         let Some(home) = agent.home(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
         let nobody = |_: u32, _: u64| false;
         let alive: &dyn Fn(u32, u64) -> bool = if mode == ResumeMode::Fork { &nobody } else { &claude_agent::resume::alive };

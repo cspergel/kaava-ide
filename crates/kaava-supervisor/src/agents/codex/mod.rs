@@ -23,6 +23,7 @@ pub mod link;
 pub mod records;
 pub mod resume;
 pub mod rollout;
+pub mod spy;
 pub mod watch;
 pub mod worktree;
 

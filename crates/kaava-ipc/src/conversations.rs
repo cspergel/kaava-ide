@@ -20,6 +20,10 @@ use serde::{Deserialize, Serialize};
 /// [`crate::ClientMsg::Conversations`], [`crate::ClientMsg::ResumeIn`] and `resume_agent`'s
 /// `conversation`.
 pub const FEATURE_CONVERSATIONS: &str = "conversations";
+/// In [`crate::ServerMsg::Welcome`]'s `features` (2026-12-20): [`crate::ClientMsg::ResumeIn`]'s
+/// `agent` is read (Codex's conversation resumed by Codex). An older supervisor ignores the field
+/// and would ask Claude Code, so a client names another agent only when this is listed.
+pub const FEATURE_RESUME_IN_AGENT: &str = "resume_in_agent";
 /// The most conversations one reply lists.
 pub const MAX_CONVERSATIONS: usize = 200;
 

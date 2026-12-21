@@ -178,7 +178,7 @@ async fn the_picker_lists_a_folders_conversations_and_a_pick_resumes_exactly_tha
     assert_eq!((link.state, link.conversation_id.as_deref()), (LinkState::Linked, Some(OLD)), "linked to the pick from the start");
 
     // A folder with no tab: a new tab, exactly `--resume <id>`.
-    c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: NEW.into(), mode: ResumeMode::Resume, cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: NEW.into(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: None }).await;
     let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await else { panic!("not resumed") };
     let fresh = session.session_id;
     c.attach(fresh).await;
@@ -189,11 +189,11 @@ async fn the_picker_lists_a_folders_conversations_and_a_pick_resumes_exactly_tha
     // with no transcript, one that is not a UUID; and Choose is no pick.
     let refused = |reason, live_session| ServerMsg::ResumeRefused { session_id: 0, reason, live_session, folder: None };
     for (conv, want) in [(NEW, refused(ResumeRefusal::LiveHere, Some(fresh))), ("8c2a7c2e-1d3b-4b8e-9b1e-3f0a2b9c4d5e", refused(ResumeRefusal::NoTranscript, None)), ("..\\x", refused(ResumeRefusal::NotLinked, None))] {
-        c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: conv.into(), mode: ResumeMode::Resume, cols: 100, rows: 30 }).await;
+        c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: conv.into(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: None }).await;
         let got = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await;
         assert_eq!(got, want, "{conv}");
     }
-    c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: OLD.into(), mode: ResumeMode::Choose, cols: 100, rows: 30 }).await;
+    c.send(&ClientMsg::ResumeIn { cwd: work.clone(), conversation: OLD.into(), mode: ResumeMode::Choose, cols: 100, rows: 30, agent: None }).await;
     let got = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await;
     assert!(matches!(got, ServerMsg::Error { .. }), "{got:?}");
 

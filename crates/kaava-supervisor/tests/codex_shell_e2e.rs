@@ -93,9 +93,20 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     c.send(&ClientMsg::Input { session_id: a, data: "approve\r".into() }).await;
     reported(&mut c, a, Some("blocked")).await;
 
-    // Codex leaves: its report clears, its link is undone, and the shell lives on.
+    // 2026-12-20: the agents card's line: while it works, the command it runs, from its rollout.
+    c.send(&ClientMsg::WatchSpy).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "busy\r".into() }).await;
+    reported(&mut c, a, Some("working")).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "tool cargo test --workspace\r".into() }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == a && spy.lead.tool.is_some())).await;
+    let ServerMsg::Spy { spy, .. } = m else { unreachable!() };
+    let now = spy.lead.tool.clone().unwrap();
+    assert_eq!((now.name.as_str(), now.target.as_deref(), spy.lead.tools), ("exec_command", Some("cargo test --workspace"), 1));
+
+    // Codex leaves: its report clears, its link is undone, nothing runs now, and the shell lives on.
     c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
     reported(&mut c, a, None).await;
+    c.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == a && spy.lead.tool.is_none())).await;
     link(&mut c, a, LinkState::NotLinked).await;
     c.send(&ClientMsg::Input { session_id: a, data: "echo still-here\r".into() }).await;
     c.output_until(a, "still-here").await;

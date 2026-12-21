@@ -824,8 +824,17 @@ pub enum ClientMsg {
     /// Optional ([`crate::FEATURE_CONVERSATIONS`]): resumes conversation `conversation` of folder
     /// `cwd` in a new tab (a project with no tab to resume from), through Phase 1's Resume checks:
     /// exactly `claude --resume <id>` (Fork: with `--fork-session`; Choose is refused). Answered by
-    /// `spawned`, or `resume_refused` with `session_id` 0.
-    ResumeIn { cwd: String, conversation: String, mode: ResumeMode, cols: u16, rows: u16 },
+    /// `spawned`, or `resume_refused` with `session_id` 0. `agent` ([`crate::FEATURE_RESUME_IN_AGENT`]):
+    /// the agent CLI whose conversation it is (`codex`: `codex resume <id>`); absent: Claude Code's.
+    ResumeIn {
+        cwd: String,
+        conversation: String,
+        mode: ResumeMode,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
     // ---- Playbooks and their runs (the controller plan, M2.1-M2.3; FEATURE_PLAYBOOKS; playbooks.rs) ----
     /// Optional ([`crate::FEATURE_PLAYBOOKS`]): answered by [`ServerMsg::Playbooks`] (the
     /// built-ins, then the saved ones).

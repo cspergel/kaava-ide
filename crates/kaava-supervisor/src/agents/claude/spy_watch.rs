@@ -1564,6 +1564,11 @@ impl SpyHub {
         }
     }
 
+    /// Another agent's tab's state (Codex's Spy, `agents::codex::spy`), told as a Claude tab's is.
+    pub fn publish_other(&self, id: SessionId, state: SpyState) {
+        self.publish(vec![(id, Arc::new(state))]);
+    }
+
     /// Every state from now on goes to `backlog`, after every one known now.
     pub fn listen(&self, backlog: &Arc<Backlog>) {
         self.listen_as(backlog, false);

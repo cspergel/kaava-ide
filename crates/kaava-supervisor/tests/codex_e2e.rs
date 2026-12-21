@@ -111,5 +111,22 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     let ServerMsg::Resumed { session: f, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
     c.attach(f.session_id).await;
     c.output_until(f.session_id, &format!("fake-codex argv: [\"fork\", \"{conv}\"]")).await;
+
+    // 2026-12-20: resumed by its id in a new tab (Reopen closed tab), by Codex when `resume_in`
+    // names it: held by the resumed tab first, then, that one ended, exactly `codex resume <id>`.
+    c.send(&ClientMsg::ResumeIn { cwd: cwd.clone(), conversation: conv.clone(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: Some("codex".into()) }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::Spawned { .. })).await;
+    assert!(matches!(m, ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session: Some(s), .. } if s == b.session_id), "Codex's own checks: {m:?}");
+    c.send(&ClientMsg::Input { session_id: b.session_id, data: "exit\r".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == b.session_id)).await;
+    c.send(&ClientMsg::ResumeIn { cwd: cwd.clone(), conversation: conv.clone(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: Some("codex".into()) }).await;
+    let ServerMsg::Spawned { session: r } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await else { panic!("not spawned") };
+    assert_eq!((r.program, r.agent.as_deref()), (Program::Shell, Some("codex")));
+    c.attach(r.session_id).await;
+    c.output_until(r.session_id, &format!("fake-codex argv: [\"resume\", \"{conv}\"]")).await;
+    // An agent that resumes nothing, or none by that name: an error, nothing started.
+    c.send(&ClientMsg::ResumeIn { cwd: cwd.clone(), conversation: conv.clone(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: Some("gemini".into()) }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::Error { .. } | ServerMsg::Spawned { .. })).await;
+    assert!(matches!(&m, ServerMsg::Error { message } if message.contains("gemini")), "{m:?}");
     manager.kill_all();
 }

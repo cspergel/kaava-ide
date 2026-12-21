@@ -684,6 +684,15 @@ Two existing assertions changed, both by design:
 - Part A's `adapter("codex").is_none()` ("no second adapter in Part A");
 - the exact feature lists, which gain `agents`.
 
+**As built after the recording (H-P1, 2026-12-20, branch `codex-live`).** Codex CLI 0.179.0 was recorded in Kaava test windows, signed in from a scratch copy of the user's sign-in (`tests/codex_record.rs`, ignored; the redacted rollouts are `fixtures/codex/recorded-0.179-*.rollout`). What the recording changed:
+- **Its own state report.** Codex 0.179 sends OSC 7501 `state=<idle|working|blocked|done>:app=codex[:kind=…][:id=…]`, and `state=clear` when it exits. The VT parser keeps it (`Signals.agent`, `AgentReport`, optional on the wire). The adapter's phase reads it before the title (blocked → Needs you), and the title stays the rule for an older Codex.
+- **Codex typed in a shell.** A plain shell whose report says `app=codex` is followed as Codex (`agents::reported`). Its first report adopts it: its link goes Pending, and the linker tracks it from 20 s before (`CODEX_SHELL_SLACK`). Its `clear` releases it: `not_linked`, and the shell lives on (`tests/codex_shell_e2e.rs`).
+- **The TUI's threads.** A 0.179 rollout's first line says `source: "vscode"` with `originator: "codex-tui"` and `thread_source: "user"`: interactive. The desktop app's (`codex_work_desktop`) and subagents' (`parent_thread_id`) are not.
+- **Code mode.** Commands are a `custom_tool_call` named `exec` holding a script: read as `exec_command` with the script's first `cmd:` string. Its `wait` calls are skipped.
+- **Limits.** One weekly window on the recorded plan (`prolite`), no 5-hour one. A Codex turn's end makes the usage thread read the newest limits; `UsageState.codex` carries them, never mixed with Claude's windows.
+- **The agents card (C3, cut down).** `agents::codex::spy`: each linked Codex tab's rollout is read by the neutral tailer and Codex's records. One thread checks a rollout's size every second only while its tab works or waits for its user. It sends `lead.tool` (the call now) and `lead.tools` through the Spy's hub, only on a change. It reads no children, transcripts or edits.
+- **`resume_in` names its agent** (`FEATURE_RESUME_IN_AGENT`, `agent: "codex"`). Reopen closed tab resumes a Codex conversation by Codex's own checks and `codex resume <id>`. An older supervisor ignores the field, so a client names another agent only where the feature is listed.
+
 ### Part D: Gates, docs, hands-on
 
 #### Task D1: Gates, docs and the hands-on round
