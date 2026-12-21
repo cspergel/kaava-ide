@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn codex_0179s_recorded_limits_are_one_weekly_window() {
         let fixture = include_str!("../../tests/fixtures/codex/recorded-0.179-turns.rollout");
-        let last = fixture.lines().filter_map(|l| parse(l.as_bytes())).filter_map(|c| c.limits).last().unwrap();
+        let last = fixture.lines().filter_map(|l| parse(l.as_bytes())).filter_map(|c| c.limits).next_back().unwrap();
         assert_eq!((last.plan.as_deref(), last.secondary), (Some("prolite"), None));
         assert_eq!(last.account(), "codex:prolite");
         let wire = super::super::service::codex_usage(&last);

@@ -100,6 +100,7 @@ impl MissionHub {
     /// One event the hook hub judged as tab `tab`'s own.
     pub fn event(&self, tab: SessionId, t: &Taken, now: u64) {
         let lead = t.signal.agent_id.is_none();
+        let conv = t.signal.claude_session.as_deref().filter(|_| lead);
         let fx = {
             let mut b = lk(&self.book);
             let mut fx = match t.signal.event.as_str() {
@@ -112,7 +113,18 @@ impl MissionHub {
                 "SessionEnd" => b.stop(tab, now),
                 _ => Vec::new(),
             };
+            // A resumed tab (a new session id, the same conversation) is in its mission again;
+            // a mission this event made has the conversation. (No lead event before it places a
+            // turn, so its next turn joins the mission.)
+            if let Some(c) = conv {
+                fx.extend(b.conversation(tab, c));
+            }
             fx.extend(b.tick(now));
+            let mut seen = Vec::new();
+            fx.retain(|e| !seen.contains(e) && {
+                seen.push(e.clone());
+                true
+            });
             fx
         };
         self.act(fx);
@@ -418,6 +430,38 @@ mod tests {
         again.event(7, &ev("UserPromptSubmit", None, Some("new")), 5);
         again.event(7, &ev("SubagentStart", Some("a"), None), 6);
         assert_eq!(again.list().iter().map(|m| m.id).max(), Some(ids[2] + 1), "ids go on from the kept ones");
+    }
+
+    /// 2026-12-21 (the Missions gap): a tab resumed after a restart (a new session id, the same
+    /// Claude conversation) is a lead of its mission again from its first event, through the
+    /// store; another conversation's tab is not; the conversation id is not in the clear.
+    #[test]
+    fn a_tab_resumed_after_a_restart_rejoins_its_mission_by_its_conversation() {
+        const CONV: &str = "5f0c7c1e-resumed-conversation";
+        let with = |event: &str, agent: Option<&str>, prompt: Option<&str>, conv: &str| {
+            let mut t = ev(event, agent, prompt);
+            t.signal.claude_session = Some(conv.into());
+            t
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::state::Store::open(dir.path()).unwrap());
+        let hub = MissionHub::new(false, Box::new(|_: &str, _| None));
+        hub.load(&store);
+        hub.event(1, &with("UserPromptSubmit", None, Some("fix the login"), CONV), 0);
+        hub.event(1, &with("SubagentStart", Some("a"), None, CONV), 1);
+        let id = hub.list()[0].id;
+        store.exec(|_| Ok(())).unwrap();
+        for name in ["state.db", "state.db-wal"] {
+            let bytes = std::fs::read(dir.path().join(name)).unwrap_or_default();
+            assert!(memchr::memmem::find(&bytes, CONV.as_bytes()).is_none(), "the conversation is in {name} in the clear");
+        }
+        let again = MissionHub::new(false, Box::new(|_: &str, _| None));
+        again.load(&store);
+        assert!(again.list()[0].leads.is_empty());
+        again.event(9, &with("SessionStart", None, None, "another-conversation"), 5);
+        again.event(7, &with("SessionStart", None, None, CONV), 6);
+        let back = again.list();
+        assert_eq!(back.iter().map(|m| (m.id, m.leads.clone())).collect::<Vec<_>>(), [(id, vec![7])]);
     }
 
     #[test]

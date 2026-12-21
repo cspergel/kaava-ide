@@ -22,6 +22,9 @@ pub const KEEP_DAYS: i64 = 90;
 struct Body {
     title: String,
     branch: Option<String>,
+    /// Its Claude conversations (a body kept before 2026-12-21 has none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    convs: Vec<String>,
 }
 
 /// What a body is sealed for: its id, so a body moved to another row opens as damaged.
@@ -31,7 +34,7 @@ fn aad(id: MissionId) -> String {
 
 /// Keeps mission `m`, sealed.
 pub fn save(db: &mut Db, m: &Mission) -> Result<()> {
-    let plain = serde_json::to_vec(&Body { title: m.title.clone(), branch: m.branch().map(str::to_string) })?;
+    let plain = serde_json::to_vec(&Body { title: m.title.clone(), branch: m.branch().map(str::to_string), convs: m.convs().to_vec() })?;
     let sealed = db.seal(Kind::Mission, FORMAT, &aad(m.id), &plain)?.to_column();
     db.conn().execute(
         "INSERT INTO missions (id, title_from, started_at, last_at, turns, agents, body_sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -59,7 +62,7 @@ pub fn load(db: &mut Db) -> Result<Vec<Mission>> {
             let sealed = Sealed::from_column(&col).ok()?;
             let plain = db.open_sealed(&sealed, Kind::Mission, FORMAT, &aad(id)).ok()?;
             let b: Body = serde_json::from_slice(&plain).ok()?;
-            Some(Mission::restored(id, b.title, TitleFrom::from_word(&from)?, u64::try_from(started).ok()?, u64::try_from(last).ok()?, turns, agents, b.branch))
+            Some(Mission::restored(id, b.title, TitleFrom::from_word(&from)?, u64::try_from(started).ok()?, u64::try_from(last).ok()?, turns, agents, b.branch).with_convs(b.convs))
         })
         .collect())
 }
@@ -99,6 +102,9 @@ mod tests {
         assert_eq!(back[0], again);
         assert!(back[0].leads.is_empty());
         assert_eq!(back[0].branch(), Some("fix-login"));
+        // Its conversations are kept too (sealed).
+        save(&mut db, &again.clone().with_convs(vec!["conv-secret-1".into()])).unwrap();
+        assert_eq!(load(&mut db).unwrap()[0].convs(), ["conv-secret-1"]);
         drop(db);
         let raw = std::fs::read(dir.path().join(crate::state::db::FILE)).unwrap();
         let wal = std::fs::read(dir.path().join(format!("{}-wal", crate::state::db::FILE))).unwrap_or_default();

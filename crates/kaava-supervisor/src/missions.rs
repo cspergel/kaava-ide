@@ -30,6 +30,8 @@ pub const MISSIONS_MAX: usize = 200;
 pub const TITLE_MAX: usize = 60;
 /// The prompt's bytes kept for the model, at most.
 pub const PROMPT_MAX: usize = 2000;
+/// A mission's Claude conversations remembered, at most (the newest kept).
+pub const CONVS_MAX: usize = 16;
 
 /// Where a mission's title came from, weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,6 +57,9 @@ pub struct Mission {
     /// The model was asked and has not answered.
     pub naming: bool,
     branch: Option<String>,
+    /// The Claude conversations whose turns are in it, the newest last ([`CONVS_MAX`] at most):
+    /// how a tab resumed after a restart (a new session id, the same conversation) finds it again.
+    convs: Vec<String>,
 }
 
 impl Mission {
@@ -62,11 +67,35 @@ impl Mission {
     /// gone with the supervisor that ran them), not naming.
     #[allow(clippy::too_many_arguments)]
     pub fn restored(id: MissionId, title: String, title_from: TitleFrom, started_at: u64, last_at: u64, turns: u32, agents: u32, branch: Option<String>) -> Self {
-        Mission { id, title, title_from, leads: Vec::new(), started_at, last_at, turns, agents, naming: false, branch }
+        Mission { id, title, title_from, leads: Vec::new(), started_at, last_at, turns, agents, naming: false, branch, convs: Vec::new() }
+    }
+
+    /// With the conversations it had (the store's).
+    pub fn with_convs(mut self, convs: Vec<String>) -> Self {
+        for c in convs {
+            self.add_conv(&c);
+        }
+        self
     }
 
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
+    }
+
+    pub fn convs(&self) -> &[String] {
+        &self.convs
+    }
+
+    /// `c` is one of its conversations (the newest). False if it was already the newest.
+    fn add_conv(&mut self, c: &str) -> bool {
+        if self.convs.last().is_some_and(|l| l == c) {
+            return false;
+        }
+        self.convs.retain(|x| x != c);
+        self.convs.push(c.to_string());
+        let over = self.convs.len().saturating_sub(CONVS_MAX);
+        self.convs.drain(..over);
+        true
     }
 }
 
@@ -129,6 +158,8 @@ struct Turn {
 struct Tab {
     mission: Option<MissionId>,
     turn: Option<Turn>,
+    /// Its Claude conversation now (its events' `session_id`).
+    conv: Option<String>,
     branch: Option<String>,
     plan: Option<String>,
 }
@@ -180,6 +211,28 @@ impl MissionBook {
         let t = self.tabs.entry(tab).or_default();
         t.branch = branch.filter(|b| !b.is_empty());
         t.plan = plan.filter(|p| !p.is_empty());
+    }
+
+    /// Tab `tab`'s events name Claude conversation `conv`. A tab with no mission whose
+    /// conversation is one of a mission's (it was resumed: after a restart, or reopened) is in
+    /// that mission again, the latest active if more than one; a tab in a mission adds `conv` to it.
+    pub fn conversation(&mut self, tab: SessionId, conv: &str) -> Vec<Effect> {
+        if conv.is_empty() {
+            return Vec::new();
+        }
+        let t = self.tabs.entry(tab).or_default();
+        t.conv = Some(conv.to_string());
+        if let Some(id) = t.mission {
+            let added = self.missions.get_mut(&id).is_some_and(|m| m.add_conv(conv));
+            return if added { vec![Effect::Changed(id)] } else { Vec::new() };
+        }
+        let Some(id) = self.missions.values().filter(|m| m.convs.iter().any(|c| c == conv)).max_by_key(|m| (m.last_at, m.id)).map(|m| m.id) else { return Vec::new() };
+        t.mission = Some(id);
+        let m = self.missions.get_mut(&id).expect("found above");
+        if !m.leads.contains(&tab) {
+            m.leads.push(tab);
+        }
+        vec![Effect::Changed(id)]
     }
 
     /// The lead sent a prompt: a turn opens.
@@ -305,6 +358,11 @@ impl MissionBook {
                 m.leads.push(l);
             }
         }
+        for c in &f.convs {
+            if !m.convs.contains(c) {
+                m.add_conv(c);
+            }
+        }
         m.turns += f.turns;
         m.agents += f.agents;
         m.started_at = m.started_at.min(f.started_at);
@@ -399,7 +457,8 @@ impl MissionBook {
             (tidy(prompt.as_deref().and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("Mission")), TitleFrom::Prompt)
         };
         let naming = self.model && prompt.is_some();
-        let m = Mission { id, title, title_from, leads: vec![tab], started_at: turn.at, last_at: now, turns: 1, agents: 0, naming, branch: t.branch.clone() };
+        let convs = t.conv.iter().cloned().collect();
+        let m = Mission { id, title, title_from, leads: vec![tab], started_at: turn.at, last_at: now, turns: 1, agents: 0, naming, branch: t.branch.clone(), convs };
         t.mission = Some(id);
         self.missions.insert(id, m);
         let mut fx = vec![Effect::Changed(id)];
@@ -493,6 +552,75 @@ mod tests {
         let (second, prompt, _) = named(&b.agent_started(1, 30)).expect("the second turn is named from its prompt");
         assert_eq!(prompt, "Write the release notes");
         assert_eq!(b.get(second).map(|m| m.title.as_str()), Some("Write the release notes"));
+    }
+
+    /// 2026-12-21 (the Missions gap): a tab resumed after a restart has a new session id but the
+    /// same conversation: it is in its mission again (kept with its conversations), and its next
+    /// turn joins it; a conversation no mission has stays out; a reopened tab within one run too.
+    #[test]
+    fn a_resumed_tab_is_in_its_mission_again_by_its_conversation() {
+        let mut b = MissionBook::new(false);
+        b.conversation(1, "conv-a");
+        b.prompt(1, "build missions", 0);
+        b.agent_started(1, 10);
+        let id = b.of_tab(1).unwrap();
+        b.conversation(2, "conv-b");
+        b.prompt(2, "other work", 20);
+        b.agent_started(2, 30);
+        let other = b.of_tab(2).unwrap();
+        assert_eq!(b.get(id).unwrap().convs(), ["conv-a"]);
+        // The supervisor restarts: the missions come back from the store, with no leads.
+        let kept: Vec<Mission> = b.list().into_iter().map(|m| Mission::restored(m.id, m.title.clone(), m.title_from, m.started_at, m.last_at, m.turns, m.agents, None).with_convs(m.convs().to_vec())).collect();
+        let mut b = MissionBook::new(false);
+        b.restore(kept);
+        // Tab 7 resumes conv-a: in mission `id` again, at once (its SessionStart).
+        assert_eq!(b.conversation(7, "conv-a"), [Effect::Changed(id)]);
+        assert_eq!(b.of_tab(7), Some(id));
+        assert_eq!(b.get(id).unwrap().leads, [7]);
+        assert!(b.conversation(7, "conv-a").is_empty(), "told once");
+        // Its next turn joins it (not a new mission).
+        b.prompt(7, "and the agents card", 40);
+        b.stop(7, 50);
+        assert_eq!(b.get(id).unwrap().turns, 2);
+        // A conversation no mission has: no mission.
+        assert!(b.conversation(8, "conv-new").is_empty());
+        assert_eq!(b.of_tab(8), None);
+        assert_eq!(b.of_tab(9), None);
+        b.conversation(9, "conv-b");
+        assert_eq!(b.of_tab(9), Some(other));
+    }
+
+    /// The latest active mission of a conversation wins (a split leaves it in both); a merge keeps
+    /// both missions' conversations; at most [`CONVS_MAX`], the oldest going first.
+    #[test]
+    fn a_conversation_in_two_missions_rejoins_the_latest_and_merges_keep_both() {
+        let mut b = MissionBook::new(false);
+        b.conversation(1, "c");
+        b.prompt(1, "first goal", 0);
+        b.agent_started(1, 10);
+        let first = b.of_tab(1).unwrap();
+        b.stop(1, 20);
+        b.prompt(1, "second goal", 30);
+        b.split_here(1, 30);
+        b.conversation(1, "c");
+        let second = b.of_tab(1).unwrap();
+        assert_ne!(first, second);
+        assert!(b.get(first).unwrap().convs().contains(&"c".to_string()) && b.get(second).unwrap().convs().contains(&"c".to_string()));
+        b.tab_gone(1);
+        b.conversation(2, "c");
+        assert_eq!(b.of_tab(2), Some(second), "the latest active");
+        b.conversation(3, "d");
+        b.prompt(3, "third", 40);
+        b.agent_started(3, 50);
+        let third = b.of_tab(3).unwrap();
+        b.merge(third, second);
+        assert_eq!(b.get(second).unwrap().convs(), ["c", "d"]);
+        let mut m = b.get(second).unwrap().clone();
+        for i in 0..CONVS_MAX {
+            m.add_conv(&format!("x{i}"));
+        }
+        assert_eq!(m.convs().len(), CONVS_MAX);
+        assert_eq!(m.convs().first().map(String::as_str), Some("x0"));
     }
 
     #[test]
