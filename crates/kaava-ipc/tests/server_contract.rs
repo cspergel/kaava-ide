@@ -52,10 +52,10 @@ fn expected(name: &str) -> ServerMsg {
             supervisor_version: "0.0.1".into(),
             features: vec!["focus".into(), "kitty".into(), "pause".into(), "snapshot".into(), kaava_ipc::FEATURE_SIGNALS.into()],
         },
-        "signals_working" => ServerMsg::Signals { session_id: 1, title: Some("◐ Basic arithmetic question".into()), cursor_hidden: false, progress: None, bell: false },
-        "signals_waiting" => ServerMsg::Signals { session_id: 1, title: Some("✳ Claude Code".into()), cursor_hidden: true, progress: None, bell: false },
+        "signals_working" => ServerMsg::Signals { session_id: 1, title: Some("◐ Basic arithmetic question".into()), cursor_hidden: false, progress: None, agent: None, bell: false },
+        "signals_waiting" => ServerMsg::Signals { session_id: 1, title: Some("✳ Claude Code".into()), cursor_hidden: true, progress: None, agent: None, bell: false },
         "signals_no_title" => {
-            ServerMsg::Signals { session_id: u32::MAX, title: None, cursor_hidden: false, progress: Some(Progress { state: 1, value: 50 }), bell: true }
+            ServerMsg::Signals { session_id: u32::MAX, title: None, cursor_hidden: false, progress: Some(Progress { state: 1, value: 50 }), agent: None, bell: true }
         }
         "kitty" => ServerMsg::Kitty { session_id: 1, flags: 31 },
         "kitty_off" => ServerMsg::Kitty { session_id: u32::MAX, flags: 0 },
@@ -486,12 +486,12 @@ fn output_frames_match_shared_fixture() {
 #[test]
 fn signals_leave_out_what_is_unknown_and_a_bell_that_did_not_ring() {
     // A session that set no title and rang no bell: only what is known is sent.
-    let quiet = ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: true, progress: None, bell: false };
+    let quiet = ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: true, progress: None, agent: None, bell: false };
     assert_eq!(serde_json::to_value(&quiet).unwrap(), serde_json::json!({"type":"signals","session_id":2,"cursor_hidden":true}));
     // A client may be sent the bare minimum; whatever is absent is unknown (no title, no progress) or false.
     assert_eq!(
         serde_json::from_value::<ServerMsg>(serde_json::json!({"type":"signals","session_id":2})).unwrap(),
-        ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: false, progress: None, bell: false }
+        ServerMsg::Signals { session_id: 2, title: None, cursor_hidden: false, progress: None, agent: None, bell: false }
     );
     assert_eq!(kaava_ipc::FEATURE_SIGNALS, "signals");
 }

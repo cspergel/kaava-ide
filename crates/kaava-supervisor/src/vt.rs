@@ -71,6 +71,8 @@ pub struct OutputSignals {
     pub cursor_hidden: bool,
     /// The last OSC 9;4: state (0-4) and value (0-100).
     pub progress: Option<(u8, u8)>,
+    /// The last OSC 7501 an agent CLI sent about itself (Codex), until one clears it.
+    pub agent: Option<kaava_ipc::AgentReport>,
     /// Bells and notifications so far.
     pub bells: u64,
 }
@@ -87,7 +89,32 @@ struct Osc {
 
 /// The OSC numbers that set a signal (8: a hyperlink, looked at only for Remote Control's link).
 fn sets_signal(id: u32) -> bool {
-    matches!(id, 0 | 2 | 8 | 9 | 99 | 777)
+    matches!(id, 0 | 2 | 8 | 9 | 99 | 777 | 7501)
+}
+
+/// An OSC 7501's text (`state=<s>:app=<a>[:kind=<k>]…`): `Some(None)` clears the report
+/// (`state=clear`), `Some(Some(r))` sets it, `None` changes nothing (no state, a value that is not
+/// short ASCII, or a report without `app`).
+fn agent_report(data: &[u8]) -> Option<Option<kaava_ipc::AgentReport>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let (mut state, mut app, mut kind) = (None, None, None);
+    for part in text.split(':') {
+        let (key, value) = part.split_once('=')?;
+        if value.is_empty() || value.len() > 32 || !value.bytes().all(|c| c.is_ascii_graphic()) {
+            return None;
+        }
+        match key {
+            "state" => state = Some(value),
+            "app" => app = Some(value),
+            "kind" => kind = Some(value),
+            _ => {}
+        }
+    }
+    match (state?, app) {
+        ("clear", _) => Some(None),
+        (state, Some(app)) => Some(Some(kaava_ipc::AgentReport { app: app.to_owned(), state: state.to_owned(), kind: kind.map(str::to_owned) })),
+        (_, None) => None,
+    }
 }
 
 /// A terminal query the supervisor may have to answer.
@@ -390,6 +417,11 @@ impl Scanner {
             }
             99 => self.signals.bells += 1,
             777 if data.starts_with(b"notify;") => self.signals.bells += 1,
+            7501 => {
+                if let Some(report) = agent_report(data) {
+                    self.signals.agent = report;
+                }
+            }
             _ => {}
         }
     }
@@ -1270,6 +1302,22 @@ mod tests {
         assert_eq!(signals(&[b"\x1b]9;4;1;250\x07"]).progress, Some((1, 100)), "the value is clamped");
         assert_eq!(signals(&[b"\x1b]9;4;1;50\x07\x1b]9;4;0\x07"]).progress, Some((0, 0)), "cleared");
         assert_eq!(signals(&[b"\x1b]9;4;7;50\x07"]).progress, None, "no such state");
+    }
+
+    /// Codex CLI 0.179's own reports, as recorded (H-P1, 2026-12-20).
+    #[test]
+    fn an_agents_own_state_report_is_kept_until_it_clears() {
+        let r = |state: &str, kind: Option<&str>| Some(kaava_ipc::AgentReport { app: "codex".into(), state: state.into(), kind: kind.map(String::from) });
+        assert_eq!(signals(&[b"\x1b]7501;state=working:app=codex\x07"]).agent, r("working", None));
+        assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\"]).agent, r("blocked", Some("permission")));
+        assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07"]).agent, r("blocked", Some("permission")), "an id is no part of it");
+        assert_eq!(signals(&[b"\x1b]7501;state=idle:app=codex\x07\x1b]7501;state=clear\x07"]).agent, None, "cleared when it left");
+        assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex\x07\x1b]7501;state=clear:id=startup/trust\x07"]).agent, None, "a block cleared");
+        assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;state=working\x07"]).agent, r("done", None), "no app: ignored");
+        assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;garbage\x07"]).agent, r("done", None), "no key: ignored");
+        assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;state=idle:app=\xc3\xa9\x07"]).agent, r("done", None), "not ASCII: ignored");
+        assert_eq!(signals(&[b"\x1b]7501;state=working:app=codex", b"\x07"]).agent, r("working", None), "split across reads");
+        assert_eq!(signals(&[b"\x1b]7501;state=working:app=codex\x07"]).bells, 0, "no notification");
         // Notifications ring as a bell does: OSC 9 text (iTerm2), OSC 777 notify, OSC 99 (kitty).
         assert_eq!(signals(&[b"\x1b]9;Claude is waiting\x07"]).bells, 1);
         assert_eq!(signals(&[b"\x1b]777;notify;Claude;done\x07"]).bells, 1);

@@ -159,6 +159,19 @@ mod tests {
     const FIXTURE: &str = include_str!("../../tests/fixtures/codex/legacy.rollout");
     const PAGINATED: &str = include_str!("../../tests/fixtures/codex/paginated.rollout");
 
+    /// Codex CLI 0.179's recorded `token_count` (H-P1, 2026-12-20): one weekly window on its plan,
+    /// no second one, as the meter sends it.
+    #[test]
+    fn codex_0179s_recorded_limits_are_one_weekly_window() {
+        let fixture = include_str!("../../tests/fixtures/codex/recorded-0.179-turns.rollout");
+        let last = fixture.lines().filter_map(|l| parse(l.as_bytes())).filter_map(|c| c.limits).last().unwrap();
+        assert_eq!((last.plan.as_deref(), last.secondary), (Some("prolite"), None));
+        assert_eq!(last.account(), "codex:prolite");
+        let wire = super::super::service::codex_usage(&last);
+        assert_eq!(wire.windows, [kaava_ipc::CodexWindow { used_pct: 14.0, minutes: Some(10080), resets_at: Some(1_798_327_295_000) }]);
+        assert_eq!((wire.plan.as_deref(), wire.as_of), (Some("prolite"), last.at_ms));
+    }
+
     #[test]
     fn a_token_count_gives_its_tokens_and_both_windows() {
         let counts: Vec<Count> = FIXTURE.lines().filter_map(|l| parse(l.as_bytes())).collect();

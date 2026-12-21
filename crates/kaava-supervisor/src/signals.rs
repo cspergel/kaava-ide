@@ -58,7 +58,7 @@ pub fn spinner_only(told: &Facts, next: &Facts) -> bool {
         (Some((a, text_a)), Some((b, text_b))) => a != b && text_a == text_b,
         _ => false,
     };
-    turned && told.cursor_hidden == next.cursor_hidden && told.progress == next.progress
+    turned && told.cursor_hidden == next.cursor_hidden && told.progress == next.progress && told.agent == next.agent
 }
 
 /// The facts a message carries (see [`kaava_ipc::ServerMsg::Signals`]).
@@ -67,6 +67,7 @@ pub struct Facts {
     pub title: Option<String>,
     pub cursor_hidden: bool,
     pub progress: Option<(u8, u8)>,
+    pub agent: Option<kaava_ipc::AgentReport>,
 }
 
 /// One message to send: the settled facts, and whether a bell rang since the last one.
@@ -100,9 +101,9 @@ impl Settler {
             self.bells = s.bells;
             self.bell = true;
         }
-        let same = self.raw.title == s.title && self.raw.cursor_hidden == s.cursor_hidden && self.raw.progress == s.progress;
+        let same = self.raw.title == s.title && self.raw.cursor_hidden == s.cursor_hidden && self.raw.progress == s.progress && self.raw.agent == s.agent;
         if !same {
-            self.raw = Facts { title: s.title.clone(), cursor_hidden: s.cursor_hidden, progress: s.progress };
+            self.raw = Facts { title: s.title.clone(), cursor_hidden: s.cursor_hidden, progress: s.progress, agent: s.agent.clone() };
             self.changed_at = Some(now);
         }
     }
@@ -209,7 +210,7 @@ mod tests {
     }
 
     fn facts(title: Option<&str>, hidden: bool) -> Facts {
-        Facts { title: title.map(String::from), cursor_hidden: hidden, progress: None }
+        Facts { title: title.map(String::from), cursor_hidden: hidden, progress: None, agent: None }
     }
 
     /// Runs `s` from `from` to `to`, polling at every due time it asks for (as the timer does),
@@ -345,7 +346,7 @@ mod tests {
         let mut s = Settler::default();
         s.observe(&OutputSignals { progress: Some((1, 40)), ..OutputSignals::default() }, t0);
         let got = run(&mut s, t0, Some(t0), t0 + 1000 * MS);
-        assert_eq!(got, vec![(300, Message { facts: Facts { title: None, cursor_hidden: false, progress: Some((1, 40)) }, bell: false })]);
+        assert_eq!(got, vec![(300, Message { facts: Facts { title: None, cursor_hidden: false, progress: Some((1, 40)), agent: None }, bell: false })]);
     }
 
     #[test]

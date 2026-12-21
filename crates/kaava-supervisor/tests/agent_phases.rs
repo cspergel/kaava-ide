@@ -28,7 +28,7 @@ fn word(p: Option<Phase>) -> &'static str {
 /// The supervisor's facts for a case: a title or none; the cursor as given (the supervisor always
 /// knows it: `null` is its start, shown).
 fn facts(case: &Value) -> Facts {
-    Facts { title: case["title"].as_str().map(str::to_owned), cursor_hidden: case["cursor_hidden"].as_bool().unwrap_or(false), progress: None }
+    Facts { title: case["title"].as_str().map(str::to_owned), cursor_hidden: case["cursor_hidden"].as_bool().unwrap_or(false), progress: None, agent: None }
 }
 
 #[test]

@@ -42,7 +42,8 @@ pub struct Meta {
     /// Its `timestamp` (Unix ms): when the session started.
     pub at_ms: u64,
     pub cli_version: Option<String>,
-    /// A session typed into the TUI: `source` is `cli`, and it is no subagent's thread.
+    /// A session typed into the TUI (see [`parse_meta`]): no subagent's thread, nor the desktop
+    /// app's.
     pub interactive: bool,
     /// The session it was forked from (`forked_from_id`).
     pub forked_from: Option<String>,
@@ -65,6 +66,13 @@ struct Payload {
     // (`{"subagent": …}`, `{"custom": …}`): only the plain `cli` is the TUI's.
     #[serde(default)]
     source: Option<serde_json::Value>,
+    /// Who wrote it: `codex-tui` for the terminal's Codex (0.179), `codex_work_desktop` for the
+    /// desktop app (recorded H-P1, 2026-12-20).
+    #[serde(default)]
+    originator: Option<String>,
+    /// `user` for a thread the user started; a subagent's says so (0.179).
+    #[serde(default)]
+    thread_source: Option<serde_json::Value>,
     parent_thread_id: Option<String>,
     forked_from_id: Option<String>,
 }
@@ -77,7 +85,13 @@ pub fn parse_meta(line: &[u8]) -> Option<Meta> {
     }
     let p = l.payload?;
     let at_ms = clock::parse(&p.timestamp)?;
-    let interactive = p.source.as_ref().and_then(|s| s.as_str()) == Some("cli") && p.parent_thread_id.is_none();
+    // The TUI's: an older Codex wrote `source: cli`; 0.179 runs the TUI on its app server, which
+    // writes `source: vscode` and `originator: codex-tui` (the desktop app's own threads, in the
+    // same folder, are `codex_work_desktop`). Never a subagent's or a child thread.
+    let source = p.source.as_ref().and_then(|s| s.as_str());
+    let tui = source == Some("cli") || (source.is_some() && p.originator.as_deref() == Some("codex-tui"));
+    let users = p.thread_source.as_ref().is_none_or(|t| t.as_str() == Some("user"));
+    let interactive = tui && users && p.parent_thread_id.is_none();
     Some(Meta { id: p.id, cwd: p.cwd, at_ms, cli_version: p.cli_version, interactive, forked_from: p.forked_from_id })
 }
 
@@ -181,6 +195,22 @@ mod tests {
         assert_eq!(parse_meta(meta_line("\"cli\"", &format!(r#","forked_from_id":"{ID}""#)).as_bytes()).unwrap().forked_from.as_deref(), Some(ID));
         assert_eq!(parse_meta(br#"{"timestamp":"2026-11-27T09:15:02.481Z","type":"turn_context","payload":{"cwd":"C:\\x"}}"#), None);
         assert_eq!(parse_meta(b"{\"type\":\"session_meta\""), None, "torn");
+    }
+
+    /// Codex CLI 0.179's own first line, recorded (H-P1, 2026-12-20; redacted).
+    #[test]
+    fn codex_0179s_recorded_first_line_is_the_tuis_and_the_desktop_apps_is_not() {
+        let fixture = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex/recorded-0.179-turns.rollout")).unwrap();
+        let first = fixture.lines().next().unwrap();
+        let m = parse_meta(first.as_bytes()).unwrap();
+        assert_eq!((m.id.as_str(), m.cwd.as_str(), m.cli_version.as_deref(), m.interactive), ("01a295f2-029a-7553-9dfd-7ee12e559b76", r"C:\Users\user\AppData\Local\Temp\kaava-codex-rec\proj", Some("0.179.0"), true));
+        assert_eq!(m.at_ms, clock::parse("2026-12-21T00:13:15.332Z").unwrap(), "when Codex started, before its first prompt");
+        let other = |from: &str, to: &str| parse_meta(first.replacen(from, to, 1).as_bytes()).unwrap().interactive;
+        assert!(!other(r#""originator":"codex-tui""#, r#""originator":"codex_work_desktop""#), "the desktop app's thread");
+        assert!(!other(r#""thread_source":"user""#, r#""thread_source":"subagent""#), "a subagent's thread");
+        assert!(!other(r#""source":"vscode""#, r#""source":{"subagent":{"thread_spawn":{}}}"#), "a subagent's source");
+        assert!(!other(r#""thread_source":"user""#, r#""thread_source":"user","parent_thread_id":"01a295f2-029a-7553-9dfd-7ee12e559b76""#), "a child thread");
+        assert!(other(r#""thread_source":"user","#, ""), "no thread source: as before it was written");
     }
 
     #[test]

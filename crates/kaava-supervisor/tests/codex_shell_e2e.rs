@@ -1,0 +1,103 @@
+//! Codex typed at a plain shell tab's prompt (2026-12-20), with the fake Codex
+//! (`kaava-test-fake-codex`, which reports its state as Codex CLI 0.179 does: OSC 7501) and a
+//! scratch Codex home, through an in-process supervisor and its wire:
+//! - its report reaches the client in `signals` (`agent`: Codex, its state);
+//! - the shell tab is followed by Codex's linker from that report: pending, then linked to the
+//!   session its first prompt makes;
+//! - when Codex leaves (`state=clear`), the tab is `not_linked` again, and is still a live shell.
+//!
+//! One test: it sets the supervisor's own environment (`KAAVA_CODEX_HOME`) before anything else
+//! runs in this binary. Every wait is bounded.
+mod common;
+
+use std::{sync::Arc, time::Duration};
+
+use common::{Client, Frame};
+use kaava_ipc::{ClientMsg, LinkState, Program, ServerMsg, SessionId};
+use kaava_supervisor::{
+    server::{ServerConfig, serve_with},
+    session::SessionManager,
+};
+use tokio::{net::TcpListener, sync::Notify};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-codex");
+const TOKEN: &str = "secret";
+
+/// Waits (at most 20 s) for tab `id`'s link to be `state`; its conversation, if any.
+async fn link(c: &mut Client, id: SessionId, state: LinkState) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match tokio::time::timeout_at(deadline, c.next()).await {
+            Ok(Frame::Msg(ServerMsg::Link { session_id, link })) if session_id == id && link.state == state => return link.conversation_id,
+            Ok(Frame::Output(sid, data)) => c.record(sid, &data),
+            Ok(_) => {}
+            Err(_) => panic!("tab {id} not {state:?} within 20 s; output: {}", c.output(id)),
+        }
+    }
+}
+
+/// Waits (at most 20 s) for tab `id`'s `signals` to carry Codex's report `state` (`None`: none).
+async fn reported(c: &mut Client, id: SessionId, state: Option<&str>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match tokio::time::timeout_at(deadline, c.next()).await {
+            Ok(Frame::Msg(ServerMsg::Signals { session_id, agent, .. })) if session_id == id && agent.as_ref().map(|a| (a.app.as_str(), a.state.as_str())) == state.map(|s| ("codex", s)) => return,
+            Ok(Frame::Output(sid, data)) => c.record(sid, &data),
+            Ok(_) => {}
+            Err(_) => panic!("tab {id}'s report never {state:?} within 20 s; output: {}", c.output(id)),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, bin, work) = (dir.path().join("codex"), dir.path().join("bin"), dir.path().join("work"));
+    for d in [&home, &bin, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let fake = bin.join("codex.exe");
+    std::fs::copy(FAKE, &fake).unwrap();
+    std::fs::write(format!("{}.codex-home", fake.display()), home.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: the only test in this binary, and nothing else runs yet.
+    unsafe {
+        std::env::set_var("KAAVA_CODEX_HOME", &home);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    common::bundled_conpty();
+    let manager = Arc::new(SessionManager::new(1 << 20));
+    let _server = tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    let mut c = Client::connect(port, TOKEN).await;
+    c.send(&ClientMsg::WatchLinks).await;
+    c.send(&ClientMsg::WatchSignals).await;
+
+    let cwd = work.to_string_lossy().into_owned();
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd), cols: 100, rows: 30, profile: None, command: None }).await;
+    let ServerMsg::Spawned { session: tab } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let a = tab.session_id;
+    assert_eq!((tab.program, tab.agent.as_deref()), (Program::Shell, None));
+    c.attach(a).await;
+    c.output_until(a, "work>").await;
+
+    // Codex, typed at the prompt: its report says what it is, and the tab is followed.
+    c.send(&ClientMsg::Input { session_id: a, data: format!("& '{}'\r", fake.display()) }).await;
+    c.output_until(a, "fake-codex ready ").await;
+    reported(&mut c, a, Some("idle")).await;
+    link(&mut c, a, LinkState::Pending).await;
+
+    // Its first prompt makes its session: the shell tab is linked to it.
+    c.send(&ClientMsg::Input { session_id: a, data: "prompt fix the lint\r".into() }).await;
+    let conv = link(&mut c, a, LinkState::Linked).await.expect("a conversation");
+    assert!(c.output(a).contains(&format!("fake-codex ready {conv}")), "linked to its own session: {}", c.output(a));
+    c.send(&ClientMsg::Input { session_id: a, data: "approve\r".into() }).await;
+    reported(&mut c, a, Some("blocked")).await;
+
+    // Codex leaves: its report clears, its link is undone, and the shell lives on.
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    reported(&mut c, a, None).await;
+    link(&mut c, a, LinkState::NotLinked).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "echo still-here\r".into() }).await;
+    c.output_until(a, "still-here").await;
+    c.send(&ClientMsg::Kill { session_id: a }).await;
+}

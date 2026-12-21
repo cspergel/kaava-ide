@@ -1127,9 +1127,14 @@ fn signals_msg(id: SessionId, facts: &Facts, bell: bool) -> kaava_ipc::ServerMsg
         title: facts.title.clone(),
         cursor_hidden: facts.cursor_hidden,
         progress: facts.progress.map(|(state, value)| kaava_ipc::Progress { state, value }),
+        agent: facts.agent.clone(),
         bell,
     }
 }
+
+/// How long before its first report a Codex typed in a shell may have started (its session's
+/// start, which the linker matches against).
+pub const CODEX_SHELL_SLACK: Duration = Duration::from_secs(20);
 
 /// Bytes of an output frame before its payload: the session id.
 pub const FRAME_HEADER: usize = size_of::<SessionId>();
@@ -1358,6 +1363,15 @@ struct Session {
     /// Its settled state has been Idle at least once (its agent at its prompt): before that, a
     /// dialog is part of its start (the composer's `prompt_seen`).
     prompt_seen: bool,
+    /// The phase Codex last said in this tab (started as Codex, or typed in it): a turn's end
+    /// reads Codex's limits again.
+    codex_phase: Option<timeline::capture::Phase>,
+    /// A plain shell tab's hub and Codex folder (its environment's), for a Codex typed at its
+    /// prompt: followed while Codex reports itself in it ([`kaava_ipc::AgentReport`]).
+    shell_hub: Option<std::sync::Weak<LinkHub>>,
+    codex_home: Option<std::path::PathBuf>,
+    /// Codex reports itself in this shell tab now (and the hub was told).
+    codex_shell: bool,
     /// A composer message waiting to be typed into it (MC3: one at most).
     held: Option<Held>,
     /// The redactor's hold on the keys its launch profile gave it (the adapters plan, AP11):
@@ -1440,6 +1454,10 @@ impl Session {
             peek: None,
             draft: Draft::default(),
             prompt_seen: false,
+            codex_phase: None,
+            shell_hub: None,
+            codex_home: None,
+            codex_shell: false,
             held: None,
             redact: None,
             killed: false,
@@ -1502,6 +1520,43 @@ impl Session {
         }
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
+        }
+        // Codex typed in a plain shell: followed from its first report, let go at its last.
+        if let Some(m) = &msg
+            && self.info.program == Program::Shell
+            && self.info.agent.is_none()
+        {
+            let now_codex = crate::agents::reported(&self.info, &m.facts).is_some_and(|a| a.id() == "codex");
+            if now_codex != self.codex_shell {
+                self.codex_shell = now_codex;
+                let hub = self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade);
+                if let (Some(hub), Some(home)) = (hub, self.codex_home.clone()) {
+                    let (id, cwd) = (self.info.session_id, self.info.cwd.clone());
+                    // Off `sessions`: following takes the hub's shell gate, then `sessions`.
+                    let _ = std::thread::Builder::new().name("codex-shell".into()).spawn(move || {
+                        if now_codex {
+                            hub.adopt_codex_shell(id, &home, cwd);
+                        } else {
+                            hub.release_codex_shell(id);
+                        }
+                    });
+                }
+            }
+        }
+        // A Codex turn's end: its limits may have moved (the usage thread reads them).
+        let hub = self.links.clone().or_else(|| self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade));
+        if let (Some(m), Some(h)) = (&msg, &hub)
+            && crate::agents::for_session(&self.info).or_else(|| crate::agents::reported(&self.info, &m.facts)).is_some_and(|a| a.id() == "codex")
+        {
+            use timeline::capture::Phase;
+            let phase = crate::agents::phase_of(&self.info, &m.facts);
+            if phase == Some(Phase::Idle)
+                && matches!(self.codex_phase, Some(Phase::Working | Phase::NeedsYou))
+                && let (Some(u), Some(home)) = (h.usage.get(), self.codex_home.clone().or_else(|| crate::agents::codex::codex_home(None)))
+            {
+                u.codex_turn(home);
+            }
+            self.codex_phase = phase;
         }
         // The playbook runner (the controller plan, M2.2): only while a run is active.
         if let (Some(m), Some(h)) = (&msg, &self.links)
@@ -1600,7 +1655,7 @@ impl Session {
 
     /// Whether its settled title is a spinner (Claude working), by its agent's rule.
     fn spinning(&self) -> bool {
-        let facts = crate::signals::Facts { title: self.settler.settled().0.title.clone(), cursor_hidden: false, progress: None };
+        let facts = crate::signals::Facts { title: self.settler.settled().0.title.clone(), cursor_hidden: false, progress: None, agent: None };
         crate::agents::phase_of(&self.info, &facts) == Some(timeline::capture::Phase::Working)
     }
 
@@ -2111,6 +2166,8 @@ pub struct LinkHub {
     shells: Arc<claude_agent::shell_claude::ShellClaudes>,
     /// Orders a shell tab's link reports and its release (see [`LinkHub::changed`]).
     shell_gate: Mutex<()>,
+    /// Plain shell tabs a Codex typed at their prompt is followed in (Codex's own report).
+    codex_shells: Mutex<std::collections::HashSet<SessionId>>,
     /// The hook feed (M8, `crate::hook_hub`): its intake listens while the `agent_hooks`
     /// setting is on.
     pub(crate) hooks: Arc<crate::hook_hub::HookHub>,
@@ -2238,7 +2295,7 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -2282,6 +2339,47 @@ impl LinkHub {
             return false;
         }
         true
+    }
+
+    /// Shell tab `id` reports Codex running in it (typed at its prompt): its link is followed by
+    /// Codex's linker as a Codex tab's is, from a little before the report ([`CODEX_SHELL_SLACK`]:
+    /// Codex dates its session from its start, and reports itself a moment after). Never stored:
+    /// the tab is still a shell. Nothing if the tab ended, or Codex left it, meanwhile.
+    fn adopt_codex_shell(&self, id: SessionId, home: &std::path::Path, cwd: Option<String>) {
+        let _gate = self.shell_gate.lock().unwrap();
+        let Some(map) = self.sessions.upgrade() else { return };
+        if !map.lock().unwrap().get(&id).is_some_and(|s| s.info.alive && s.codex_shell) {
+            return;
+        }
+        if !self.codex_shells.lock().unwrap().insert(id) {
+            return;
+        }
+        self.set(id, AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None });
+        if let Some(linker) = self.linker(&crate::agents::codex::adapter::CODEX) {
+            let spawned = Instant::now().checked_sub(CODEX_SHELL_SLACK).unwrap_or_else(Instant::now);
+            linker.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned, cwd }, home, None);
+        }
+    }
+
+    /// Shell tab `id`'s Codex left it (its report cleared, or the tab ended): its link is undone,
+    /// told as `not_linked`.
+    fn release_codex_shell(&self, id: SessionId) {
+        let _gate = self.shell_gate.lock().unwrap();
+        if !self.codex_shells.lock().unwrap().remove(&id) {
+            return;
+        }
+        for l in self.linkers_now() {
+            l.untrack(id);
+        }
+        if let Some(u) = self.usage.get() {
+            u.ended(id);
+        }
+        self.links.lock().unwrap().remove(&id);
+        let mut listeners = self.listeners.lock().unwrap();
+        listeners.retain(|b| !b.is_finished());
+        for b in listeners.iter() {
+            b.send(kaava_ipc::ServerMsg::Link { session_id: id, link: AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None } });
+        }
     }
 
     /// Shell tab `id`'s Claude exited (the tab lives on): everything [`Self::adopt_shell`] started
@@ -2395,7 +2493,7 @@ impl LinkHub {
         let shell = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).map(|s| s.info.program == Program::Shell && s.info.agent.is_none())).unwrap_or(false);
         if shell {
             let _gate = self.shell_gate.lock().unwrap();
-            if self.shells.adopted(id) {
+            if self.shells.adopted(id) || self.codex_shells.lock().unwrap().contains(&id) {
                 self.changed_now(id, change, true);
             }
         } else {
@@ -2618,10 +2716,18 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.subscribers.clear();
             // Ends the writer thread once it has finished (or failed) what is already queued.
             s.input = None;
-            (std::mem::replace(&mut s.pty, Pty::Released), s.shells.take())
+            let codex = std::mem::take(&mut s.codex_shell).then(|| s.shell_hub.clone()).flatten();
+            (std::mem::replace(&mut s.pty, Pty::Released), (s.shells.take(), codex))
         })
     };
-    let (released, shells) = released.unzip();
+    let (released, (shells, codex)) = match released {
+        Some((r, (sh, c))) => (Some(r), (Some(sh), c)),
+        None => (None, (None, None)),
+    };
+    // A Codex typed in it: let go (outside `sessions`, as its following was).
+    if let Some(hub) = codex.and_then(|w| w.upgrade()) {
+        hub.release_codex_shell(id);
+    }
     // A shell tab's watch for a Claude started in it: told outside `sessions` (it may stop a watch,
     // whose thread may be waiting for `sessions` to adopt).
     if let Some(sh) = shells.flatten() {
@@ -3876,6 +3982,11 @@ impl SessionManager {
     /// A plain shell tab `id` (no agent): Claude Code started in it is looked for from now on
     /// (`shell_claude`), in the Claude folder its environment names.
     fn watch_shell(&self, id: SessionId, spec: &SpawnSpec) {
+        // A Codex typed at its prompt reports itself (no watch needed): followed from its report.
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
+            s.shell_hub = Some(Arc::downgrade(&self.links));
+            s.codex_home = crate::agents::codex::codex_home(spec.env.as_ref());
+        }
         let Some(home) = crate::agents::adapter("claude").and_then(|a| a.home(spec.env.as_ref())) else { return };
         let child = {
             let mut map = self.sessions.lock().unwrap();
@@ -6511,7 +6622,7 @@ mod tests {
         assert_eq!(sent[0].0, t0 + 99 * MS + crate::signals::HOLD, "300 ms after the last change");
         assert_eq!(
             sent[0].1,
-            kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("title 99".into()), cursor_hidden: false, progress: None, bell: false }
+            kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("title 99".into()), cursor_hidden: false, progress: None, agent: None, bell: false }
         );
         assert_eq!(next_check(&timers), None, "quiet: no timer armed");
         deliver_at(&sessions, 1, b"plain output, no sequence\r\n", t0 + Duration::from_secs(11));
@@ -6553,7 +6664,7 @@ mod tests {
         deliver_at(&sessions, 1, b"done\x07\r\n", t0);
         assert_eq!(
             signal_msgs(&mut rx),
-            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: false, progress: None, bell: true }],
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: false, progress: None, agent: None, bell: true }],
             "a bell goes at once"
         );
         // A sequence split over two chunks counts once it is whole.
@@ -6564,7 +6675,7 @@ mod tests {
         fire_signals_until(&sessions, &timers, t0 + 1301 * MS, |_| {});
         assert_eq!(
             signal_msgs(&mut rx),
-            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: true, progress: None, bell: false }]
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: None, cursor_hidden: true, progress: None, agent: None, bell: false }]
         );
     }
 
@@ -6600,12 +6711,12 @@ mod tests {
         let mut first = manager.watch_signals_channel();
         assert_eq!(
             signal_msgs(&mut first),
-            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("one".into()), cursor_hidden: true, progress: None, bell: false }]
+            vec![kaava_ipc::ServerMsg::Signals { session_id: 1, title: Some("one".into()), cursor_hidden: true, progress: None, agent: None, bell: false }]
         );
         let mut second = manager.watch_signals_channel();
         assert_eq!(signal_msgs(&mut second).len(), 1);
         manager.sessions.lock().unwrap().get_mut(&2).unwrap().pump_signals(t0 + 500 * MS);
-        let two = kaava_ipc::ServerMsg::Signals { session_id: 2, title: Some("two".into()), cursor_hidden: false, progress: None, bell: false };
+        let two = kaava_ipc::ServerMsg::Signals { session_id: 2, title: Some("two".into()), cursor_hidden: false, progress: None, agent: None, bell: false };
         assert_eq!(signal_msgs(&mut first), vec![two.clone()]);
         assert_eq!(signal_msgs(&mut second), vec![two]);
         // A watcher that has gone is dropped; the others still get theirs.
@@ -6685,8 +6796,8 @@ mod tests {
 
     fn facts_of(m: &kaava_ipc::ServerMsg) -> Facts {
         match m {
-            kaava_ipc::ServerMsg::Signals { title, cursor_hidden, progress, .. } => {
-                Facts { title: title.clone(), cursor_hidden: *cursor_hidden, progress: progress.map(|p| (p.state, p.value)) }
+            kaava_ipc::ServerMsg::Signals { title, cursor_hidden, progress, agent, .. } => {
+                Facts { title: title.clone(), cursor_hidden: *cursor_hidden, progress: progress.map(|p| (p.state, p.value)), agent: agent.clone() }
             }
             other => panic!("not signals: {other:?}"),
         }

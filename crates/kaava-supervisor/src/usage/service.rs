@@ -131,6 +131,8 @@ struct Inbox {
     settings: Vec<(String, String)>,
     listen: Vec<Arc<Backlog>>,
     refresh: Vec<Arc<Backlog>>,
+    /// Codex folders whose limits may have changed (a Codex turn ended in a tab).
+    codex: Vec<PathBuf>,
     /// The thread waits for a model run due by then (a change it holds for the run's slot): the
     /// Spy's batches until then join that run without waking it.
     run_at: Option<Instant>,
@@ -224,6 +226,12 @@ impl UsageHub {
     pub fn linked(&self, id: SessionId, conversation: &str) {
         let conv = conversation.to_owned();
         self.post(|i| i.links.push(LinkEv::Linked(id, conv)));
+    }
+
+    /// A Codex turn ended in a tab whose Codex folder is `home`: its limits are read again (the
+    /// end of its newest rollouts, on this service's thread).
+    pub fn codex_turn(&self, home: PathBuf) {
+        self.post(|i| i.codex.push(home));
     }
 
     /// Tab `id`'s process ended (its conversations' usage stays, as an ended tab's).
@@ -331,6 +339,8 @@ struct Worker {
     /// Each open tab's conversations, its current one last.
     tab_convs: HashMap<SessionId, Vec<String>>,
     wire_settings: UsageSettings,
+    /// Codex's limits, as its last turn in a tab reported them.
+    codex: Option<kaava_ipc::CodexUsage>,
     learned: Option<LearnedCeiling>,
     listeners: Vec<Arc<Backlog>>,
     sent: Option<UsageState>,
@@ -429,6 +439,7 @@ impl Worker {
             recent: Arc::clone(&hub.recent),
             tab_convs: HashMap::new(),
             wire_settings,
+            codex: None,
             learned,
             listeners: Vec::new(),
             sent: None,
@@ -545,6 +556,16 @@ impl Worker {
                     self.links_rev += 1;
                     self.dirty = true;
                 }
+            }
+        }
+        let mut homes = inbox.codex;
+        homes.dedup();
+        for home in homes {
+            if let Some(l) = super::codex::latest(&home)
+                && self.codex.as_ref().is_none_or(|c| c.as_of <= l.at_ms)
+            {
+                self.codex = Some(codex_usage(&l));
+                self.dirty = true;
             }
         }
         for (k, v) in inbox.settings {
@@ -758,7 +779,7 @@ impl Worker {
         // The one one-shot: when the pace turns idle.
         self.idle_at_ms = (!m.five_hour.idle).then(|| events.iter().filter(|e| e.at_ms <= now_ms).map(|e| e.at_ms).max()).flatten().map(|t| t + model::IDLE_MS);
         self.put_events(events);
-        wire(&m, now_ms, &self.exact, &self.wire_settings)
+        UsageState { codex: self.codex.clone(), ..wire(&m, now_ms, &self.exact, &self.wire_settings) }
     }
 
     fn maybe_run(&mut self, h: &UsageHub, now: Instant, _force: bool) {
@@ -863,7 +884,7 @@ impl Worker {
 }
 
 fn inbox_has_work(i: &Inbox) -> bool {
-    i.stop || !i.spy.is_empty() || i.watch_bits != 0 || i.exact || !i.links.is_empty() || !i.settings.is_empty() || !i.listen.is_empty() || !i.refresh.is_empty()
+    i.stop || !i.spy.is_empty() || i.watch_bits != 0 || i.exact || !i.links.is_empty() || !i.settings.is_empty() || !i.listen.is_empty() || !i.refresh.is_empty() || !i.codex.is_empty()
 }
 
 fn round(x: f64) -> f64 {
@@ -982,8 +1003,20 @@ pub fn wire(m: &model::Model, now_ms: u64, exact: &Exact, settings: &UsageSettin
         other,
         share_unit: unit(m.share_unit),
         exact: kaava_ipc::UsageExact { on: exact.any(), last_sample_at: exact.last_sample_at() },
-        settings: settings.clone(),
+        settings: settings.clone(),        codex: None,
     }
+}
+
+/// Codex's limits as the meter sends them: its windows shortest first, resets in Unix ms.
+pub fn codex_usage(l: &super::codex::Limits) -> kaava_ipc::CodexUsage {
+    let mut windows: Vec<kaava_ipc::CodexWindow> = [l.primary, l.secondary]
+        .into_iter()
+        .flatten()
+        .filter(|w| w.used_percent.is_finite())
+        .map(|w| kaava_ipc::CodexWindow { used_pct: round(w.used_percent), minutes: w.window_minutes.and_then(|m| u64::try_from(m).ok()), resets_at: w.resets_at.and_then(|s| u64::try_from(s).ok()).map(|s| s * 1000) })
+        .collect();
+    windows.sort_by_key(|w| w.minutes.unwrap_or(u64::MAX));
+    kaava_ipc::CodexUsage { plan: l.plan.clone(), as_of: l.at_ms, windows }
 }
 
 /// The samples' folder for the state folder `state_dir`.

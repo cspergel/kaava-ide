@@ -25,6 +25,10 @@
 //! A user who reordered or removed the title's items (`tui.terminal_title`) gets a rule that may
 //! read idle while Codex works: never a false Needs you. The cursor is not read: the source says
 //! nothing of it.
+//!
+//! **Codex's own report comes first** ([`report_phase`]): Codex CLI 0.179 says its state itself
+//! (OSC 7501, `state=working|blocked|done|idle:app=codex`, recorded H-P1 2026-12-20), whatever its
+//! title shows. The title rule is for an older Codex, which sends none.
 
 use std::path::{Path, PathBuf};
 
@@ -89,7 +93,7 @@ impl Adapter for Codex {
     }
 
     fn phase(&self, facts: &Facts) -> Option<Phase> {
-        phase(facts.title.as_deref())
+        facts.agent.as_ref().filter(|r| r.app == "codex").and_then(report_phase).or_else(|| phase(facts.title.as_deref()))
     }
 
     fn transcript(&self, home: &Path, conv: &str, _cwd: Option<&str>) -> Option<PathBuf> {
@@ -119,6 +123,17 @@ impl Adapter for Codex {
 
     fn isolate_args(&self, name: &str) -> Option<Vec<String>> {
         super::worktree::args(name)
+    }
+}
+
+/// The phase Codex's own report says: `working` Working, `blocked` (an approval, a question, the
+/// folder's trust) Needs you, `done` and `idle` Idle; a state this build does not know says nothing.
+pub fn report_phase(r: &kaava_ipc::AgentReport) -> Option<Phase> {
+    match r.state.as_str() {
+        "working" => Some(Phase::Working),
+        "blocked" => Some(Phase::NeedsYou),
+        "done" | "idle" => Some(Phase::Idle),
+        _ => None,
     }
 }
 
@@ -162,10 +177,27 @@ mod tests {
         assert_eq!(agents::wire_agent(&CODEX).as_deref(), Some("codex"));
         assert_eq!(agents::wire_agent(&crate::agents::claude::adapter::CLAUDE), None, "Claude is said by its program");
         let mut info = kaava_ipc::SessionInfo { session_id: 1, title: "S01".into(), program: Program::Shell, alive: true, exit_code: None, cwd: None, key: None, restored: None, save_screen: None, worktree: None, held: None, profile: None, started_from: None, agent: Some("codex".into()) };
-        let f = Facts { title: Some("\u{280b} shop".into()), cursor_hidden: false, progress: None };
+        let f = Facts { title: Some("\u{280b} shop".into()), cursor_hidden: false, progress: None, agent: None };
         assert_eq!(agents::phase_of(&info, &f), Some(Phase::Working));
         info.agent = None;
         assert_eq!(agents::phase_of(&info, &f), None, "the same title in a shell says nothing");
+        // Codex typed in a shell says what it is itself.
+        let said = |state: &str| Facts { agent: Some(kaava_ipc::AgentReport { app: "codex".into(), state: state.into(), kind: None }), ..f.clone() };
+        assert_eq!(agents::phase_of(&info, &said("blocked")), Some(Phase::NeedsYou), "its report, not its spinner");
+        assert_eq!(agents::phase_of(&info, &said("done")), Some(Phase::Idle));
+        let other = Facts { agent: Some(kaava_ipc::AgentReport { app: "other".into(), state: "working".into(), kind: None }), ..f.clone() };
+        assert_eq!(agents::phase_of(&info, &other), None, "an app no adapter knows is no agent");
+    }
+
+    #[test]
+    fn codexs_own_report_comes_before_its_title() {
+        let f = |state: Option<&str>, title: &str| Facts { title: Some(title.into()), cursor_hidden: false, progress: None, agent: state.map(|s| kaava_ipc::AgentReport { app: "codex".into(), state: s.into(), kind: None }) };
+        assert_eq!(CODEX.phase(&f(Some("working"), "fix | shop")), Some(Phase::Working));
+        assert_eq!(CODEX.phase(&f(Some("blocked"), "\u{280b} fix | shop")), Some(Phase::NeedsYou));
+        assert_eq!(CODEX.phase(&f(Some("done"), "\u{280b} fix | shop")), Some(Phase::Idle));
+        assert_eq!(CODEX.phase(&f(Some("idle"), "[ ! ] Action Required | shop")), Some(Phase::Idle));
+        assert_eq!(CODEX.phase(&f(Some("thinking"), "\u{280b} fix | shop")), Some(Phase::Working), "a state not known: the title's");
+        assert_eq!(CODEX.phase(&f(None, "[ ! ] Action Required | shop")), Some(Phase::NeedsYou), "an older Codex: the title's");
     }
 
     #[test]

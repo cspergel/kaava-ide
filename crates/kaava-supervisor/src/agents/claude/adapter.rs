@@ -134,7 +134,7 @@ mod tests {
     }
 
     fn facts(title: Option<&str>, cursor_hidden: bool) -> Facts {
-        Facts { title: title.map(str::to_owned), cursor_hidden, progress: None }
+        Facts { title: title.map(str::to_owned), cursor_hidden, progress: None, agent: None }
     }
 
     /// The registry: Claude's tabs get Claude's rule through the seam; a shell gets none, so a

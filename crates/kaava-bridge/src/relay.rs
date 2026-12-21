@@ -70,6 +70,7 @@ struct Signals {
     title: Option<String>,
     cursor_hidden: bool,
     progress: Option<kaava_ipc::Progress>,
+    agent: Option<kaava_ipc::AgentReport>,
 }
 
 /// The mark Claude Code puts before its title when it is not working (`signals.rs`'s IDLE_MARK).
@@ -90,7 +91,7 @@ fn glyph_turn_only(told: &Signals, next: &Signals, bell: bool) -> bool {
         (Some((a, ta)), Some((b, tb))) => a != b && ta == tb,
         _ => false,
     };
-    turned && !bell && told.cursor_hidden == next.cursor_hidden && told.progress == next.progress
+    turned && !bell && told.cursor_hidden == next.cursor_hidden && told.progress == next.progress && told.agent == next.agent
 }
 
 /// Whether a supervisor message goes to the phone (§2.9's list). No wildcard: a new variant must
@@ -473,8 +474,8 @@ impl Relay {
                 ServerMsg::Error { message: if kept { message } else { REFUSED_BY_PC.into() } }
             }
             ServerMsg::State { restore_mode, retention_days, tabs, layout, .. } => ServerMsg::State { restore_mode, retention_days, window: None, tabs, layout, settings: Default::default() },
-            ServerMsg::Signals { session_id, title, cursor_hidden, progress, bell } => {
-                let next = Signals { title: title.clone(), cursor_hidden, progress };
+            ServerMsg::Signals { session_id, title, cursor_hidden, progress, agent, bell } => {
+                let next = Signals { title: title.clone(), cursor_hidden, progress, agent: agent.clone() };
                 // The glyph's turn alone (or nothing new) is dropped, and is what the phone's title is
                 // compared with next: Working starting or stopping still goes.
                 let told = self.signals.insert(session_id, next.clone());
@@ -482,7 +483,7 @@ impl Relay {
                     return Vec::new();
                 }
                 changed.push(session_id);
-                ServerMsg::Signals { session_id, title, cursor_hidden, progress, bell }
+                ServerMsg::Signals { session_id, title, cursor_hidden, progress, agent, bell }
             }
             ServerMsg::Sessions { sessions } => {
                 for s in &sessions {
@@ -544,7 +545,7 @@ mod tests {
     }
 
     fn sig(id: SessionId, title: &str) -> ServerMsg {
-        ServerMsg::Signals { session_id: id, title: Some(title.into()), cursor_hidden: false, progress: None, bell: false }
+        ServerMsg::Signals { session_id: id, title: Some(title.into()), cursor_hidden: false, progress: None, agent: None, bell: false }
     }
 
     fn act(id: &str, kind: BasedKind, rev: u64, msg: ClientMsg) -> String {
@@ -643,7 +644,7 @@ mod tests {
         assert!(r.from_supervisor(sig(2, "◑ Fixing lint")).is_empty(), "the glyph's turn alone");
         assert!(r.from_supervisor(sig(2, "◐ Fixing lint")).is_empty());
         assert_eq!(r.from_supervisor(sig(2, "◐ Fixing tests")).len(), 2, "a new text");
-        let bell = ServerMsg::Signals { session_id: 2, title: Some("◑ Fixing tests".into()), cursor_hidden: false, progress: None, bell: true };
+        let bell = ServerMsg::Signals { session_id: 2, title: Some("◑ Fixing tests".into()), cursor_hidden: false, progress: None, agent: None, bell: true };
         assert_eq!(r.from_supervisor(bell).len(), 2, "a bell");
         assert_eq!(r.from_supervisor(sig(2, "✳ Fixing tests")).len(), 2, "Working stops: sent");
         assert_eq!(r.from_supervisor(sig(3, "◑ Other")).len(), 2, "per session");

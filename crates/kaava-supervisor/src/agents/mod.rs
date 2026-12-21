@@ -243,7 +243,17 @@ pub fn wire_agent(a: &dyn Adapter) -> Option<String> {
 /// Session `info`'s phase by its adapter's rule ([`phase`] by its session, so a non-Claude agent's
 /// tab gets its own rule, or none).
 pub fn phase_of(info: &kaava_ipc::SessionInfo, facts: &Facts) -> Option<Phase> {
-    for_session(info).and_then(|a| a.phase(facts))
+    for_session(info).or_else(|| reported(info, facts)).and_then(|a| a.phase(facts))
+}
+
+/// The agent a shell tab's program says it is ([`kaava_ipc::AgentReport`]: Codex typed at its
+/// prompt): a shell's adapter by the report's `app`, while the report lasts.
+pub fn reported(info: &kaava_ipc::SessionInfo, facts: &Facts) -> Option<&'static dyn Adapter> {
+    if info.program != Program::Shell || info.agent.is_some() {
+        return None;
+    }
+    let a = adapter(&facts.agent.as_ref()?.app)?;
+    (a.program() == Program::Shell).then_some(a)
 }
 
 /// A session's phase by its adapter's rule: `None` for a session no adapter knows (a shell): no

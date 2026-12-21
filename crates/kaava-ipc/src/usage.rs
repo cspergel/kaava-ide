@@ -276,6 +276,32 @@ pub struct UsageState {
     pub share_unit: UsageUnit,
     pub exact: UsageExact,
     pub settings: UsageSettings,
+    /// Codex CLI's own limits, for its plan (never mixed with Claude's windows): absent until a
+    /// Codex turn in a Kaava tab has reported them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexUsage>,
+}
+
+/// Codex CLI's limits as its last `token_count` said (its rollout): Codex's own numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodexUsage {
+    /// Codex's plan (`plus`, `pro`, `prolite`, …), as it names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// When Codex said it (Unix ms).
+    pub as_of: u64,
+    /// Its windows, shortest first: each `used_pct` (it can pass 100), its length in minutes
+    /// (10080: a week) and its reset (Unix ms).
+    pub windows: Vec<CodexWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodexWindow {
+    pub used_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 // A message type must be `Eq` (as every `ServerMsg` is): the numbers here are finite, never NaN

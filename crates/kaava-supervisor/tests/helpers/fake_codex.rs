@@ -16,6 +16,9 @@
 //!   `busy` (a spinner title, `⠋ <folder>`), `approve` (`[ ! ] Action Required | <folder>`), `idle`
 //!   (the folder's name), `tool <command>` (an `exec_command` call and its output), `new` (`/new`: a
 //!   new session, its rollout at its next prompt), `exit` (exits 0).
+//! - **Its own state report**, as Codex CLI 0.179 sends it (recorded H-P1, 2026-12-20): OSC 7501
+//!   `state=idle:app=codex` at start and at `idle`, `working` at `busy`, `blocked` (`kind=permission`)
+//!   at `approve`, and `state=clear` as it exits.
 use std::{
     io::{BufRead, Write},
     path::PathBuf,
@@ -82,6 +85,10 @@ fn main() {
         print!("\x1b]0;{t}\x07");
         std::io::stdout().flush().unwrap();
     };
+    let report = |state: &str| {
+        print!("\x1b]7501;{state}\x07");
+        std::io::stdout().flush().unwrap();
+    };
     let fresh = |forked_from: Option<String>| Session { id: new_id(), started: now_ms(), file: None, forked_from };
     let mut s = match args.as_slice() {
         [cmd, id] if cmd == "resume" => {
@@ -94,6 +101,7 @@ fn main() {
     println!("fake-codex argv: {args:?}");
     println!("fake-codex ready {}", s.id);
     title(&folder);
+    report("state=idle:app=codex");
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -111,14 +119,27 @@ fn main() {
                 append(&path, &format!(r#"{{"timestamp":"{}","type":"response_item","payload":{{"type":"function_call","name":"exec_command","arguments":{},"call_id":"call_{}"}}}}"#, iso(now_ms()), json(&args), now_ms()));
                 println!("fake-codex tool {rest}");
             }
-            "busy" => title(&format!("\u{280b} {folder}")),
-            "approve" => title(&format!("[ ! ] Action Required | {folder}")),
-            "idle" => title(&folder),
+            "busy" => {
+                title(&format!("\u{280b} {folder}"));
+                report("state=working:app=codex");
+            }
+            "approve" => {
+                title(&format!("[ ! ] Action Required | {folder}"));
+                report("state=blocked:app=codex:kind=permission");
+            }
+            "idle" => {
+                title(&folder);
+                report("state=idle:app=codex");
+            }
             "new" => {
                 s = fresh(None);
                 println!("fake-codex ready {}", s.id);
             }
-            "exit" => return,
+            "exit" => {
+                report("state=clear");
+                title("");
+                return;
+            }
             _ => {}
         }
     }

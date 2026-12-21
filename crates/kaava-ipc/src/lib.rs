@@ -79,7 +79,7 @@ pub use new_project::FEATURE_PROJECT_CREATE;
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
 pub use messages::{
-    AgentLink, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, FEATURE_HOOKS, FEATURE_SPAWN_REQ, HookSignal, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
+    AgentLink, AgentReport, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, FEATURE_HOOKS, FEATURE_SPAWN_REQ, HookSignal, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SavedScreen,
     ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement, Worktree,
 };
 // The Spy (its own block: the Spy plan, Task 4).
@@ -98,7 +98,7 @@ pub use compose::{FEATURE_COMPOSE, MAX_COMPOSE_BYTES, MAX_COMPOSE_ID, MAX_RECIPI
 // The timeline (its own block: the review cards plan, §4).
 pub use timeline::{FEATURE_TIMELINE, GIT_POINT_FILES, GitFile, GitPoint, MAX_KEEPS_PATH, MAX_TIMELINE_EVENTS, TimelineEvent, TimelineFrame, TimelineGit, TimelineKind};
 // The quota forecaster (its own block: docs/plans/2026-11-27-quota-forecaster.md).
-pub use usage::{CeilingFrom, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
+pub use usage::{CeilingFrom, CodexUsage, CodexWindow, FEATURE_USAGE, HitWindow, NoForecast, OtherKind, OtherUsage, SessionUsage, StatuslineSnippet, USAGE_SETTINGS, UsageCeiling, UsageExact, UsageForecast, UsageHit, UsageSettings, UsageSource, UsageState, UsageUnit, UsageWarn, UsageWindow};
 // The Build Map's plan (its own block: the controller plan, M1.5).
 pub use plan::FEATURE_PLAN;
 // The controller plan, M2.6-M2.8: the Build Map's timeline, evidence and sources.

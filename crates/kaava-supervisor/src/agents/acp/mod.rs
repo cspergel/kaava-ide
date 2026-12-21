@@ -163,7 +163,7 @@ mod tests {
             assert!(crate::agents::adapter(a.id()).is_none(), "{} is not spawned as a terminal tab", a.id());
             assert_eq!(a.resume_args(ResumeMode::Resume, "x"), None);
             assert_eq!(a.isolate_args("x"), None);
-            assert_eq!(a.phase(&Facts { title: Some("\u{280b} x".into()), cursor_hidden: true, progress: None }), None, "never a screen's phase");
+            assert_eq!(a.phase(&Facts { title: Some("\u{280b} x".into()), cursor_hidden: true, progress: None, agent: None }), None, "never a screen's phase");
         }
         assert_eq!(ACP_ADAPTERS.len(), known::KNOWN.len());
     }

@@ -22,6 +22,12 @@
 //!   `item_completed` whose `item` is a `UserMessage` (a "paginated" one: `protocol/src/items.rs`,
 //!   its `text` inputs joined by a line end). The two are never both written for one thread
 //!   (`rollout/src/policy.rs`).
+//! - **Code mode** (Codex CLI 0.179, recorded H-P1 2026-12-20): every command is a
+//!   `custom_tool_call` named `exec` whose `input` is a script calling the tools
+//!   (`text(await tools.exec_command({cmd:"git log -1"}))`): a [`Event::ToolUse`] named
+//!   `exec_command`, its target the first `cmd:` string in it ([`script_cmd`]); a patch in it names
+//!   its files as `apply_patch`'s do. Its `wait` calls (for a command still running) are no tool
+//!   call of the user's: skipped.
 //! - **`compacted`:** [`Event::Compacted`].
 //! - **Usage** (`token_count`) is the forecaster's own read (`usage::codex`), not the Spy's.
 //!
@@ -106,6 +112,35 @@ impl CodexRecords {
     }
 }
 
+/// The first `cmd:` string of a code-mode script (`exec_command({cmd:"…"})`, quoted with `"`, `'`
+/// or a backtick), its escapes undone; `None` if it has none.
+pub fn script_cmd(script: &str) -> Option<String> {
+    let at = script.find("exec_command(")?;
+    let rest = &script[at..];
+    let rest = rest[rest.find("cmd")? + 3..].trim_start().strip_prefix(':')?.trim_start();
+    let quote = rest.chars().next().filter(|q| matches!(q, '"' | '\'' | '`'))?;
+    let mut out = String::new();
+    let mut chars = rest[1..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => {}
+                other => out.push(other),
+            },
+            c if c == quote => return Some(out),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// A script's `\n` escapes made line ends (a patch passed as a string literal).
+fn unescape(script: &str) -> String {
+    script.replace("\\n", "\n")
+}
+
 /// The files a patch names, in order (`apply-patch/src/parser.rs`'s markers).
 pub fn patch_files(patch: &str) -> Vec<String> {
     const MARKERS: [&str; 4] = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
@@ -137,6 +172,9 @@ impl RecordParser for CodexRecords {
             ("compacted", _) => out.events.push(Event::Compacted { at }),
             ("response_item", Some("function_call")) => {
                 let (Some(name), Some(id)) = (p.name, p.call_id) else { return parsed };
+                if name == "wait" {
+                    return parsed;
+                }
                 let target = (name == "exec_command").then(|| p.arguments.as_deref().and_then(|a| serde_json::from_str::<ExecArgs>(a).ok()).and_then(|a| a.cmd)).flatten().map(|c| cap_line(&c));
                 out.events.push(Event::ToolUse { id, name, target, sidechain: false, at, agent: None, todos: None, background: None });
             }
@@ -146,8 +184,21 @@ impl RecordParser for CodexRecords {
             }
             ("response_item", Some("custom_tool_call")) => {
                 let (Some(name), Some(id)) = (p.name, p.call_id) else { return parsed };
-                let files = if name == "apply_patch" { patch_files(p.input.as_deref().unwrap_or_default()) } else { Vec::new() };
-                out.events.push(Event::ToolUse { id: id.clone(), name, target: files.first().map(|f| cap_line(f)), sidechain: false, at, agent: None, todos: None, background: None });
+                let input = p.input.as_deref().unwrap_or_default();
+                let (name, files, cmd) = match name.as_str() {
+                    "apply_patch" => (name, patch_files(input), None),
+                    "exec" => {
+                        let files = patch_files(&unescape(input));
+                        match script_cmd(input) {
+                            Some(cmd) => ("exec_command".to_owned(), files, Some(cmd)),
+                            None if !files.is_empty() => ("apply_patch".to_owned(), files, None),
+                            None => (name, files, None),
+                        }
+                    }
+                    _ => (name, Vec::new(), None),
+                };
+                let target = cmd.or_else(|| files.first().cloned()).map(|t| cap_line(&t));
+                out.events.push(Event::ToolUse { id: id.clone(), name, target, sidechain: false, at, agent: None, todos: None, background: None });
                 for path in files {
                     out.edits.push(FileEdit { id: Some(id.clone()), path, cwd: self.cwd.clone(), sidechain: false, at });
                 }
@@ -190,5 +241,31 @@ mod tests {
         assert_eq!(patch_files(p), ["src/new.rs", "src/lib.rs", "src/lib2.rs", "old.txt"]);
         assert!(patch_files("*** Begin Patch\n+*** Add File: not/a/header\n*** End Patch").is_empty(), "an added line that looks like a header is not one");
         assert!(patch_files("*** Add File: \n").is_empty());
+    }
+
+    #[test]
+    fn a_code_mode_scripts_command_is_its_first_cmd_string() {
+        assert_eq!(script_cmd(r#"text(await tools.exec_command({cmd:"git log --oneline -1\nGet-Content calc.py"}))"#).as_deref(), Some("git log --oneline -1\nGet-Content calc.py"));
+        assert_eq!(script_cmd("text(await tools.exec_command({cmd:`Add-Content -Path calc.py -Value 'x'\nGet-Content calc.py`}))").as_deref(), Some("Add-Content -Path calc.py -Value 'x'\nGet-Content calc.py"));
+        assert_eq!(script_cmd(r#"await tools.exec_command({ cmd : 'say \'hi\'', workdir: "x" })"#).as_deref(), Some("say 'hi'"));
+        assert_eq!(script_cmd(r#"text(await tools.view_image({path:"a.png"}))"#), None);
+        assert_eq!(script_cmd(r#"tools.exec_command({cmd:"never closed"#), None);
+    }
+
+    /// Codex CLI 0.179's recorded turns (H-P1, 2026-12-20; redacted): its prompt, its two commands
+    /// (each run through code mode's `exec`), and no tool call for its `wait`s.
+    #[test]
+    fn codex_0179s_recorded_turns_give_its_prompts_and_commands() {
+        let fixture = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex/recorded-0.179-turns.rollout")).unwrap();
+        let mut r = CodexRecords::new();
+        let mut out = Batch::default();
+        for line in fixture.lines() {
+            r.line(Path::new("x.jsonl"), line.as_bytes(), &mut out);
+        }
+        let calls: Vec<(String, Option<String>)> = out.events.iter().filter_map(|e| match e { Event::ToolUse { name, target, .. } => Some((name.clone(), target.clone())), _ => None }).collect();
+        assert_eq!(calls, [("exec_command".to_owned(), Some("git log --oneline -1".to_owned())), ("exec_command".to_owned(), Some("Add-Content -Path calc.py -Value 'def sub(a, b): return a - b'".to_owned()))]);
+        assert_eq!(out.prompts.len(), 2, "the first turn's prompt and the resumed one's");
+        assert_eq!(out.prompts[0].hash, prompt_hash("Run the shell command git log --oneline -1, then add a line \"def sub(a, b): return a - b\" to calc.py. Keep the reply short."));
+        assert_eq!(r.cwd.as_deref(), Some(r"C:\Users\user\AppData\Local\Temp\kaava-codex-rec\proj"));
     }
 }

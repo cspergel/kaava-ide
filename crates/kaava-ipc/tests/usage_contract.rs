@@ -66,6 +66,7 @@ fn server(name: &str) -> ServerMsg {
             share_unit: UsageUnit::CostEq,
             exact: UsageExact::default(),
             settings: UsageSettings::default(),
+            codex: None,
         }),
         "usage_exact_soon" => usage(UsageState {
             at: AT,
@@ -95,6 +96,7 @@ fn server(name: &str) -> ServerMsg {
             share_unit: UsageUnit::CostEq,
             exact: UsageExact { on: true, last_sample_at: Some(1_795_702_400_000) },
             settings: UsageSettings { ceiling_5h_tokens: Some(4_000_000), warn_minutes_soon: 45, warn_minutes_imminent: 15, warn_pct: 85.0, ..UsageSettings::default() },
+            codex: None,
         }),
         "usage_learned_hit" => usage(UsageState {
             at: AT,
@@ -118,6 +120,7 @@ fn server(name: &str) -> ServerMsg {
             share_unit: UsageUnit::Tokens,
             exact: UsageExact { on: false, last_sample_at: Some(1_795_600_000_000) },
             settings: UsageSettings { ceiling_5h_usd: Some(18.5), ..UsageSettings::default() },
+            codex: None,
         }),
         "statusline_snippet" => ServerMsg::StatuslineSnippet {
             snippet: Box::new(StatuslineSnippet {

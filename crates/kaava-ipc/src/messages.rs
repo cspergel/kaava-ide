@@ -1237,6 +1237,19 @@ pub struct Progress {
     pub value: u8,
 }
 
+/// An agent CLI's own report of its state (OSC 7501, Codex CLI 0.179 and later:
+/// `ESC ] 7501 ; state=<state>:app=<app>[:kind=<kind>][:id=<id>] BEL`). `state` as sent:
+/// `working`, `blocked` (it waits for the user: `kind` says why, `permission` for an approval),
+/// `done` (a turn ended) or `idle` (at its prompt); `state=clear` (it left, or a block ended) is no
+/// report at all. Each value is ASCII, at most 32 bytes; a report without `app` is ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub app: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -1307,6 +1320,7 @@ pub enum ServerMsg {
     /// `progress`: the last OSC 9;4, absent if there has been none.
     /// `bell`: a bell (BEL outside a string) or a notification (OSC 9, OSC 777 notify, OSC 99)
     /// came since the previous message; sent only when true.
+    /// `agent`: the last [`AgentReport`] its program sent (OSC 7501), absent if none or cleared.
     Signals {
         session_id: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1315,6 +1329,8 @@ pub enum ServerMsg {
         cursor_hidden: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         progress: Option<Progress>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentReport>,
         #[serde(default, skip_serializing_if = "is_false")]
         bell: bool,
     },
