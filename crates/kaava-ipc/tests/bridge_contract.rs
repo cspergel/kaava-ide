@@ -183,10 +183,10 @@ fn variant(m: &ClientMsg) -> usize {
         // A spawn wrapped for its answer's id (found 2026-12-15): the PC's own tabs, refused.
         M::Request { .. } => 162,
         // Kaava Remote: checked typing, its own rule.
-        M::RemoteInput(_) => 163,
+        M::RemoteInput(_) => 163, M::ViewOpen { .. } => 164, M::ViewAck { .. } => 165, M::ViewClose { .. } => 166, M::SizeTake { .. } => 167, M::SizeRelease { .. } => 168, M::PcUse => 169,
     }
 }
-const VARIANTS: usize = 164;
+const VARIANTS: usize = 170;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -225,7 +225,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     // Web Push (Task 10): the phone's own subscription, and nothing else is the role's own.
     assert_eq!(named(Rule::Own), ["phone_push".to_owned()].into_iter().collect());
     // Kaava Remote (docs/design/phone-remote, section 10.6): its own messages, never plain `input`.
-    assert_eq!(named(Rule::Drive), ["remote_input".to_owned()].into_iter().collect());
+    assert_eq!(named(Rule::Drive), ["remote_input", "view_open", "view_ack", "view_close", "size_take", "size_release", "pc_use"].map(String::from).into_iter().collect());
     for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write", "os_notify_status", "os_notify_shortcut", "cos_folder", "set_cos_folder", "watch_cos", "unwatch_cos", "questions_reply", "offer_dismiss", "spawn_facts", "watch_agent_teams", "unwatch_agent_teams", "watch_spy_batched", "inbox_stage", "inbox_remove", "image_read", "capture_allow", "capture", "capture_hand", "shell_suggestions", "acp_sessions", "acp_start", "acp_watch", "acp_unwatch", "acp_prompt", "acp_cancel", "acp_close", "acp_set_mode", "acp_authenticate", "acp_answer", "acp_resume", "acp_list", "project_create", "plan_find", "request"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }

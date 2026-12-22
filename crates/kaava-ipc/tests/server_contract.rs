@@ -172,6 +172,29 @@ fn expected(name: &str) -> ServerMsg {
         // Kaava Remote's typing, answered by its id.
         "remote_input_ok" => ServerMsg::RemoteInputOk { id: "r1".into() },
         "remote_input_refused" => ServerMsg::RemoteInputRefused { id: "r2".into(), reason: kaava_ipc::RemoteRefusal::Changed },
+        "view" => {
+            use kaava_ipc::{PeekColour as C, PeekRun, PeekStyle, RemoteRow};
+            ServerMsg::View(Box::new(kaava_ipc::RemoteView {
+                session_id: 3,
+                seq: 2,
+                full: false,
+                cols: 120,
+                rows: 30,
+                top: 512,
+                phone: false,
+                alt: false,
+                mouse: true,
+                cursor: Some([2, 29]),
+                fast: false,
+                styles: vec![PeekStyle(C::Default, C::Default, 0), PeekStyle(C::Index(2), C::Rgb(0x1b, 0x24, 0x38), 1)],
+                changed: vec![RemoteRow { at: 541, runs: vec![PeekRun(0, 2, 0, "> ".into()), PeekRun(2, 4, 1, "test".into())], wrapped: false }, RemoteRow { at: 540, runs: vec![], wrapped: true }],
+            }))
+        }
+        "sized" => ServerMsg::Sized { session_id: 3, cols: 49, rows: 36, phone: true },
+        "sized_back" => ServerMsg::Sized { session_id: 3, cols: 148, rows: 42, phone: false },
+        "size_refused" => ServerMsg::SizeRefused { session_id: 3, reason: kaava_ipc::RemoteRefusal::Asking },
+        "pc_use" => ServerMsg::PcUse { idle_ms: 300_000 },
+        "view_refused" => ServerMsg::ViewRefused { session_id: 9, reason: kaava_ipc::RemoteRefusal::NoSession },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

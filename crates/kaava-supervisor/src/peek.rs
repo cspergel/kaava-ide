@@ -26,6 +26,12 @@ use crate::timeline::frame::{Colour, Frame, Grid};
 
 /// A frame as Peek sends it: its styles in a table, in the order first used.
 pub fn screen(f: &Frame) -> PeekScreen {
+    let (styles, lines) = styled(f.lines.iter());
+    PeekScreen { cols: f.cols, rows: f.rows, alt: f.alt, cursor: f.cursor.map(|(x, y)| [x, y]), styles, lines }
+}
+
+/// Rows as the wire has them, and the styles their runs name, in the order first used.
+pub fn styled<'a>(lines: impl Iterator<Item = &'a Vec<crate::timeline::frame::Run>>) -> (Vec<PeekStyle>, Vec<Vec<PeekRun>>) {
     let colour = |c: Colour| match c {
         Colour::Default => PeekColour::Default,
         Colour::Index(i) => PeekColour::Index(i),
@@ -33,9 +39,7 @@ pub fn screen(f: &Frame) -> PeekScreen {
     };
     let mut styles: Vec<PeekStyle> = Vec::new();
     let mut index = HashMap::new();
-    let lines = f
-        .lines
-        .iter()
+    let lines = lines
         .map(|runs| {
             runs.iter()
                 .map(|r| {
@@ -48,7 +52,7 @@ pub fn screen(f: &Frame) -> PeekScreen {
                 .collect()
         })
         .collect();
-    PeekScreen { cols: f.cols, rows: f.rows, alt: f.alt, cursor: f.cursor.map(|(x, y)| [x, y]), styles, lines }
+    (styles, lines)
 }
 
 /// Where a connection's peeks go: its key (one per connection) and how a message is sent there.
@@ -61,6 +65,11 @@ pub struct Sink {
 impl Sink {
     pub fn new(conn: usize, send: impl Fn(ServerMsg) -> bool + Send + Sync + 'static) -> Self {
         Self { conn, send: Arc::new(send) }
+    }
+
+    /// Sends `m` as it is.
+    pub fn send_msg(&self, m: ServerMsg) -> bool {
+        (self.send)(m)
     }
 
     /// Sends session `id`'s picture of `grid`: built here, off the session lock.

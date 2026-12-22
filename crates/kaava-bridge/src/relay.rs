@@ -136,7 +136,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // The hook feed's answers (M8): a result, a whole command, the status, the test: the PC's alone.
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
-        M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } => true,
+        M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
         // Missions (Step 2) are the PC's sidebar's; an `answer` only ever answers the PC's own
         // `request` (the bridge never sends one).
         M::Mission(_) | M::MissionGone { .. } | M::Answer { .. } => false,

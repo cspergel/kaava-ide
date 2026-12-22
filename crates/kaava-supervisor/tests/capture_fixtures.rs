@@ -45,7 +45,7 @@ async fn capture(program: &str, args: &[&str], limit: Duration) -> Vec<u8> {
             match ev {
                 Event::Output(_, chunk) => out.extend_from_slice(&chunk),
                 Event::Exited(..) => return,
-                Event::Kitty(..) => {}
+                Event::Kitty(..) | Event::Sized(..) => {}
             }
         }
     })

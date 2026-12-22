@@ -112,7 +112,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         M::PhonePush(_) => Rule::Own,
         // Kaava Remote: typing, checked on the PC against what the user saw. `input` itself stays
         // refused below, so no bridge mistake becomes unchecked typing.
-        M::RemoteInput(_) => Rule::Drive,
+        M::RemoteInput(_) | M::ViewOpen { .. } | M::ViewAck { .. } | M::ViewClose { .. } | M::SizeTake { .. } | M::SizeRelease { .. } | M::PcUse => Rule::Drive,
         // Authentication happens once, before any rule.
         M::Hello { .. }
         // Input and output.

@@ -154,6 +154,7 @@ use crate::{
         self,
         capture::{Capture, Trigger},
     },
+    view,
     vt::{self, KittyFlags, Query, Scanner, VtEvent, XtermModes},
 };
 
@@ -339,6 +340,9 @@ pub enum Event {
     Output(SessionId, Chunk),
     /// The session's kitty keyboard flags are now these, as of the end of the `Output` before.
     Kitty(SessionId, u8),
+    /// The output from here on is for this size (`cols`, `rows`): a phone's (Kaava Remote), or the
+    /// PC's again.
+    Sized(SessionId, u16, u16, bool),
     /// The last event of a session: its subscribers' channels close right after it. Its code, and
     /// whether Kaava ended it (`Session::killed`).
     Exited(SessionId, Option<u32>, bool),
@@ -704,6 +708,159 @@ impl PeekTimers {
         }
         self.frames.fetch_add(sent as u64, Ordering::Relaxed);
         sent
+    }
+
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.wake.notify_one();
+    }
+}
+
+/// A phone holds a session's size (Kaava Remote).
+struct Hold {
+    /// Its connection's key.
+    conn: usize,
+    /// The size the PC last asked for: what it gets back.
+    pc: (u16, u16),
+}
+
+/// Kaava Remote's views ([`view::Book`]) and the thread that makes their pictures: started by the
+/// first view, and waiting for the earliest deadline only (none open or all quiet: for nothing).
+/// Lock order: `sizing`, `sessions`, then `state`.
+struct ViewTimers {
+    /// Held over a change of size, terminal state and console both, so two never cross.
+    sizing: Mutex<()>,
+    sessions: Weak<Mutex<HashMap<SessionId, Session>>>,
+    state: Mutex<ViewState>,
+    wake: Condvar,
+    /// Tests: no thread; they fire due pictures themselves ([`Self::fire`]).
+    manual: bool,
+}
+
+#[derive(Default)]
+struct ViewState {
+    book: view::Book,
+    /// The sessions whose phone has gone, and when their size goes back to the PC.
+    restore: HashMap<SessionId, Instant>,
+    grace: Option<Duration>,
+    started: bool,
+    stop: bool,
+}
+
+impl ViewTimers {
+    fn new(sessions: &Sessions, manual: bool) -> Self {
+        Self { sizing: Mutex::default(), sessions: Arc::downgrade(sessions), state: Mutex::default(), wake: Condvar::new(), manual }
+    }
+
+    /// `f` on the book; if it says a picture is due sooner, the thread is told (and started).
+    fn with(self: &Arc<Self>, f: impl FnOnce(&mut view::Book) -> bool) {
+        self.with_state(|st| f(&mut st.book));
+    }
+
+    fn with_state(self: &Arc<Self>, f: impl FnOnce(&mut ViewState) -> bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.stop || !f(&mut st) {
+            return;
+        }
+        if !st.started && !self.manual {
+            let timers = Arc::clone(self);
+            if std::thread::Builder::new().name("view".into()).spawn(move || timers.run()).is_err() {
+                return;
+            }
+            st.started = true;
+        }
+        drop(st);
+        self.wake.notify_one();
+    }
+
+    fn run(&self) {
+        loop {
+            {
+                let mut st = self.state.lock().unwrap();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    match st.book.next_due().into_iter().chain(st.restore.values().copied()).min() {
+                        Some(at) if at <= now => break,
+                        Some(at) => st = self.wake.wait_timeout(st, at - now).unwrap().0,
+                        None => st = self.wake.wait(st).unwrap(),
+                    }
+                }
+            }
+            let Some(sessions) = self.sessions.upgrade() else { return };
+            let now = Instant::now();
+            let back: Vec<_> = self.state.lock().unwrap().restore.extract_if(|_, at| *at <= now).collect();
+            for (id, _) in back {
+                self.give_back(&sessions, id);
+            }
+            self.fire(&sessions, now);
+        }
+    }
+
+    /// Session `id`'s console and terminal state to `cols` x `rows`, its clients told in the stream;
+    /// `hold` after it. `sizing` held by the caller.
+    fn apply(&self, sessions: &Sessions, id: SessionId, (cols, rows): (u16, u16), hold: Option<Hold>) {
+        let handles = {
+            let mut map = sessions.lock().unwrap();
+            let Some(s) = map.get_mut(&id) else { return };
+            let phone = hold.is_some();
+            s.hold = hold;
+            let handles = if let Pty::Running(h) = &s.pty { Some(Arc::clone(h)) } else { None };
+            if handles.is_some() {
+                s.resize_engine(cols, rows, Instant::now());
+                s.size = (cols, rows);
+            }
+            let (cols, rows) = s.size;
+            s.broadcast(Event::Sized(id, cols, rows, phone));
+            handles
+        };
+        // See `PtyHandles`: never with `sessions` held.
+        if let Some(Err(e)) = handles.map(|h| h.resize(cols, rows)) {
+            eprintln!("session {id} could not be resized: {e:#}");
+        }
+    }
+
+    /// Session `id`'s size is the PC's again (nothing if no phone holds it).
+    fn give_back(&self, sessions: &Sessions, id: SessionId) {
+        let _one = self.sizing.lock().unwrap();
+        self.state.lock().unwrap().restore.remove(&id);
+        let pc = sessions.lock().unwrap().get(&id).and_then(|s| Some(s.hold.as_ref()?.pc));
+        if let Some(pc) = pc {
+            self.apply(sessions, id, pc, None);
+        }
+    }
+
+    /// Makes and sends every picture due at `now`: the rows copied under the `sessions` lock, built
+    /// and compared after it is let go.
+    fn fire(&self, sessions: &Sessions, now: Instant) {
+        let shots: Vec<_> = {
+            let mut map = sessions.lock().unwrap();
+            let mut st = self.state.lock().unwrap();
+            let mut shots = Vec::new();
+            for job in st.book.due(now) {
+                let shot = map.get_mut(&job.id).and_then(|s| {
+                    let (delivered, phone) = (s.delivered, s.hold.is_some());
+                    s.with_engine("view", |e| {
+                        e.settle();
+                        view::shoot(e, job.want, delivered, phone)
+                    })
+                });
+                match shot {
+                    Some(raw) => shots.push((job, raw)),
+                    None => st.book.gone(job),
+                }
+            }
+            shots
+        };
+        for (job, raw) in shots {
+            let lines = raw.build();
+            let send = self.state.lock().unwrap().book.made(job, &raw, lines, now);
+            if let Some((sink, m)) = send {
+                sink.send_msg(m);
+            }
+        }
     }
 
     fn stop(&self) {
@@ -1358,6 +1515,11 @@ struct Session {
     /// Its peeks' timers, only while a client peeks it ([`SessionManager::peek_start`]): with none,
     /// its output costs Peek nothing.
     peek: Option<Arc<PeekTimers>>,
+    /// Kaava Remote's views, only while a phone views it.
+    view: Option<Arc<ViewTimers>>,
+    /// Its console's size now, and the phone that holds it.
+    size: (u16, u16),
+    hold: Option<Hold>,
     /// What the user has typed into its prompt and not sent (the composer's checks: compose.rs).
     draft: Draft,
     /// Its settled state has been Idle at least once (its agent at its prompt): before that, a
@@ -1452,6 +1614,9 @@ impl Session {
             child_pid: None,
             shells: None,
             peek: None,
+            view: None,
+            size: (cols, rows),
+            hold: None,
             draft: Draft::default(),
             prompt_seen: false,
             codex_phase: None,
@@ -1745,6 +1910,7 @@ impl Session {
     fn resize_engine(&mut self, cols: u16, rows: u16, now: Instant) {
         self.flush(now);
         self.with_engine("resize", |e| e.resize(cols, rows));
+        self.view_moved(now);
         if let Some(saver) = &self.saver {
             saver.resized(self.info.session_id, now);
         }
@@ -1963,6 +2129,7 @@ impl Session {
         if let Some(peeks) = &self.peek {
             peeks.output(self.info.session_id, self.delivered, now);
         }
+        self.view_moved(now);
         let replies = Bytes::from(replies);
         chunk.replies = replies.clone();
         self.broadcast(Event::Output(self.info.session_id, chunk));
@@ -1974,6 +2141,20 @@ impl Session {
                 self.reply_waits = (n + 1, longest.max(Instant::now().saturating_duration_since(since)));
             }
             self.answer(&replies);
+        }
+    }
+
+    /// It is asking its user something: settled, or as of the last output (a question just drawn has
+    /// not settled yet).
+    fn asking(&self) -> bool {
+        let asks = |f| crate::agents::phase_of(&self.info, f) == Some(timeline::capture::Phase::NeedsYou);
+        asks(self.settler.settled().0) || asks(self.settler.raw())
+    }
+
+    /// Its screen may have changed (`sessions` locked).
+    fn view_moved(&self, now: Instant) {
+        if let Some(views) = &self.view {
+            views.with(|b| b.moved(self.info.session_id, now));
         }
     }
 
@@ -2846,6 +3027,8 @@ pub struct SessionManager {
     policy: HiddenPolicy,
     /// Clients' peeks of sessions' screens (the Spy plan, Task 6).
     peeks: Arc<PeekTimers>,
+    /// Kaava Remote's views (crate::view).
+    views: Arc<ViewTimers>,
     /// Isolate's latest plan per session (the radar plan, Task 7), and the plans' counter.
     isolate_plans: Mutex<HashMap<SessionId, IsolatePlanned>>,
     isolate_seq: std::sync::atomic::AtomicU64,
@@ -2864,6 +3047,7 @@ impl Drop for SessionManager {
         self.timers.stop();
         self.signal_timers.stop();
         self.peeks.stop();
+        self.views.stop();
         // No new shell tab's Claude is adopted (and so linked) once the linkers stop.
         self.links.shells.stop();
         for l in self.links.linkers_now() {
@@ -2891,6 +3075,7 @@ impl SessionManager {
         Self {
             signal_timers: Arc::new(SignalTimers::new(&sessions, false)),
             peeks: Arc::new(PeekTimers::new(&sessions, false)),
+            views: Arc::new(ViewTimers::new(&sessions, false)),
             links: LinkHub::new(&sessions),
             watchers: Arc::default(),
             sessions,
@@ -4521,9 +4706,120 @@ impl SessionManager {
 
     // ---- Kaava Remote (docs/design/phone-remote; crate::remote) ----
 
-    /// The user's switch: off, the server refuses every one of its messages.
+    /// The user's switch: off, the server refuses every one of its messages, and every view ends.
     pub fn set_phone_remote(&self, on: bool) {
         self.phone_remote.store(on, Ordering::SeqCst);
+        if !on {
+            let held: Vec<SessionId> = {
+                let mut map = self.sessions.lock().unwrap();
+                for id in self.views.state.lock().unwrap().book.close_all() {
+                    if let Some(s) = map.get_mut(&id) {
+                        s.view = None;
+                    }
+                }
+                map.iter().filter(|(_, s)| s.hold.is_some()).map(|(id, _)| *id).collect()
+            };
+            for id in held {
+                self.views.give_back(&self.sessions, id);
+            }
+        }
+    }
+
+    /// `size_take`: connection `conn`'s phone fits session `id` to `cols` x `rows`. Not while it is
+    /// asking (a question is never redrawn under the user's finger).
+    pub fn size_take(&self, conn: usize, id: SessionId, cols: u16, rows: u16) -> Result<(u16, u16), kaava_ipc::RemoteRefusal> {
+        use kaava_ipc::RemoteRefusal as No;
+        let (least_cols, least_rows) = kaava_ipc::MIN_PHONE_SIZE;
+        let (cols, rows) = session_size(cols, rows).map_err(|_| No::Bad)?;
+        let size = (cols.max(least_cols), rows.max(least_rows));
+        let _one = self.views.sizing.lock().unwrap();
+        let pc = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id).ok_or(No::NoSession)?;
+            if !matches!(s.pty, Pty::Running(_)) {
+                return Err(No::Ended);
+            }
+            if s.asking() {
+                return Err(No::Asking);
+            }
+            s.hold.as_ref().map_or(s.size, |h| h.pc)
+        };
+        self.views.state.lock().unwrap().restore.remove(&id);
+        self.views.apply(&self.sessions, id, size, Some(Hold { conn, pc }));
+        Ok(size)
+    }
+
+    /// `size_release`: session `id`'s size is the PC's again.
+    pub fn size_release(&self, id: SessionId) {
+        self.views.give_back(&self.sessions, id);
+    }
+
+    /// Connection `conn`'s phone has left session `id` (`map` locked): the PC gets its size back
+    /// after the grace, unless the phone is there again.
+    fn phone_left(&self, map: &HashMap<SessionId, Session>, conn: usize, id: SessionId) {
+        if map.get(&id).and_then(|s| s.hold.as_ref()).is_some_and(|h| h.conn == conn) {
+            self.views.with_state(|st| {
+                st.restore.insert(id, Instant::now() + st.grace.unwrap_or(kaava_ipc::SIZE_GRACE));
+                true
+            });
+        }
+    }
+
+    /// Tests: a shorter [`kaava_ipc::SIZE_GRACE`].
+    #[doc(hidden)]
+    pub fn set_size_grace(&self, grace: Duration) {
+        self.views.state.lock().unwrap().grace = Some(grace);
+    }
+
+    /// `view_open`: `sink`'s view of session `id`, in place of its last.
+    pub fn view_open(&self, sink: peek::Sink, id: SessionId, lines: u16) -> Result<(), kaava_ipc::RemoteRefusal> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&id).ok_or(kaava_ipc::RemoteRefusal::NoSession)?;
+        if s.engine.is_none() {
+            return Err(kaava_ipc::RemoteRefusal::Ended);
+        }
+        s.view = Some(Arc::clone(&self.views));
+        // The phone is there (again, on a new connection): the size it holds stays.
+        if let Some(h) = &mut s.hold {
+            h.conn = sink.conn;
+        }
+        let conn = sink.conn;
+        let left = {
+            let mut st = self.views.state.lock().unwrap();
+            st.restore.remove(&id);
+            st.book.of(conn).filter(|old| *old != id)
+        };
+        if let Some(old) = left {
+            self.phone_left(&map, conn, old);
+        }
+        let mut free = None;
+        self.views.with(|b| {
+            free = b.open(sink, id, lines, Instant::now());
+            true
+        });
+        if let Some(s) = free.and_then(|id| map.get_mut(&id)) {
+            s.view = None;
+        }
+        Ok(())
+    }
+
+    pub fn view_ack(&self, conn: usize, id: SessionId, seq: u64) {
+        self.views.with(|b| b.ack(conn, id, seq, Instant::now()));
+    }
+
+    /// Closes connection `conn`'s view (of `id` only, if given).
+    pub fn view_close(&self, conn: usize, id: Option<SessionId>) {
+        let mut map = self.sessions.lock().unwrap();
+        let (left, free) = {
+            let mut st = self.views.state.lock().unwrap();
+            (st.book.of(conn).filter(|of| id.is_none_or(|id| id == *of)), st.book.close(conn, id))
+        };
+        if let Some(left) = left {
+            self.phone_left(&map, conn, left);
+        }
+        if let Some(s) = free.and_then(|id| map.get_mut(&id)) {
+            s.view = None;
+        }
     }
 
     pub fn phone_remote(&self) -> bool {
@@ -4547,9 +4843,7 @@ impl SessionManager {
         if !s.info.alive || s.input.is_none() {
             return Err(No::Ended);
         }
-        // Asking now, or as of the last output: a question just drawn has not settled yet.
-        let asks = |f| crate::agents::phase_of(&s.info, f) == Some(timeline::capture::Phase::NeedsYou);
-        if r.guard.not_asking && (asks(s.settler.settled().0) || asks(s.settler.raw())) {
+        if r.guard.not_asking && s.asking() {
             return Err(No::Asking);
         }
         let screen = s.with_engine("remote", |e| {
@@ -4568,6 +4862,7 @@ impl SessionManager {
             return Err(No::Ended);
         }
         ids.wrote(r.session_id, &r.id, now);
+        self.views.with(|b| b.typed(r.session_id, now));
         Ok(())
     }
 
@@ -4854,9 +5149,11 @@ impl SessionManager {
     }
 
     /// Resizes the session's terminal state (after the output held so far: see the module docs),
-    /// then its console, both to the size [`session_size`] makes of the one asked for.
-    pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<()> {
+    /// then its console, both to the size [`session_size`] makes of the one asked for. While a phone
+    /// holds the size it is only kept, for when the PC has it back: what the size is, to tell.
+    pub fn resize(&self, id: SessionId, cols: u16, rows: u16) -> Result<Option<kaava_ipc::ServerMsg>> {
         let (cols, rows) = session_size(cols, rows)?;
+        let _one = self.views.sizing.lock().unwrap();
         let handles = {
             let mut map = self.sessions.lock().unwrap();
             let s = map.get_mut(&id).ok_or_else(|| anyhow!("no session {id}"))?;
@@ -4865,11 +5162,17 @@ impl SessionManager {
                 Pty::Starting { .. } => bail!("session {id} is still starting"),
                 Pty::Released => bail!("session {id} has exited"),
             };
+            if let Some(h) = &mut s.hold {
+                h.pc = (cols, rows);
+                let (cols, rows) = s.size;
+                return Ok(Some(kaava_ipc::ServerMsg::Sized { session_id: id, cols, rows, phone: true }));
+            }
             s.resize_engine(cols, rows, Instant::now());
+            s.size = (cols, rows);
             handles
         };
         // See `PtyHandles`: never with `sessions` held.
-        handles.resize(cols, rows)
+        handles.resize(cols, rows).map(|()| None)
     }
 
     /// Ends a live session as closing a Windows Terminal tab does, and returns at once (see

@@ -643,6 +643,7 @@ impl Backlog {
         let (item, n) = match ev {
             Event::Output(_, c) => (Item::Output(c.clone()), c.len()),
             Event::Exited(session_id, exit_code, killed) => (Item::Msg(ServerMsg::Exited { session_id: *session_id, exit_code: *exit_code, killed: *killed }), 0),
+            Event::Sized(session_id, cols, rows, phone) => (Item::Msg(ServerMsg::Sized { session_id: *session_id, cols: *cols, rows: *rows, phone: *phone }), 0),
             Event::Kitty(session_id, flags) => (Item::Msg(ServerMsg::Kitty { session_id: *session_id, flags: *flags }), 0),
         };
         let mut overrun = Vec::new();

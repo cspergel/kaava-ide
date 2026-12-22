@@ -89,7 +89,7 @@ impl Collector {
             }
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
-                Ok(Some(Event::Kitty(..))) => {}
+                Ok(Some(Event::Kitty(..) | Event::Sized(..))) => {}
                 Ok(Some(Event::Exited(_, code, _))) => panic!("exited ({code:?}) before {needle:?}; output:\n{}", self.buf),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for {needle:?}; output:\n{}", self.buf),
@@ -106,7 +106,7 @@ impl Collector {
         loop {
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
-                Ok(Some(Event::Kitty(..))) => {}
+                Ok(Some(Event::Kitty(..) | Event::Sized(..))) => {}
                 Ok(Some(Event::Exited(_, code, _))) => return (self.buf.clone(), code),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
@@ -120,7 +120,7 @@ impl Collector {
         loop {
             match timeout_at(deadline, self.att.events.recv()).await {
                 Ok(Some(Event::Output(_, b))) => self.buf.push_str(&String::from_utf8_lossy(&b)),
-                Ok(Some(Event::Kitty(..))) => {}
+                Ok(Some(Event::Kitty(..) | Event::Sized(..))) => {}
                 Ok(Some(Event::Exited(_, code, killed))) => return (code, killed),
                 Ok(None) => panic!("event channel closed; output:\n{}", self.buf),
                 Err(_) => panic!("timed out waiting for exit; output:\n{}", self.buf),
@@ -244,7 +244,7 @@ async fn attachments_taken_mid_stream_see_the_whole_stream_exactly_once_and_befo
                     assert_eq!(sid, id);
                     bytes.extend_from_slice(&b);
                 }
-                Ok(Some(Event::Kitty(..))) => {}
+                Ok(Some(Event::Kitty(..) | Event::Sized(..))) => {}
                 Ok(Some(Event::Exited(sid, code, _))) => {
                     assert_eq!(sid, id);
                     break code;

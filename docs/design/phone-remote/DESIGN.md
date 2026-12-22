@@ -596,6 +596,8 @@ If v1 must be cut: Read for agents can ship later, with the wrapped screen text 
 - **PC size on the phone** is still panning. It is the fallback for shared use, not a good way to work.
 - **Full-screen programs** (Claude's fullscreen renderer, less, vim) scroll by asking the program, which also scrolls it on the PC. The prototype has no such program.
 - **Choices without numbers** get arrows only: 3 to 5 taps.
+- **Changing size at a long shell prompt** leaves scraps on that one line, on the PC too: the console and
+  the terminal wrap it differently. The next prompt is right. Agents redraw themselves and show none.
 - **Changing size** makes Claude's classic renderer redraw. How bad on a long session is unknown.
 
 ---
@@ -621,8 +623,9 @@ If v1 must be cut: Read for agents can ship later, with the wrapped screen text 
 | Piece | State |
 |---|---|
 | Typing with a check (10.3), the setting, the `Drive` rule (10.6), the bridge's part | **Built 2026-12-21**: `kaava-ipc/src/remote.rs`, `kaava-supervisor/src/remote.rs`, `SessionManager::remote_input`. Not yet: `wheel` items, the `locked` reason (PIN) |
-| Live view (10.2) | next |
-| Size (10.4), last answer, names, missions, close, start, PIN, alert timing (10.5) | to do, in that order |
+| Live view (10.2) | **Built 2026-12-21**: `view.rs`. Rows are numbered for good, so history arrives by scrolling past, and there is no `view_history`: to see further back the phone opens the view again with more `lines` (up to 1000) |
+| Size (10.4) | **Built 2026-12-21**: `size_take`, `size_release`, `sized` (in the tab's stream), `pc_use` (asked, not watched; idle time only, a locked PC is an idle one). The PC's side in kaava-native is to do |
+| Last answer, names, missions, close, start, PIN, alert timing (10.5) | next |
 | The phone page | to do, from the prototype |
 | Kaava's Settings page, pairing in two steps, the bridge in the installer | to do (kaava-native) |
 

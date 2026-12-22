@@ -5,12 +5,20 @@
 //!   makes the bytes for what the program's terminal is set to. [`RemoteGuard`] says what the user
 //!   had seen; the check and the write are one step on the PC, so an answer meant for one question
 //!   can't reach the next. Answered `remote_input_ok` or `remote_input_refused`, by its `id`.
+//! - **Seeing** ([`RemoteView`]): `view_open` sends the tab's screen and its last lines, then only
+//!   the rows that change, as fast as the phone says `view_ack` and at most ten times a second.
+//! - **Size:** one holder at a time, the PC or one phone (`size_take`, `size_release`, `sized`).
+//!   While a phone holds it, the PC's `resize` is kept as its wish. It goes back when the PC is used
+//!   (it says `size_release`), [`SIZE_GRACE`] after the phone has gone, or with the setting off.
 //! - **Once only:** an `id` already written in the last minute is answered `ok` and not written
 //!   again. Nothing is kept to send later.
 
 use serde::{Deserialize, Serialize};
 
-use crate::SessionId;
+use crate::{
+    SessionId,
+    peek::{PeekRun, PeekStyle},
+};
 
 /// In [`crate::ServerMsg::Welcome`]'s `features`: the supervisor understands this module's messages.
 pub const FEATURE_PHONE_REMOTE: &str = "phone_remote";
@@ -23,6 +31,57 @@ pub const MAX_REMOTE_ID: usize = 64;
 pub const MAX_REMOTE_ITEMS: usize = 64;
 /// The most text in one [`RemoteInput`], in bytes, over all its items.
 pub const MAX_REMOTE_TEXT: usize = 64 * 1024;
+
+/// How long a phone that has gone (a tunnel, a locked screen) keeps a tab's size.
+pub const SIZE_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+/// The smallest size a phone may ask for.
+pub const MIN_PHONE_SIZE: (u16, u16) = (20, 5);
+/// The most history a view may ask for, in rows.
+pub const MAX_VIEW_LINES: u16 = 1000;
+
+/// `view`: a tab's screen now. Every row has a number for good: screen row `y` is row `top + y`, and
+/// keeps that number once it has scrolled into the history. The phone keeps the rows it was sent
+/// and replaces those in `changed`; `full`: it forgets them first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteView {
+    pub session_id: SessionId,
+    /// Said back in `view_ack`; no other view comes before that.
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
+    pub cols: u16,
+    pub rows: u16,
+    pub top: u64,
+    /// A phone holds the tab's size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
+    /// The program is on the alternate screen: it has no history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alt: bool,
+    /// The program reads the mouse: scrolling is its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mouse: bool,
+    /// `[column, screen row]`, while it is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<[u16; 2]>,
+    /// Output comes faster than anyone can read: two pictures a second.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
+    /// The styles `changed`'s runs name by place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<PeekStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<RemoteRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteRow {
+    pub at: u64,
+    pub runs: Vec<PeekRun>,
+    /// The terminal wrapped it: its text goes on in the next row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrapped: bool,
+}
 
 /// `remote_input`: `items` typed in order into session `session_id`, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -112,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 164, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 170, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -151,8 +151,9 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // New project's `project_create` (a folder and `git init` on the PC): refused.
     // Run plan…'s `plan_find` (a PC folder's plan files): refused.
     // The hook feed: `watch_hooks` read, its four others refused. Missions: four, and `request`:
-    // refused. Kaava Remote: `remote_input` taken (and answered `off`: the setting is off here).
-    assert_eq!((taken, refused), (28, 136));
+    // refused. Kaava Remote: `remote_input` and its six others taken (and answered
+    // `off`: the setting is off here).
+    assert_eq!((taken, refused), (34, 136));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;

@@ -99,6 +99,8 @@ pub struct Engine {
     held: plain::Pending,
     /// Plain lines dropped unparsed so far.
     dropped: u64,
+    /// Rows moved from the hot history to the cold one so far.
+    drained: u64,
 }
 
 /// History rows the hot part keeps at `cols` × `rows`.
@@ -126,7 +128,7 @@ impl Engine {
         let term = Term::new(config(c, r), &TermSize::new(c, r), Silent);
         let mut cold = cold::Cold::default();
         cold.set_max_lines(cold::max_lines(hot_lines(c, r)));
-        Self { term, parser: Processor::new(), cold, clears: 0, win32: false, held: plain::Pending::default(), dropped: 0 }
+        Self { term, parser: Processor::new(), cold, clears: 0, win32: false, held: plain::Pending::default(), dropped: 0, drained: 0 }
     }
 
     /// Applies delivered output; whole lines leaving the hot history go to the cold history.
@@ -297,8 +299,23 @@ impl Engine {
 
     /// Moves the main screen's history rows older than the newest `keep` to the cold history.
     fn drain(&mut self, keep: usize) {
-        let cold = &mut self.cold;
-        self.term.drain_history(keep, |row, continues| cold.push_row(row, continues));
+        let (cold, drained) = (&mut self.cold, &mut self.drained);
+        self.term.drain_history(keep, |row, continues| {
+            *drained += 1;
+            cold.push_row(row, continues)
+        });
+    }
+
+    /// Rows that have left the top of the main screen so far, wherever they are now: a row's place
+    /// for good, while the size stays and the scrollback isn't cleared ([`Self::clears`]).
+    pub fn scrolled(&self) -> u64 {
+        debug_assert!(self.held.is_empty(), "the engine is read before it is settled");
+        self.drained + self.dropped + self.term.main_grid().history_size() as u64
+    }
+
+    /// How often the scrollback was cleared.
+    pub fn clears(&self) -> u64 {
+        self.clears
     }
 
     /// Resizes the terminal as xterm.js 6.0.0 does (P7: `Term::xterm_resize`), clamped to its

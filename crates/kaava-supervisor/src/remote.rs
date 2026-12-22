@@ -19,6 +19,25 @@ use crate::{
 /// How long a written id is remembered: a phone that never got its answer may ask again.
 pub const REMEMBER: Duration = Duration::from_secs(60);
 
+/// How long nobody has used this PC's keyboard or mouse (Windows' own count; zero if it can't say).
+pub fn pc_idle() -> Duration {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            System::SystemInformation::GetTickCount,
+            UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        };
+        let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: a plain struct of the size it says; GetTickCount takes nothing.
+        unsafe {
+            if GetLastInputInfo(&mut last) != 0 {
+                return Duration::from_millis(u64::from(GetTickCount().wrapping_sub(last.dwTime)));
+            }
+        }
+    }
+    Duration::ZERO
+}
+
 /// The ids written in the last [`REMEMBER`].
 #[derive(Default)]
 pub struct Recent(VecDeque<(SessionId, String, Instant)>);

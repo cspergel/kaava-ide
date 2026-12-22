@@ -843,6 +843,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
         b.forget(&conn.backlog);
     }
     conn.shared.manager.peek_forget(conn.peek_key());
+    conn.shared.manager.view_close(conn.peek_key(), None);
     // Push channels and the trigger feed: this connection's watches go with it.
     if let Some(p) = &conn.shared.push {
         p.forget(&conn.backlog);
@@ -1430,7 +1431,12 @@ impl Conn {
                 self.backlog.note_input(session_id);
                 manager.send_input(session_id, data.into_bytes())?;
             }
-            ClientMsg::Resize { session_id, cols, rows } => manager.resize(session_id, cols, rows)?,
+            ClientMsg::Resize { session_id, cols, rows } => {
+                // A phone holds the size: this one is kept, and the client told what it is now.
+                if let Some(held) = manager.resize(session_id, cols, rows)? {
+                    self.backlog.send(held);
+                }
+            }
             ClientMsg::Kill { session_id } => manager.kill(session_id)?,
             ClientMsg::Shutdown => self.shared.shutdown.notify_one(),
             ClientMsg::Focus { session_id } => {
@@ -1973,6 +1979,27 @@ impl Conn {
                 self.backlog.send(reply);
             }
             ClientMsg::SetHold { session_id, on } => manager.set_hold(session_id, on)?,
+            ClientMsg::ViewOpen { session_id, lines } => {
+                let done = if manager.phone_remote() { manager.view_open(self.view_sink(), session_id, lines) } else { Err(kaava_ipc::RemoteRefusal::Off) };
+                if let Err(reason) = done {
+                    self.backlog.send(ServerMsg::ViewRefused { session_id, reason });
+                }
+            }
+            ClientMsg::ViewAck { session_id, seq } => manager.view_ack(self.peek_key(), session_id, seq),
+            ClientMsg::SizeTake { session_id, cols, rows } => {
+                let done = if manager.phone_remote() { manager.size_take(self.peek_key(), session_id, cols, rows) } else { Err(kaava_ipc::RemoteRefusal::Off) };
+                self.backlog.send(match done {
+                    Ok((cols, rows)) => ServerMsg::Sized { session_id, cols, rows, phone: true },
+                    Err(reason) => ServerMsg::SizeRefused { session_id, reason },
+                });
+            }
+            ClientMsg::SizeRelease { session_id } => manager.size_release(session_id),
+            ClientMsg::PcUse => {
+                if manager.phone_remote() {
+                    self.backlog.send(ServerMsg::PcUse { idle_ms: crate::remote::pc_idle().as_millis() as u64 });
+                }
+            }
+            ClientMsg::ViewClose { session_id } => manager.view_close(self.peek_key(), Some(session_id)),
             ClientMsg::RemoteInput(r) => {
                 let done = if manager.phone_remote() { manager.remote_input(&r) } else { Err(kaava_ipc::RemoteRefusal::Off) };
                 self.backlog.send(match done {
@@ -2060,6 +2087,12 @@ impl Conn {
     /// This connection's key among Peek's (one per connection: its backlog's address).
     fn peek_key(&self) -> usize {
         Arc::as_ptr(&self.backlog) as usize
+    }
+
+    /// Where this connection's view goes: its backlog as it is (one view is out at a time).
+    fn view_sink(&self) -> crate::peek::Sink {
+        let backlog = Arc::clone(&self.backlog);
+        crate::peek::Sink::new(self.peek_key(), move |m| backlog.send(m))
     }
 
     /// Where this connection's peek frames go: its backlog, a newer frame of a session in place

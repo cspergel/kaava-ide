@@ -1171,6 +1171,22 @@ pub enum ClientMsg {
     /// Kaava Remote ([`crate::FEATURE_PHONE_REMOTE`]): the phone types into a tab ([`crate::remote`]).
     /// Answered [`ServerMsg::RemoteInputOk`] or [`ServerMsg::RemoteInputRefused`].
     RemoteInput(crate::RemoteInput),
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Shows session `session_id` with up to `lines` of history
+    /// ([`crate::MAX_VIEW_LINES`] at most), in place of this connection's last view:
+    /// [`ServerMsg::View`] now and as it changes, or [`ServerMsg::ViewRefused`].
+    ViewOpen { session_id: SessionId, lines: u16 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone has drawn view `seq`: the next may come.
+    ViewAck { session_id: SessionId, seq: u64 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) No more views of `session_id`.
+    ViewClose { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone fits session `session_id` to its screen:
+    /// [`ServerMsg::Sized`], or [`ServerMsg::SizeRefused`] (a tab that is asking keeps its size).
+    SizeTake { session_id: SessionId, cols: u16, rows: u16 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The size is the PC's again: from the phone, or from the PC when
+    /// its user types, clicks or scrolls in the tab.
+    SizeRelease { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) How long nobody has used the PC: [`ServerMsg::PcUse`].
+    PcUse,
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -2083,4 +2099,23 @@ pub enum ServerMsg {
     RemoteInputOk { id: String },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Nothing of `remote_input` `id` was written, and why.
     RemoteInputRefused { id: String, reason: crate::RemoteRefusal },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) A tab's screen, or what changed on it.
+    View(Box<crate::RemoteView>),
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) No view of `session_id`: `off`, `no_session`, or `ended` (a
+    /// tab with no screen to show).
+    ViewRefused { session_id: SessionId, reason: crate::RemoteRefusal },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) In a session's stream, where its output starts to be for this
+    /// size: a phone holds it (`phone`), or it is the PC's again. Also the answer to a `resize`
+    /// that was only kept, because a phone holds the size.
+    Sized {
+        session_id: SessionId,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        phone: bool,
+    },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) `size_take` changed nothing, and why.
+    SizeRefused { session_id: SessionId, reason: crate::RemoteRefusal },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Milliseconds since anyone used the PC's keyboard or mouse.
+    PcUse { idle_ms: u64 },
 }

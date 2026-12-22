@@ -164,6 +164,12 @@
     { "rule": "refused",  "json": {"type": "project_create", "parent": "C:\\Work", "name": "new-app", "init_git": true, "files": [{"name": "plan.md", "from": {"path": "C:\\Drop\\plan.md"}, "kind": "plan"}]} },
     { "rule": "refused",  "json": {"type": "plan_find", "path": "C:\\Work\\App"} },
     {"rule": "refused", "json": {"type": "request", "req": 1, "msg": {"type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24}}},
-    { "rule": "drive",    "json": {"type": "remote_input", "session_id": 3, "id": "r1", "items": [{"kind": "key", "name": "enter"}]} }
+    { "rule": "drive",    "json": {"type": "remote_input", "session_id": 3, "id": "r1", "items": [{"kind": "key", "name": "enter"}]} },
+    { "rule": "drive",    "json": {"type": "view_open", "session_id": 3, "lines": 200} },
+    { "rule": "drive",    "json": {"type": "view_ack", "session_id": 3, "seq": 1} },
+    { "rule": "drive",    "json": {"type": "view_close", "session_id": 3} },
+    { "rule": "drive",    "json": {"type": "size_take", "session_id": 3, "cols": 49, "rows": 36} },
+    { "rule": "drive",    "json": {"type": "size_release", "session_id": 3} },
+    { "rule": "drive",    "json": {"type": "pc_use"} }
   ]
 }

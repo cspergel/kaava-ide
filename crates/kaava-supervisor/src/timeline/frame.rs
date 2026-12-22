@@ -191,6 +191,30 @@ impl Grid {
         Self { cols: cols as u16, rows: rows as u16, alt: mode.contains(TermMode::ALT_SCREEN), cursor, cells }
     }
 
+    /// The newest `history` rows above the screen, then the screen, as one grid; and which rows
+    /// the terminal wrapped into the next (Kaava Remote's view). The same rules as [`Self::copy`].
+    pub fn copy_with_history(e: &Engine, history: u16) -> (Self, Vec<bool>) {
+        let term = e.term();
+        let grid = term.grid();
+        let (cols, rows) = (grid.columns(), grid.screen_lines());
+        let above = usize::from(history).min(grid.history_size());
+        let (mut cells, mut wraps) = (Vec::with_capacity(cols * (above + rows)), Vec::with_capacity(above + rows));
+        for y in -(above as i32)..rows as i32 {
+            let row = &grid[Line(y)];
+            cells.extend((0..cols).map(|x| row[Column(x)].clone()));
+            wraps.push(row[Column(cols - 1)].flags.contains(Flags::WRAPLINE));
+        }
+        let mode = *term.mode();
+        let point = grid.cursor.point;
+        let cursor = mode.contains(TermMode::SHOW_CURSOR).then_some((point.column.0.min(cols - 1) as u16, above as u16 + point.line.0.clamp(0, rows as i32 - 1) as u16));
+        (Self { cols: cols as u16, rows: (above + rows) as u16, alt: mode.contains(TermMode::ALT_SCREEN), cursor, cells }, wraps)
+    }
+
+    /// The cursor as `[column, screen row]`, the screen being below `history` rows.
+    pub fn cursor_row(&self, history: u16) -> Option<[u16; 2]> {
+        self.cursor.map(|(x, y)| [x, y - history])
+    }
+
     pub fn cols(&self) -> u16 {
         self.cols
     }

@@ -77,5 +77,11 @@
   { "name": "mission_gone",     "json": { "type": "mission_gone", "id": 2 } },
   { "name": "answer",           "json": { "type": "answer", "req": 7, "msg": { "type": "error", "message": "folder C:\\no\\such does not exist" } } },
   { "name": "remote_input_ok", "json": { "type": "remote_input_ok", "id": "r1" } },
-  { "name": "remote_input_refused", "json": { "type": "remote_input_refused", "id": "r2", "reason": "changed" } }
+  { "name": "remote_input_refused", "json": { "type": "remote_input_refused", "id": "r2", "reason": "changed" } },
+  { "name": "view", "json": { "type": "view", "session_id": 3, "seq": 2, "cols": 120, "rows": 30, "top": 512, "mouse": true, "cursor": [2, 29], "styles": [[null, null, 0], [2, "#1b2438", 1]], "changed": [{ "at": 541, "runs": [[0, 2, 0, "> "], [2, 4, 1, "test"]] }, { "at": 540, "runs": [], "wrapped": true }] } },
+  { "name": "view_refused", "json": { "type": "view_refused", "session_id": 9, "reason": "no_session" } },
+  { "name": "sized", "json": { "type": "sized", "session_id": 3, "cols": 49, "rows": 36, "phone": true } },
+  { "name": "sized_back", "json": { "type": "sized", "session_id": 3, "cols": 148, "rows": 42 } },
+  { "name": "size_refused", "json": { "type": "size_refused", "session_id": 3, "reason": "asking" } },
+  { "name": "pc_use", "json": { "type": "pc_use", "idle_ms": 300000 } }
 ]
