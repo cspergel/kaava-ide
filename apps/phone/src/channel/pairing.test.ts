@@ -8,6 +8,7 @@ import { createPhone } from '../phone';
 import { FakeTransport } from '../fake';
 import type { Connected, PairOptions, PairResult } from './link';
 import { formatCode, normalizeCode, pairEndWords, parseFragment, suggestedName } from './pairing';
+import { bestSuite } from './noise';
 import { createLink, RETRY_MS, type LinkDeps } from './run';
 import { memoryStore, type Pairing } from './store';
 
@@ -95,6 +96,30 @@ function harness(o: { connect?: Connected[]; pair?: PairResult; hidden?: boolean
     },
   };
 }
+
+describe('a browser that loses its keys (Safari on an iPhone)', () => {
+  it('pairs with the kind of key it keeps', async () => {
+    const kinds: string[] = [];
+    const safari = async (k: { privateKey: CryptoKey }): Promise<boolean> => (kinds.push(k.privateKey.algorithm.name), k.privateKey.algorithm.name !== 'X25519');
+    expect(await bestSuite(safari)).toBe('p256');
+    expect(kinds).toEqual(['X25519']);
+    expect(await bestSuite(async () => true)).toBe('x25519');
+  });
+
+  it('stays paired this run when the pairing reads back as nothing, until the PC refuses it', async () => {
+    const h = harness({ kept: null, hash: '#pair=v1.pc3hxgTOHIqP9Rw3ZkwZ9A.ts', pair: { ok: true, pairing: PAIRING }, connect: [{ kind: 'unreachable' }, { kind: 'refused' }] });
+    h.store.load = async () => null;
+    await h.link.start();
+    expect(h.calls.connect).toBe(1);
+    expect(h.link.state.value).toEqual({ kind: 'paired', pcName: 'DESK' });
+    h.timers[0].fn();
+    await new Promise((r) => setTimeout(r));
+    expect(h.link.state.value.kind).toBe('unpaired');
+    h.show();
+    await new Promise((r) => setTimeout(r));
+    expect(h.calls.connect).toBe(2);
+  });
+});
 
 describe("the link's run", () => {
   it("the QR's link pairs at once with its secret, and leaves the address bar first", async () => {

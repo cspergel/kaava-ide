@@ -129,7 +129,7 @@ export interface PairOptions {
   secret: Bytes;
   /** The name the phone suggests (the PC may change it). */
   name: string;
-  /** The suite to use (default: X25519 if this browser has it, else P-256). */
+  /** The suite to use (default: X25519 if this browser has it and keeps its keys, else P-256). */
   suite?: Suite;
   /** The handshake finished: show these six digits, which the PC shows too. */
   onSas: (sas: string) => void;
@@ -142,7 +142,7 @@ export interface PairOptions {
  * only once the PC said `paired`. The socket is closed whatever happens.
  */
 export async function pair(open: OpenSocket, o: PairOptions): Promise<PairResult> {
-  const suite = o.suite ?? (await bestSuite());
+  const suite = o.suite ?? (await bestSuite((k) => o.store.keeps(k)));
   const key = await generateKeyPair(suite);
   const hs = await Initiator.create({ kind: 'pair', suite, mode: o.mode, s: key, psk: await derivePsk(o.secret, o.mode) });
   const ws = open();
@@ -168,7 +168,8 @@ export async function pair(open: OpenSocket, o: PairOptions): Promise<PairResult
     const out = await message(f, t, PAIR_WAIT_MS);
     if (out?.type === 'paired' && typeof out.device_id === 'string' && hs.remoteStatic) {
       const pairing: Pairing = { v: 1, deviceId: out.device_id, suite, key, pcPublic: hs.remoteStatic, pcName: typeof out.pc_name === 'string' ? out.pc_name : '', pairedAt: (o.now ?? Date.now)() };
-      await o.store.save(pairing);
+      // The PC has paired: a store that fails must not lose that (the caller holds it for this run).
+      await o.store.save(pairing).catch(() => {});
       return { ok: true, pairing };
     }
     const reason = out?.type === 'pair_refused' && typeof out.reason === 'string' ? (out.reason as PairEnd) : 'failed';

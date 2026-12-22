@@ -143,6 +143,9 @@ async function main() {
   const metrics = (width, height) => c('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
   await metrics(390, 797);
   await c('Emulation.setTouchEmulationEnabled', { enabled: true });
+  // Safari's fault on an iPhone (WebKit bugs 312279, 328001): what holds an X25519 key is kept, then read
+  // back as null.
+  await c('Page.addScriptToEvaluateOnNewDocument', { source: `{ const d = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result'); Object.defineProperty(IDBRequest.prototype, 'result', { ...d, get() { const v = d.get.call(this); return v?.key?.privateKey?.algorithm?.name === 'X25519' ? null : v; } }); }` });
   await c('Page.navigate', { url: `http://127.0.0.1:${offer.port}/` });
   const ev = async (x) => {
     const r = await c('Runtime.evaluate', { expression: `(() => { ${x} })()`, returnByValue: true });
@@ -194,6 +197,10 @@ async function main() {
   await tap('button', 'Not now');
   const phones = await hear((m) => m.type === 'remote_phones' && m.names.length === 1);
   check('the_pc_is_told_who_is_there', phones.names[0] === 'Test iPhone', JSON.stringify(phones));
+
+  // Closed and opened again, it is still paired: its key came back.
+  await c('Page.reload');
+  check('still_paired_when_opened_again', await until('home after a reload', `document.querySelector('.hbody')?.innerText.includes('dev server')`));
 
   // Home.
   check('home_has_the_pcs_names', await until('the names', `['shop', 'dev server', 'Checkout form', 'import'].every((x) => document.querySelector('.hbody')?.innerText.includes(x))`));

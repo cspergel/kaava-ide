@@ -364,11 +364,10 @@ export class Transport {
   }
 }
 
-/** Whether this browser has X25519 in WebCrypto (Task 0: iOS 18's WebKit has; P-256 otherwise). */
-export async function bestSuite(): Promise<Suite> {
+/** X25519 if this browser has it in WebCrypto and `keeps` its keys (iPhones have it but lose them), else P-256. */
+export async function bestSuite(keeps: (key: KeyPair) => Promise<boolean>): Promise<Suite> {
   try {
-    await subtle().generateKey({ name: 'X25519' }, false, ['deriveBits']);
-    return 'x25519';
+    return (await keeps(await generateKeyPair('x25519'))) ? 'x25519' : 'p256';
   } catch {
     return 'p256';
   }

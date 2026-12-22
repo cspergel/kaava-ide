@@ -21,11 +21,15 @@ export interface PairingStore {
   load(): Promise<Pairing | null>;
   save(p: Pairing): Promise<void>;
   clear(): Promise<void>;
+  /** Whether a key of this kind comes back once kept (a trial one, erased at once). Safari on an iPhone
+   *  makes X25519 keys and takes them, then reads them back as nothing (WebKit bugs 312279, 328001). */
+  keeps(key: KeyPair): Promise<boolean>;
 }
 
 const DB = 'kaava-phone';
 const STORE = 'pairing';
 const KEY = 'pc';
+const TRIAL = 'trial';
 
 function request<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((ok, fail) => {
@@ -75,6 +79,17 @@ export function indexedDbStore(idb: IDBFactory | undefined = globalThis.indexedD
         // Nothing kept, nothing to erase.
       }
     },
+    keeps: async (key) => {
+      try {
+        await withStore('readwrite', (s) => s.put({ key }, TRIAL));
+        const got = (await withStore('readonly', (s) => s.get(TRIAL))) as { key?: Partial<KeyPair> } | null | undefined;
+        return got?.key?.privateKey instanceof CryptoKey;
+      } catch {
+        return false;
+      } finally {
+        await withStore('readwrite', (s) => s.delete(TRIAL)).catch(() => {});
+      }
+    },
   };
 }
 
@@ -89,6 +104,7 @@ export function memoryStore(): PairingStore & { value: Pairing | null } {
     clear: async () => {
       s.value = null;
     },
+    keeps: async () => true,
   };
   return s;
 }

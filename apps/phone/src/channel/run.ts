@@ -9,7 +9,7 @@ import type { Phone } from '../phone';
 import { connect as linkConnect, pair as linkPair, type OpenSocket } from './link';
 import type { Bytes, Mode, Suite } from './noise';
 import { pairEndWords, parseFragment, suggestedName } from './pairing';
-import type { PairingStore } from './store';
+import type { Pairing, PairingStore } from './store';
 
 export type LinkState =
   | { kind: 'loading' }
@@ -60,6 +60,8 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
   let disposed = false;
   let connecting = false;
   let live = false;
+  /** This run's pairing: used if the browser didn't keep it, so pairing never just asks again. */
+  let held: Pairing | null = null;
 
   const reconnectLater = (): void => {
     if (disposed || cancelRetry || state.peek().kind !== 'paired') return;
@@ -74,7 +76,7 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
 
   const connectNow = async (): Promise<void> => {
     if (connecting || live || disposed) return;
-    const p = await deps.store.load();
+    const p = (await deps.store.load()) ?? held;
     if (!p) {
       state.value = { kind: 'unpaired', words: null };
       return;
@@ -89,6 +91,7 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
       return;
     }
     if (r.kind === 'refused') {
+      held = null;
       await deps.store.clear();
       phone.unreachable();
       state.value = { kind: 'unpaired', words: 'The PC no longer knows this phone (it was unpaired there). Pair it again.' };
@@ -130,6 +133,7 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
       state.value = { kind: 'unpaired', words: pairEndWords(r.reason) };
       return;
     }
+    held = r.pairing;
     state.value = { kind: 'paired', pcName: r.pairing.pcName };
     await connectNow();
   };
@@ -171,6 +175,7 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
     unpair: async () => {
       cancelRetry?.();
       cancelRetry = null;
+      held = null;
       await deps.store.clear();
       phone.detach();
       live = false;
