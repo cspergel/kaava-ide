@@ -430,7 +430,7 @@ Peek already sends the visible screen as rows of styled runs, from the superviso
 
 ## 12. Accessibility
 
-- **State is never colour alone.** Each has its own shape and its word: diamond, half disc, check, cross, ring.
+- **State is never colour alone.** Each has its own shape and its word, the PC's own: needs you a ring with a dot, working a half disc, done a check, failed a diamond, idle a ring.
 - **Contrast:** the lowest text contrast found by script is 6.9 to 1 (4.5 needed). Disabled controls are left out of that check.
 - **Targets:** none under 44 px on any screen, at normal and at 1.35 text size.
 - **Dynamic Type:** the app reads the size iOS gives `-apple-system-body` and scales the interface up to 1.35. Read goes further, to 25 px, and has its own A− and A+. Above 1.35 the key row would not fit.

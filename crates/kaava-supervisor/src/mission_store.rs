@@ -28,7 +28,7 @@ struct Body {
 }
 
 /// What a body is sealed for: its id, so a body moved to another row opens as damaged.
-fn aad(id: MissionId) -> String {
+pub(crate) fn aad(id: MissionId) -> String {
     format!("mission|{id}")
 }
 

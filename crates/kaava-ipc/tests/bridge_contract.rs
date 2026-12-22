@@ -185,10 +185,10 @@ fn variant(m: &ClientMsg) -> usize {
         // Kaava Remote: checked typing, its own rule.
         M::RemoteInput(_) => 163, M::ViewOpen { .. } => 164, M::ViewAck { .. } => 165, M::ViewClose { .. } => 166, M::SizeTake { .. } => 167, M::SizeRelease { .. } => 168, M::PcUse => 169,
         M::Workspace(_) => 170, M::WatchWorkspace => 171, M::LastAnswer { .. } => 172, M::RemoteStart { .. } => 173, M::RemoteClose { .. } => 174,
-        M::RemoteDevice { .. } => 175, M::RemoteUnlock { .. } => 176, M::RemotePin { .. } => 177,
+        M::RemoteDevice { .. } => 175, M::RemoteUnlock { .. } => 176, M::RemotePin { .. } => 177, M::RemoteLog { .. } => 178,
     }
 }
-const VARIANTS: usize = 178;
+const VARIANTS: usize = 179;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

@@ -117,7 +117,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // Missions' titles are on the phone while Kaava Remote is on (the user, 2026-12-21), never in
         // an alert. What the desktop says of its workspace is its own to say.
         M::WatchMissions => Rule::Drive,
-        M::Workspace(_) => Rule::Refused,
+        M::Workspace(_) | M::RemoteLog { .. } => Rule::Refused,
         M::RemoteUnlock { .. } | M::RemotePin { .. } => Rule::Drive,
         // The bridge's own word: the relay passes no phone's on.
         M::RemoteDevice { .. } => Rule::Own,

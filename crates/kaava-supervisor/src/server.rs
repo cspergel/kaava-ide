@@ -694,6 +694,7 @@ pub async fn serve_with(
     }
     let desk = crate::desk::Desk::default();
     desk.pin.lock().unwrap().load(kept_pin);
+    desk.log.lock().unwrap().load(manager.store().and_then(|store| store.exec(crate::phone_log::load).ok()).unwrap_or_default());
     let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), desk, toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
@@ -1822,6 +1823,9 @@ impl Conn {
             }
             ClientMsg::ClearSaved { session_id } => {
                 self.store()?;
+                if session_id.is_none() {
+                    self.shared.desk.log.lock().unwrap().clear();
+                }
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::spawn(async move {
                     let reply = match tokio::task::spawn_blocking(move || manager.clear_saved(session_id)).await {
@@ -2055,7 +2059,16 @@ impl Conn {
                     p.heard(&d.id, std::time::Instant::now());
                 }
                 self.backlog.send(ServerMsg::RemoteUnlocked { pin: p.is_set() });
+                drop(p);
+                self.shared.desk.pin_changed();
                 self.store()?.submit(move |db| log_failure("the phone's PIN", records::set_phone_pin(db, kept)));
+            }
+            ClientMsg::RemoteLog { clear } => {
+                if clear {
+                    self.shared.desk.log.lock().unwrap().clear();
+                    self.store()?.submit(|db| log_failure("the phones' record", crate::phone_log::clear(db)));
+                }
+                self.backlog.send(ServerMsg::RemoteLog { entries: self.shared.desk.log.lock().unwrap().list() });
             }
             ClientMsg::Workspace(w) => self.shared.desk.tell(w, &self.backlog),
             ClientMsg::WatchWorkspace => {
@@ -2077,6 +2090,9 @@ impl Conn {
             ClientMsg::RemoteStart { id, project, kind, cols, rows } => self.remote_start(id, project, kind, cols, rows)?,
             ClientMsg::RemoteClose { session_id } => {
                 if manager.phone_remote() {
+                    if manager.is_alive(session_id) || self.shared.desk.tab_name(session_id).is_some() {
+                        self.recorded(kaava_ipc::RemoteAct::Closed, session_id, None);
+                    }
                     let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
                     tokio::task::spawn_blocking(move || {
                         shared.manager.close(session_id, std::time::Duration::from_secs(5));
@@ -2095,6 +2111,9 @@ impl Conn {
             ClientMsg::ViewClose { session_id } => manager.view_close(self.peek_key(), Some(session_id)),
             ClientMsg::RemoteInput(r) => {
                 let done = if manager.phone_remote() { manager.remote_input(&r) } else { Err(kaava_ipc::RemoteRefusal::Off) };
+                if done.is_ok() {
+                    self.recorded(kaava_ipc::RemoteAct::Typed, r.session_id, None);
+                }
                 self.backlog.send(match done {
                     Ok(()) => ServerMsg::RemoteInputOk { id: r.id },
                     Err(reason) => ServerMsg::RemoteInputRefused { id: r.id, reason },
@@ -2367,6 +2386,12 @@ impl Conn {
         Ok(())
     }
 
+    /// This connection's phone did `act` in tab `id`: into the PC's record. Never what was typed.
+    fn recorded(&self, act: kaava_ipc::RemoteAct, id: SessionId, title: Option<String>) {
+        let Some(phone) = &self.device else { return };
+        record(&self.shared, act, &phone.name, id, title);
+    }
+
     /// `remote_start` (Kaava Remote): a tab in one of the desktop's projects, by its id: the program a
     /// desktop's new tab runs, in the folder the desktop said, and no argument.
     fn remote_start(&self, id: String, project: String, kind: kaava_ipc::RemoteKind, cols: u16, rows: u16) -> Result<()> {
@@ -2381,6 +2406,7 @@ impl Conn {
         };
         let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
         let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
+        let phone = self.device.as_ref().map(|d| d.name.clone());
         tokio::task::spawn_blocking(move || {
             let m = &shared.manager;
             let (least_cols, least_rows) = kaava_ipc::MIN_PHONE_SIZE;
@@ -2402,6 +2428,9 @@ impl Conn {
             drop(guard);
             backlog.send(match started {
                 Ok(session) => {
+                    if let Some(phone) = &phone {
+                        record(&shared, kaava_ipc::RemoteAct::Started, phone, session.session_id, Some(session.title.clone()));
+                    }
                     let m = ServerMsg::RemoteStarted { id, project, session: Box::new(session) };
                     shared.desk.tell_desktops(&m);
                     m
@@ -2744,6 +2773,14 @@ fn acp_resume(manager: &SessionManager, hub: &Arc<crate::agents::acp::hub::Hub>,
     start.row = Some(row);
     start.open = crate::agents::acp::session::Open::Continue(conv);
     hub.start(start).map_err(|(reason, detail)| (r.agent.clone(), reason, Some(detail)))
+}
+
+/// Phone `phone` did `act` in tab `id`: told to the desktops, and kept.
+fn record(shared: &Shared, act: kaava_ipc::RemoteAct, phone: &str, id: SessionId, title: Option<String>) {
+    let did = shared.desk.did(act, phone, id, title, crate::agents::claude::clock::now_ms());
+    if let Some(store) = shared.manager.store() {
+        store.submit(move |db| log_failure("what a phone did", crate::phone_log::save(db, &did)));
+    }
 }
 
 fn log_failure(what: &str, r: Result<()>) {

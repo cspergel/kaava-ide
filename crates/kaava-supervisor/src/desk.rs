@@ -29,6 +29,8 @@ pub struct Desk {
     /// The phones connected now: their connection's key and name.
     here: Mutex<Vec<(usize, String)>>,
     pub pin: Mutex<Pin>,
+    /// What phones did here (phone_log.rs).
+    pub log: Mutex<crate::phone_log::Log>,
 }
 
 /// The PIN a phone away for [`PIN_AFTER`] must say. Kept as a salted, slow hash; the tries are
@@ -189,7 +191,13 @@ impl Desk {
     }
 
     fn phones_now(&self) -> ServerMsg {
-        ServerMsg::RemotePhones { names: self.here.lock().unwrap().iter().map(|(_, n)| n.clone()).collect() }
+        let pin = self.pin.lock().unwrap().is_set();
+        ServerMsg::RemotePhones { names: self.here.lock().unwrap().iter().map(|(_, n)| n.clone()).collect(), pin }
+    }
+
+    /// A PIN was set or removed: the desktops are told.
+    pub fn pin_changed(&self) {
+        self.tell_desktops(&self.phones_now());
     }
 
     /// Connection `conn` is phone `name`, or has gone (`None`): the desktop is told.
@@ -226,6 +234,20 @@ impl Desk {
         for b in live(&self.desktops) {
             b.send(m.clone());
         }
+    }
+
+    /// Tab `id`'s name as the desktop says it.
+    pub fn tab_name(&self, id: SessionId) -> Option<String> {
+        self.said.lock().unwrap().projects.iter().flat_map(|p| &p.tabs).find(|t| t.session_id == id).map(|t| t.name.clone())
+    }
+
+    /// Phone `phone` did `act` in tab `id` (`title`: what to call it if the desktop has not named it):
+    /// recorded, the desktops told. Returns the entry, to keep.
+    pub fn did(&self, act: kaava_ipc::RemoteAct, phone: &str, id: SessionId, title: Option<String>, now: u64) -> kaava_ipc::RemoteDid {
+        let tab = self.tab_name(id).or(title).unwrap_or_default();
+        let did = self.log.lock().unwrap().add(act, phone, &tab, id, now);
+        self.tell_desktops(&ServerMsg::RemoteDid(did.clone()));
+        did
     }
 
     /// The folder of project `id` (`None`: it has none), one start taken from the hour's.

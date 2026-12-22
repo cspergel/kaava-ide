@@ -263,3 +263,27 @@ pub enum RemoteRefusal {
     /// The PC could not start it.
     Failed,
 }
+
+/// What a phone did, for the PC's record: never what was typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteAct {
+    Typed,
+    Started,
+    Closed,
+}
+
+/// One entry of the record ([`crate::ServerMsg::RemoteLog`]): `phone` did `act` in tab `tab`, first at
+/// `at`, last at `last` (Unix ms), `count` times. `session_id`: the tab, in this run of the supervisor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDid {
+    pub id: u64,
+    pub at: u64,
+    pub last: u64,
+    pub count: u32,
+    pub act: RemoteAct,
+    pub phone: String,
+    pub tab: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+}

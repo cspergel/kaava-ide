@@ -94,6 +94,8 @@
   { "name": "remote_closed", "json": { "type": "remote_closed", "session_id": 3 } },
   { "name": "remote_unlocked", "json": { "type": "remote_unlocked", "pin": true } },
   { "name": "remote_locked", "json": { "type": "remote_locked", "tries": 5 } },
-  { "name": "remote_phones", "json": { "type": "remote_phones", "names": ["iPhone"] } },
-  { "name": "remote_off", "json": { "type": "remote_off" } }
+  { "name": "remote_phones", "json": { "type": "remote_phones", "names": ["iPhone"], "pin": true } },
+  { "name": "remote_off", "json": { "type": "remote_off" } },
+  { "name": "remote_log", "json": { "type": "remote_log", "entries": [{ "id": 1, "at": 5, "last": 6, "count": 2, "act": "typed", "phone": "iPhone", "tab": "server" }] } },
+  { "name": "remote_did", "json": { "type": "remote_did", "id": 2, "at": 7, "last": 7, "count": 1, "act": "closed", "phone": "iPhone", "tab": "server", "session_id": 3 } }
 ]

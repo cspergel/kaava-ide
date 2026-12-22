@@ -1214,6 +1214,12 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin: Option<String>,
     },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) What phones did here: [`ServerMsg::RemoteLog`]. The desktop's
+    /// alone; `clear`: forgotten first.
+    RemoteLog {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear: bool,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -2175,9 +2181,19 @@ pub enum ServerMsg {
     RemoteUnlocked { pin: bool },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The PIN is needed: `tries` left (0: locked out).
     RemoteLocked { tries: u8 },
-    /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: the phones connected now, by name.
-    RemotePhones { names: Vec<String> },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: the phones connected now, by name, and whether a
+    /// PIN is set.
+    RemotePhones {
+        names: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pin: bool,
+    },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) To a phone: Kaava Remote is off here (`watch_workspace`'s answer
     /// then), or has just been switched off.
     RemoteOff,
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) What phones did, the newest first.
+    RemoteLog { entries: Vec<crate::RemoteDid> },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: a phone just did this; an entry with the `id` of
+    /// an earlier one takes its place.
+    RemoteDid(crate::RemoteDid),
 }

@@ -266,6 +266,38 @@ async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
     assert_eq!(sessions.iter().map(|s| s.session_id).collect::<Vec<_>>(), [pc.tab], "gone from the list");
 }
 
+/// What a phone does is in the PC's record: when, which phone, which tab; never what it typed. A refused
+/// line is not in it, and the record is not a phone's to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_phone_does_is_recorded_and_never_what_it_typed() {
+    use kaava_ipc::{PhoneDevice, RemoteAct, RemoteProject, RemoteTab, RemoteWorkspace};
+    let mut pc = pc().await;
+    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into() }];
+    pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }] })).await;
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
+    p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
+    p.run("r1", "echo very-secret").await;
+    let first = pc.c.expect(|m| matches!(m, ServerMsg::RemoteDid(_))).await;
+    p.run("r2", "echo again").await;
+    let second = pc.c.expect(|m| matches!(m, ServerMsg::RemoteDid(_))).await;
+    let (ServerMsg::RemoteDid(a), ServerMsg::RemoteDid(b)) = (first, second) else { unreachable!() };
+    assert_eq!((a.act, a.phone.as_str(), a.tab.as_str(), a.session_id, a.count), (RemoteAct::Typed, "iPhone", "server", Some(pc.tab), 1));
+    assert_eq!((b.id, b.at, b.count), (a.id, a.at, 2), "typed together: one entry");
+    // Refused: the screen it answers is not there.
+    let guard = RemoteGuard { rows: vec![kaava_ipc::GuardRow { row: 0, text: "not on the screen".into() }], not_asking: false };
+    p.c.send(&ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "r3".into(), items: vec![RemoteItem::Key { name: RemoteKey::Enter }], guard })).await;
+    p.expect("a refusal", |m| matches!(m, ServerMsg::RemoteInputRefused { .. })).await;
+    p.c.send(&ClientMsg::RemoteLog { clear: true }).await;
+    p.expect("not for a phone", |m| matches!(m, ServerMsg::Error { .. })).await;
+    p.c.send(&ClientMsg::RemoteClose { session_id: pc.tab }).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemoteClosed { .. })).await;
+    pc.c.send(&ClientMsg::RemoteLog { clear: false }).await;
+    let ServerMsg::RemoteLog { entries } = pc.c.expect(|m| matches!(m, ServerMsg::RemoteLog { .. })).await else { unreachable!() };
+    assert_eq!(entries.iter().map(|d| (d.act, d.count)).collect::<Vec<_>>(), [(RemoteAct::Closed, 1), (RemoteAct::Typed, 2)], "the newest first");
+    assert!(!serde_json::to_string(&entries).unwrap().contains("secret"));
+}
+
 /// With a PIN set, a phone is answered nothing but that it is locked, reads included, until it says
 /// the PIN; back within five minutes it is not asked. The desktop is told which phones are there.
 #[tokio::test(flavor = "multi_thread")]
@@ -277,11 +309,11 @@ async fn a_locked_phone_sees_and_types_nothing() {
     let mut p = Phone::new(&pc).await;
     p.c.send(&device("a")).await;
     p.expect("let in, no PIN", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
-    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names } if *names == ["iPhone"])).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names, pin: false } if *names == ["iPhone"])).await;
     p.c.send(&ClientMsg::RemotePin { pin: Some("481516".into()) }).await;
     p.expect("the PIN set", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
     drop(p);
-    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names } if names.is_empty())).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names, pin: true } if names.is_empty())).await;
     // The same phone, back at once: not asked.
     let mut p = Phone::new(&pc).await;
     p.c.send(&device("a")).await;

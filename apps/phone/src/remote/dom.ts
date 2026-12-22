@@ -51,10 +51,11 @@ export const icon = (k: keyof typeof ICONS): SVGElement => svg(ICONS[k][0], 24, 
 
 /** A state's own shape: never colour alone, and its word is always beside it. */
 const MARKS: Record<Mark, string> = {
-  need: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor" stroke="none"/>',
+  // The PC's own shapes (kaava-native's cards_ui.rs): a diamond is a failure there, so it is here.
+  need: '<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="2.5" fill="currentColor" stroke="none"/>',
   work: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>',
   done: '<path d="M2.5 8.5l3.6 3.7L13.5 4"/>',
-  fail: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+  fail: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor" stroke="none"/>',
   idle: '<circle cx="8" cy="8" r="5.5"/>',
 };
 export const mark = (m: Mark): SVGElement => svg(16, 16, MARKS[m], `g c-${m}`);

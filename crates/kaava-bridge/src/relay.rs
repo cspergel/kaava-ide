@@ -139,7 +139,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
         M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
         // Who is connected: the desktop's to show.
-        M::RemotePhones { .. } => false,
+        M::RemotePhones { .. } | M::RemoteLog { .. } | M::RemoteDid(_) => false,
         // Missions, asked for with `watch_missions`: only while Kaava Remote is on.
         M::Mission(_) | M::MissionGone { .. } => true,
         // An `answer` only ever answers the PC's own `request` (the bridge never sends one).

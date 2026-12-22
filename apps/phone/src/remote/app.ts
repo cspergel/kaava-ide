@@ -170,7 +170,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       for (const p of projects) {
         const all = p.groups.flatMap((g) => g.tabs);
         const n = (m: string): number => all.filter((t) => t.mark === m).length;
-        const words = [n('need') && `${n('need')} needs you`, n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ') || (all.length > 0 ? 'Idle' : 'No tabs');
+        const words = [n('need') && `${n('need')} ${n('need') === 1 ? 'needs' : 'need'} you`, n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ') || (all.length > 0 ? 'Idle' : 'No tabs');
         out.push(
           h(
             'section.proj',

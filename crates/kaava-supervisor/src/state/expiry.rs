@@ -110,6 +110,7 @@ pub fn run(db: &mut Db) -> Result<Expired> {
     // The playbook runs (the controller plan, MC19): 7 days after each was last written.
     let frames = frames + crate::playbooks::store::expire(db, db.now_ms() - crate::playbooks::hub::RUN_KEEP_DAYS as i64 * DAY_MS)?;
     let frames = frames + crate::mission_store::expire(db, db.now_ms() - crate::mission_store::KEEP_DAYS * DAY_MS)?;
+    let frames = frames + crate::phone_log::expire(db, db.now_ms() - crate::phone_log::KEEP_DAYS * DAY_MS)?;
     // Smart mode's routing ledger (the Chief of Staff plan, Part S): 90 days.
     let frames = frames + crate::cos::ledger::expire(db, db.now_ms())?;
 
@@ -196,6 +197,9 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
             moved += 1;
         }
     }
+    // Missions and what phones did: kept 90 days, longer than a key may be.
+    moved += reseal_bodies(db, old, "missions", Kind::Mission, crate::mission_store::FORMAT, |id| u32::try_from(id).map(crate::mission_store::aad).unwrap_or_default())?;
+    moved += reseal_bodies(db, old, "phone_log", Kind::PhoneLog, crate::phone_log::FORMAT, crate::phone_log::aad)?;
     // Tab labels.
     let labels: Vec<(String, i64, String, Option<Vec<u8>>)> = {
         let mut stmt = db.conn().prepare("SELECT client, position, session_uuid, label_sealed FROM tabs WHERE label_sealed IS NOT NULL")?;
@@ -207,6 +211,25 @@ fn reseal_under_today(db: &mut Db, old: &[i64]) -> Result<usize> {
         {
             let again = db.seal(Kind::Label, COLUMN_FORMAT, &uuid, &plain)?.to_column();
             db.conn().execute("UPDATE tabs SET label_sealed = ?1 WHERE client = ?2 AND position = ?3", params![again, client, position])?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+/// `table`'s `body_sealed` under a key in `old`, sealed again; `aad`: what each is sealed for, by its id.
+fn reseal_bodies(db: &mut Db, old: &[i64], table: &str, kind: Kind, format: u32, aad: impl Fn(i64) -> String) -> Result<usize> {
+    let rows: Vec<(i64, Option<Vec<u8>>)> = {
+        let mut stmt = db.conn().prepare(&format!("SELECT id, body_sealed FROM {table}"))?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut moved = 0;
+    for (id, body) in rows {
+        if let Some(s) = under(&body, old)
+            && let Ok(plain) = db.open_sealed(&s, kind, format, &aad(id))
+        {
+            let again = db.seal(kind, format, &aad(id), &plain)?.to_column();
+            db.conn().execute(&format!("UPDATE {table} SET body_sealed = ?1 WHERE id = ?2"), params![again, id])?;
             moved += 1;
         }
     }
@@ -262,6 +285,8 @@ pub fn clear_all(db: &mut Db) -> Result<()> {
         c.execute("DELETE FROM runs", [])?;
         // Missions' titles and counts (Step 2: Clear all deletes them).
         c.execute("DELETE FROM missions", [])?;
+        // What phones did (Kaava Remote).
+        c.execute("DELETE FROM phone_log", [])?;
         // Smart mode's routing ledger (Part S, §S.5: Clear all deletes it).
         crate::cos::ledger::clear(c)?;
         // ACP sessions' ids and folders (the ACP plan, §2.6: Clear all deletes them).
@@ -570,6 +595,33 @@ mod tests {
         let label: Vec<u8> = db.conn().query_row("SELECT label_sealed FROM tabs", [], |r| r.get(0)).unwrap();
         let s = Sealed::from_column(&label).unwrap();
         assert_eq!((s.key_id, db.open_sealed(&s, Kind::Label, COLUMN_FORMAT, A).unwrap()), (today, b"my tab".to_vec()));
+    }
+
+    /// Found 2026-12-21: missions are kept 90 days and a key about 8, so a mission left alone for a week
+    /// was unreadable, and gone, at the next start. They (and what phones did) are sealed again.
+    #[test]
+    fn what_is_kept_longer_than_a_key_is_sealed_again_and_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (time, clock) = Time::new();
+        let wrap = Arc::new(Counted::default());
+        let then = T - 60 * DAY_MS;
+        time.set(then);
+        let mut db = open(dir.path(), &clock, &wrap);
+        let mission = crate::missions::Mission::restored(4, "Fix the login".into(), crate::missions::TitleFrom::User, then as u64, then as u64, 3, 2, None);
+        crate::mission_store::save(&mut db, &mission).unwrap();
+        let did = crate::phone_log::Log::default().add(kaava_ipc::RemoteAct::Typed, "iPhone", "server", 1, then as u64);
+        crate::phone_log::save(&mut db, &did).unwrap();
+        // The daily pass, as it runs: each day from then to now.
+        for day in 1..=60 {
+            time.set(then + day * DAY_MS);
+            run(&mut db).unwrap();
+        }
+        assert_eq!(crate::mission_store::load(&mut db).unwrap(), [mission]);
+        assert_eq!(crate::phone_log::load(&mut db).unwrap(), [kaava_ipc::RemoteDid { session_id: None, ..did }]);
+        // Past their own 90 days they go.
+        time.set(T + 31 * DAY_MS);
+        run(&mut db).unwrap();
+        assert!(crate::mission_store::load(&mut db).unwrap().is_empty() && crate::phone_log::load(&mut db).unwrap().is_empty());
     }
 
     /// Review fix 5: a Clear all that fails part way changes nothing, the keys in memory included:

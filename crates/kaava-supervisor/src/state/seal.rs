@@ -59,6 +59,8 @@ pub enum Kind {
     Capture = 11,
     /// A mission's title and branch (kaava-native's next stretch, Step 2; mission_store.rs).
     Mission = 12,
+    /// What a phone did: which one, in which tab (Kaava Remote; phone_log.rs).
+    PhoneLog = 13,
 }
 
 /// A sealed record and the id of the key it is sealed under.
