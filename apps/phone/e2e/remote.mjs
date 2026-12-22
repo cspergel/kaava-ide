@@ -212,6 +212,7 @@ async function main() {
   taps = 0;
   await tap('.asks .row', 'Checkout form');
   check('the_question_is_read', await until('the card', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.qt').innerText.includes('npm install zod@4')`));
+  check('what_would_run_has_its_own_box', await ev(`const b = [...document.querySelectorAll('.qcode')]; return b.length === 1 && b[0].innerText.includes('npm install zod@4') && !b[0].innerText.includes('proceed')`));
   await shot('05-question');
   await wait(600);
   await tap('.ch', "don't ask again");
@@ -262,7 +263,7 @@ async function main() {
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
   taps = 0;
-  await tap('.phead .ib');
+  await tap('.fab');
   await tap('.kind .btn', 'Shell');
   check('e_the_box_is_ready_in_the_tap', (await ev(`return document.activeElement?.id`)) === 'say');
   await type('echo from-the-phone');

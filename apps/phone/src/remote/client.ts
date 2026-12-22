@@ -6,7 +6,7 @@
 // - an answer goes in two steps, arrows then Enter, each only if the PC still shows what was read;
 // - every Send says `not_asking`.
 import type { Transport } from '../bridge';
-import { readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
+import { gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
 /** The channel's major version (crates/kaava-ipc/src/bridge.rs `PHONE_PROTOCOL`). */
@@ -38,6 +38,8 @@ export interface Tab {
   id: number;
   name: string;
   project: string;
+  /** Its project's colour on the PC, by its word. */
+  color: string | null;
   kind: Kind;
   state: AgentState | null;
   since: number;
@@ -48,10 +50,13 @@ export interface Tab {
   mark: Mark;
   /** Done or failed, and not opened since. */
   unseen: boolean;
+  /** Unseen and done: how its answer starts, once the PC has sent it. */
+  gist: string;
 }
 export interface Project {
   id: string;
   name: string;
+  color: string | null;
   groups: Array<{ mission: string | null; tabs: Tab[] }>;
 }
 export interface Screen {
@@ -145,7 +150,9 @@ export class Client {
   private states = new Map<number, { agent: string | null; state: AgentState | null; since: number }>();
   private asks = new Map<number, string>();
   private missions = new Map<number, { title: string; leads: number[]; last: number }>();
-  private workspace: Array<{ id: string; name: string; tabs: Array<{ id: number; name: string }> }> = [];
+  private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string }> }> = [];
+  /** The turn (by its `since`) whose answer was asked for, per tab. */
+  private asked = new Map<number, number>();
   private seen: Record<string, number>;
   private waits = new Map<string, (r: { ok: boolean; why?: Refusal }) => void>();
   private idle: Array<(ms: number) => void> = [];
@@ -310,7 +317,7 @@ export class Client {
         if (this.sessions.has(id)) Object.assign(this.sessions.get(id)!, { alive: false, exitCode: num(m.exit_code) ? m.exit_code : null });
         break;
       case 'workspace':
-        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name) })) }));
+        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), color: str(p.color) ? p.color.toLowerCase() : null, tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name) })) }));
         this.send({ type: 'list' });
         break;
       case 'tab_state':
@@ -378,12 +385,25 @@ export class Client {
       default:
         return;
     }
+    this.askGists();
     this.onChange();
+  }
+
+  /** Asks once a turn for the answer of each tab that finished unseen: Home says how it starts. */
+  private askGists(): void {
+    if (!this.subscribed) return;
+    for (const t of this.tabs()) {
+      if (!t.unseen || t.mark !== 'done' || this.asked.get(t.id) === t.since) continue;
+      this.asked.set(t.id, t.since);
+      this.answers.delete(t.id);
+      this.askAnswer(t.id);
+    }
   }
 
   private forget(id: number): void {
     this.drafts.delete(id);
     this.answers.delete(id);
+    this.asked.delete(id);
     delete this.seen[id];
     if (this.unsure === id) this.unsure = null;
     if (this.screen?.id === id) this.screen = null;
@@ -411,11 +431,11 @@ export class Client {
   // ---- finding a tab ----
 
   tab(id: number): Tab | null {
-    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name);
+    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name, p.color);
     return this.sessions.has(id) ? this.make(id, this.sessions.get(id)!.title.replace(/^S\d+ · /, ''), 'Other tabs') : null;
   }
 
-  private make(id: number, name: string, project: string): Tab | null {
+  private make(id: number, name: string, project: string, color: string | null = null): Tab | null {
     const s = this.sessions.get(id);
     if (!s) return null;
     const st = this.states.get(id);
@@ -424,7 +444,8 @@ export class Client {
     const state = s.alive && kind !== 'shell' ? (st?.state ?? null) : null;
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
-    return { id, name, project, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen: (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since };
+    const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gist: unseen && mark === 'done' ? gist(this.answers.get(id)?.text ?? '') : '' };
   }
 
   projects(): Project[] {
@@ -432,12 +453,12 @@ export class Client {
     const out = this.workspace.map((p) => {
       const tabs = p.tabs.flatMap((t) => {
         placed.add(t.id);
-        return this.make(t.id, t.name, p.name) ?? [];
+        return this.make(t.id, t.name, p.name, p.color) ?? [];
       });
-      return { id: p.id, name: p.name, groups: this.grouped(tabs) };
+      return { id: p.id, name: p.name, color: p.color, groups: this.grouped(tabs) };
     });
     const rest = [...this.sessions.keys()].filter((id) => !placed.has(id)).flatMap((id) => this.tab(id) ?? []);
-    if (rest.length > 0) out.push({ id: '', name: 'Other tabs', groups: this.grouped(rest) });
+    if (rest.length > 0) out.push({ id: '', name: 'Other tabs', color: null, groups: this.grouped(rest) });
     return out;
   }
 
@@ -448,7 +469,7 @@ export class Client {
       const k = m?.title ?? null;
       by.set(k, [...(by.get(k) ?? []), t]);
     }
-    return [...by].sort((a, b) => Number(a[0] === null) - Number(b[0] === null)).map(([mission, t]) => ({ mission, tabs: t }));
+    return [...by].sort((a, b) => Number(b[0] === null) - Number(a[0] === null)).map(([mission, t]) => ({ mission, tabs: t }));
   }
 
   tabs(): Tab[] {

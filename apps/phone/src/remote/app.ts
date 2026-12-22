@@ -2,7 +2,7 @@
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
 import { AWAY_MS, HISTORY_MOST, refusalWords, type Client, type Key, type Kind, type Tab } from './client';
-import { answerEl, fill, h, hanging, icon, inlineText, mark, rowEl } from './dom';
+import { answerEl, codeEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
@@ -141,11 +141,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
 
   // ---- Home ----
   const when = (t: Tab): string => (t.since > 0 && (t.mark === 'need' || t.mark === 'work' || t.unseen) ? ago(t.since) : '');
-  const toTab = (t: Tab, cls: string, current: boolean, ...inside: HTMLElement[]): HTMLElement => h(`button.row${cls}`, { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, mark(t.mark), ...inside);
+  const toTab = (t: Tab, cls: string, current: boolean, ...inside: HTMLElement[]): HTMLElement => h(`button.row${cls}`, { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, tabMark(t), ...inside);
   /** Two lines, where tabs of several projects stand together. */
-  const tabRow = (t: Tab, current = false): HTMLElement => toTab(t, '', current, h('span.t', null, h('span.n', null, t.name), h('span.d', null, `${t.project} · ${saying(t)}`)), h('span.w', null, when(t)));
+  const tabRow = (t: Tab, current = false): HTMLElement => toTab(t, '', current, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), `${t.project} · ${saying(t)}`)), h('span.w', null, when(t)));
+  /** A finished one says what it answered; its heading has said that it finished. */
+  const doneRow = (t: Tab): HTMLElement => toTab(t, '', false, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), t.mark === 'done' ? `${t.project} · ${PROGRAM[t.kind]}` : `${t.project} · ${saying(t)}`), t.gist ? h('span.gist', null, t.gist) : null), h('span.w', null, when(t)));
   /** One line, under its project: a quiet tab says only what it runs, any other its state. */
-  const lineRow = (t: Tab): HTMLElement => toTab(t, '.one', false, h('span.t.n', null, t.name), h('span.w', null, t.alive && t.mark === 'idle' ? (t.kind !== 'shell' && t.state === null ? 'Starting' : PROGRAM[t.kind]) : [stateWord(t), when(t)].filter(Boolean).join(' · ')));
+  const lineRow = (t: Tab): HTMLElement => toTab(t, '.one', false, h('span.t.n', null, t.name), h(`span.w.c-${t.alive && t.mark === 'idle' ? 'none' : t.mark}`, null, t.alive && t.mark === 'idle' ? (t.kind !== 'shell' && t.state === null ? 'Starting' : PROGRAM[t.kind]) : [stateWord(t), when(t)].filter(Boolean).join(' · ')));
   /** Which projects were opened or folded by hand; the others fold while all is quiet in them. */
   let folds: Record<string, boolean> = {};
   try {
@@ -177,9 +179,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(body, key, () => {
       const out: HTMLElement[] = [];
       if (needs.length > 0) out.push(h('h2.sec', null, 'Needs you'), h('div.asks', null, ...needs.map((t) => tabRow(t))));
-      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished'), ...fresh.map((t) => tabRow(t)));
+      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished'), h('div.card.fresh', null, ...fresh.map(doneRow)));
       // Each tab is on Home once: what waits above is not listed again under its project.
       const above = new Set([...needs, ...fresh].map((t) => t.id));
+      if (out.length > 0 && projects.length > 0) out.push(h('h2.sec', null, 'Projects'));
       for (const p of projects) {
         const all = p.groups.flatMap((g) => g.tabs);
         const groups = p.groups.map((g) => ({ ...g, tabs: g.tabs.filter((t) => !above.has(t.id)) })).filter((g) => g.tabs.length > 0);
@@ -194,10 +197,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         };
         out.push(
           h(
-            `section.proj${isOpen ? '.open' : ''}`,
+            `section.card.proj${isOpen ? '.open' : ''}`,
             { 'aria-label': p.name },
-            h('div.phead', null, h('h2', null, h('button.fold', { type: 'button', 'aria-expanded': String(isOpen), onclick: flip }, icon('fold'), h('span.pn', null, p.name), h('span.pc', null, isOpen ? '' : busy || count))), isOpen && p.id && c.live ? h('button.ib', { type: 'button', 'aria-label': `New tab in ${p.name}`, onclick: () => show('new', p.id) }, icon('plus')) : null),
-            ...(isOpen ? groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : groups.length > 1 ? h('h3.mis', null, 'No mission') : null, ...g.tabs.map(lineRow)]) : []),
+            h('div.phead', null, h('h2', null, h('button.fold', { type: 'button', 'aria-expanded': String(isOpen), onclick: flip }, tile(p.name, p.color), h('span.pn', null, p.name), h('span.pc', null, isOpen ? '' : busy || count), icon('fold')))),
+            ...(isOpen ? groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : null, ...g.tabs.map(lineRow)]) : []),
             isOpen && groups.length === 0 ? h('p.none', null, all.length === 0 ? 'No tabs' : 'Its tabs are listed above.') : null,
           ),
         );
@@ -337,7 +340,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const word = t ? stateWord(t) : 'Starting';
     const project = t?.project ?? starting!.project;
     fill(q('.title .n'), name, () => [name]);
-    fill(q('.title .d'), word + project + (t?.mark ?? ''), () => [mark(t?.mark ?? 'idle'), h('span', null, `${word} · ${project}`)]);
+    fill(q('.title .d'), word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${word} · ${project}`), spot(t?.color ?? null)]);
     q('.title').setAttribute('aria-label', `${name}, ${project}, ${word}. Switch tab`);
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     // A question shows what came before it as text, over its card.
@@ -415,6 +418,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const near = !el.dataset.k || el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
     const answer = c.answers.get(tabId);
     const need = t?.mark === 'need' && !look().keysOnly;
+    el.classList.toggle('over', need && !land());
     const wrapped = (rows: Row[]): HTMLElement => h('div.rtext', null, ...hanging(joinRows(rows, s?.cols).trim()));
     const m = need ? c.menu() : null;
     const byAnswer = !need && t?.kind !== 'shell' && !!answer;
@@ -443,8 +447,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
             'div.in',
             null,
             any ? h('div.rsrc', null, m || !land() ? 'Before the question' : 'The screen, wrapped') : null,
-            any ? wrapped(before) : null,
-            land() && m ? h('div.rq', null, h('div.rsrc', null, 'The question'), h('div.rtext', null, ...hanging(m.body))) : null,
+            any ? h('div.before', null, ...joinRows(before, s.cols).trim().split(/\n\s*\n/).map((x) => wordsEl(x))) : null,
+            land() && m ? h('div.rq', null, h('div.rsrc', null, 'The question'), ...questionEls(m)) : null,
           ),
         ];
       }
@@ -526,6 +530,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   }
 
   // ---- the question: the program's own words, read from its screen ----
+  /** What is asked about in a box of its own; the last words, the question itself, the strongest. */
+  const questionEls = (m: Menu): HTMLElement[] => m.parts.map((p, i) => (p.code ? codeEl(p.text) : wordsEl(p.text, i === m.parts.length - 1 ? '.asks-it' : '')));
   function card(t: Tab | null): void {
     const at = q('.askat');
     const mid = q('.tmid');
@@ -557,9 +563,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const btn = (k: Key, w: string, label: string, cls = ''): HTMLElement => h(`button.btn${cls}`, { type: 'button', disabled: off, 'aria-label': label, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, w);
     const body = h('div.ab', { tabindex: 0 });
     if (m) {
-      if (!land()) body.append(h('div.qt', null, ...hanging(m.body)));
+      if (!land()) body.append(h('div.qt', null, ...questionEls(m)));
       body.append(h('div.cs', null, ...m.choices.map((x, i) => h(`button.ch${c.picking === i ? '.on' : ''}`, { type: 'button', disabled: off, onclick: () => Date.now() >= l.armed && c.pick(t.id, i, m) }, h('i', null, String(i + 1)), h('span', null, c.picking === i ? `Choosing: ${x.text}` : x.text, x.sub ? h('small', null, x.sub) : null)))));
-    } else if (!land()) body.append(h('div.qt', null, ...hanging(text)));
+    } else if (!land()) body.append(h('div.qt.raw', null, ...hanging(text)));
     const fold = h('div.morebelow', { hidden: true }, 'More below');
     const next = h(
       'section.ask',

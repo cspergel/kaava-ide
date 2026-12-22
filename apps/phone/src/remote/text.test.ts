@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import recorded from './recorded.json';
-import { inline, joinRows, markdown, plain, readMenu, rowText, type Row, type Run } from './text';
+import { gist, inline, joinRows, markdown, plain, readMenu, rowText, type Row, type Run } from './text';
 
 const row = (text: string, o: { dim?: boolean; wrapped?: boolean } = {}): Row => {
   const col = Math.max(0, text.search(/\S/));
@@ -64,6 +64,26 @@ describe('a question on the screen', () => {
     const m = readMenu(real('write'))!;
     expect(m.body).toBe('Create file\nhello.txt\n\n 1 hi\n\nDo you want to create hello.txt?');
     expect(m.choices.map((c) => c.text)).toEqual(['Yes', 'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)', 'No']);
+  });
+
+  it('sets apart what is asked about, and nothing else, keeping every word', () => {
+    const code = (m: ReturnType<typeof readMenu>): string[] => m!.parts.filter((p) => p.code).map((p) => p.text);
+    expect(code(readMenu(real('shell')))).toEqual(['ping -n 15 127.0.0.1']);
+    expect(code(readMenu(real('write')))).toEqual(['1 hi']);
+    expect(code(readMenu(real('choice')))).toEqual([]);
+    expect(code(readMenu(rows(CODEX)))).toEqual(['$ cargo publish --dry-run']);
+    expect(code(readMenu(rows(CLAUDE)))).toEqual(['npm install zod@4 --save-exact\nAdd the schema library both sides will share']);
+    for (const m of [readMenu(real('shell'))!, readMenu(real('write'))!, readMenu(real('choice'))!, readMenu(rows(CODEX))!, readMenu(rows(CLAUDE))!])
+      expect(m.parts.map((p) => p.text).join(' ').split(/\s+/)).toEqual(m.body.trim().split(/\s+/));
+    // A command of several paragraphs between its two lines stays one box.
+    const two = readMenu(rows(' Bash command\n╌╌╌╌╌╌╌╌╌╌\n cat a\n\n rm -r b\n╌╌╌╌╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No'));
+    expect(code(two)).toEqual(['cat a\n\nrm -r b']);
+  });
+
+  it("starts an answer's line at its first words, past headings and code", () => {
+    expect(gist('# Title\n\n```\nx\n```\n- **Fixed** the `form`\n- more')).toBe('Fixed the form');
+    expect(gist('')).toBe('');
+    expect(gist('a'.repeat(300))).toHaveLength(160);
   });
 
   it('reads a real question with words under its choices', () => {

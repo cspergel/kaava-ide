@@ -1,7 +1,7 @@
 // Small DOM pieces for Kaava Remote. Nothing here takes HTML from outside: text is always a text node
 // (what a terminal prints is never markup), and the only markup is this file's own icons.
 import { inline, markdown, type Inline, type Row, type Style } from './text';
-import type { Mark } from './client';
+import type { Kind, Mark, Tab } from './client';
 
 type Child = Node | string | null | undefined | false;
 type Attrs = Record<string, string | number | boolean | null | undefined | ((e: any) => void)>;
@@ -60,6 +60,21 @@ const MARKS: Record<Mark, string> = {
   idle: '<circle cx="8" cy="8" r="5.5"/>',
 };
 export const mark = (m: Mark): SVGElement => svg(16, 16, MARKS[m], `g c-${m}`);
+/** What a quiet tab runs, where its state would say nothing: the program's word is beside it too. */
+const RUNS: Record<Kind, string> = {
+  shell: '<path d="M3 4l4 4-4 4M8.5 12.2H13"/>',
+  claude: '<path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/>',
+  codex: '<path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"/>',
+};
+export const tabMark = (t: Tab): SVGElement => (t.mark === 'idle' && t.alive ? svg(16, 16, RUNS[t.kind], 'g c-quiet') : mark(t.mark));
+
+const COLORS = ['gold', 'blue', 'teal', 'green', 'violet', 'pink'];
+/** The class of a project's colour on the PC, or of none. */
+const tint = (c: string | null): string => (c !== null && COLORS.includes(c) ? `.p-${c}` : '');
+/** A project's letter on its colour, as in the PC's sidebar. */
+export const tile = (name: string, color: string | null): HTMLElement => h(`span.tile${tint(color)}`, { 'aria-hidden': 'true' }, ([...name.trim()][0] ?? '·').toUpperCase());
+/** The colour alone, beside a project's name; nothing when it has none. */
+export const spot = (color: string | null): HTMLElement | null => (tint(color) ? h(`span.spot${tint(color)}`, { 'aria-hidden': 'true' }) : null);
 
 // ---- a terminal's row ----
 
@@ -140,6 +155,27 @@ export function answerEl(md: string): HTMLElement {
   return el;
 }
 export const inlineText = (t: string): Node[] => inlineEls(inline(t));
+
+/** A program's words around a question. Prose gets the reading face; anything set in columns keeps the grid's. */
+export function wordsEl(text: string, cls = ''): HTMLElement {
+  const columns = /\S {3,}\S|[─━│┌└├╭╰]/.test(text);
+  if (columns) return h(`div.rtext${cls}`, null, ...hanging(text));
+  // A bullet stands in a column of its own: in this face its width is not a whole number of cells.
+  const lines = text.split('\n').map((l) => {
+    const m = /^(\s*)([●•⎿└>$✻*-])\s+(.*)$/.exec(l);
+    return m ? h('div.li', null, h('span', null, m[2]), h('span', null, m[3])) : h('div', null, l.trim() || ' ');
+  });
+  return h(`div.said${cls}`, null, ...lines);
+}
+/** What a question is about: a command, or a file's lines with what goes and comes told apart. */
+export function codeEl(text: string): HTMLElement {
+  const el = h('div.qcode', null, ...hanging(text));
+  for (const d of el.children) {
+    const m = /^\s*(?:\d+\s+)?([+-])(?=\s|\S)/.exec(d.textContent ?? '');
+    if (m && /^\s*\d+\s/.test(d.textContent ?? '')) d.className = m[1] === '+' ? 'add' : 'del';
+  }
+  return el;
+}
 
 /** A screen's text, wrapped: each line keeps its indent and hangs under its bullet. */
 export function hanging(t: string): HTMLElement[] {

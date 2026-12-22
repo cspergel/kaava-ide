@@ -74,9 +74,16 @@ export interface Choice {
   /** Its row, in the rows given. */
   row: number;
 }
+/** A piece of a question: what it is about (a command, a file's lines) or words around it. */
+export interface Part {
+  code: boolean;
+  text: string;
+}
 export interface Menu {
   /** The program's own words above the choices. */
   body: string;
+  /** The same words, with what would be run or written set apart. */
+  parts: Part[];
   choices: Choice[];
   /** Which one is marked. */
   at: number;
@@ -95,6 +102,37 @@ function quieter(b: Row, a: Row): boolean {
 }
 /** Checkbox rows (`[ ]`, `[x]`, `☐`, `☑`): several may be picked, so a tap would not answer. */
 const TICK = /^(\[[ xX✓✔*]\]|[☐☑☒◻◼◯◉])\s/;
+
+/**
+ * A question's words in pieces. What stands between two dashed lines is what is asked about (Claude's
+ * way); with no such lines, a paragraph that starts with `$ ` or is indented under the rest is. Only
+ * the look depends on it: every word is kept either way.
+ */
+export function partsOf(rows: Row[], cols?: number): Part[] {
+  const out: Part[] = [];
+  const add = (code: boolean, some: Row[]): void => {
+    const text = joinRows(some, cols).replace(/^(\s*\n)+|\s+$/g, '');
+    if (text) out.push({ code, text });
+  };
+  const dashes = rows.flatMap((r, i) => (DASHED.test(rowText(r)) ? [i] : []));
+  const boxed = dashes.length === 2;
+  const paragraphs = (some: Row[]): Row[][] => {
+    const all: Row[][] = [[]];
+    for (const r of some) rowText(r).replace(/[│┃]/g, '').trim() && !DASHED.test(rowText(r)) ? all[all.length - 1].push(r) : all.push([]);
+    return all.filter((p) => p.length > 0);
+  };
+  if (boxed) {
+    for (const p of paragraphs(rows.slice(0, dashes[0]))) add(false, p);
+    add(true, rows.slice(dashes[0] + 1, dashes[1]));
+    for (const p of paragraphs(rows.slice(dashes[1] + 1))) add(false, p);
+    return out;
+  }
+  const indent = (r: Row): number => rowText(r).replace(/[│┃]/g, ' ').search(/\S/);
+  const all = paragraphs(rows);
+  const least = Math.min(99, ...all.flat().map(indent));
+  for (const p of all) add(/^[\s│┃]*\$ /.test(rowText(p[0])) || p.every((r) => indent(r) >= least + 2), p);
+  return out;
+}
 
 /**
  * The question a screen ends with, or null unless it is certain: rows numbered 1, 2, 3… in one column
@@ -158,7 +196,7 @@ export function readMenu(all: Row[], cols?: number): Menu | null {
   const body = joinRows(rows.slice(top + 1, run[0].i), cols)
     .replace(/^\n+|\s+$/g, '')
     .replace(/\n{3,}/g, '\n\n');
-  return { body, choices, at: run.findIndex((h) => h.mark), top: top + 1, end };
+  return { body, parts: partsOf(all.slice(top + 1, run[0].i), cols), choices, at: run.findIndex((h) => h.mark), top: top + 1, end };
 }
 
 const PLAIN: Record<string, string> = { '“': '"', '”': '"', '„': '"', '‘': "'", '’': "'", '—': '--', '–': '-', '…': '...' };
@@ -188,6 +226,16 @@ export function inline(t: string): Inline[] {
   }
   if (at < t.length) out.push({ kind: 'text', text: t.slice(at) });
   return out;
+}
+
+/** An answer's first words, without its Markdown: one line for a list of tabs. */
+export function gist(md: string): string {
+  for (const b of markdown(md.slice(0, 2000))) {
+    if (b.kind === 'pre' || b.kind === 'heading') continue;
+    const t = ('items' in b ? b.items[0] : b.inline).map((i) => i.text).join('').trim();
+    if (t) return t.length > 160 ? `${t.slice(0, 159)}…` : t;
+  }
+  return '';
 }
 
 /** An answer's blocks: headings, paragraphs, lists, code; a table is kept as its own text. */

@@ -85,7 +85,7 @@ describe('finding a tab', () => {
     pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'needs_you', since: 600 });
     const p = c.projects();
     expect(p.map((x) => [x.name, x.groups.map((g) => [g.mission, g.tabs.map((t) => t.name)])])).toEqual([
-      ['shop', [['Checkout flow', ['Checkout']], [null, ['dev server']]]],
+      ['shop', [[null, ['dev server']], ['Checkout flow', ['Checkout']]]],
       ['Other tabs', [[null, ['Shell']]]],
     ]);
     expect(c.needs()).toMatchObject([{ id: 1, kind: 'claude', mark: 'need', label: 'asks to run npm install' }]);
@@ -101,6 +101,29 @@ describe('finding a tab', () => {
     expect(c.tab(1)!.unseen).toBe(true);
     pc.say({ type: 'exited', session_id: 2, exit_code: 1, killed: false });
     expect(c.tab(2)).toMatchObject({ mark: 'fail', alive: false, exitCode: 1 });
+  });
+
+  it("gives a tab its project's colour, and none where there is none", () => {
+    pc.say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', color: 'Teal', tabs: [{ session_id: 1, name: 'Checkout' }] }, { id: 'p2', name: 'lab', tabs: [{ session_id: 2, name: 'dev server' }] }] });
+    expect([c.tab(1)!.color, c.tab(2)!.color, c.tab(3)!.color]).toEqual(['teal', null, null]);
+    expect(c.projects().map((p) => p.color)).toEqual(['teal', null, null]);
+  });
+
+  it('asks once a turn how an unseen finished tab answered, and never shows the last turn\'s words', () => {
+    pc.sent = [];
+    const done = (since: number): void => pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'done', since });
+    done(700);
+    pc.say({ type: 'sessions', sessions: [session(1), session(2)] });
+    expect(pc.take('last_answer')).toMatchObject([{ session_id: 1 }]);
+    expect(c.tab(1)!.gist).toBe('');
+    pc.say({ type: 'last_answer', session_id: 1, answer: { text: '## Done\n\nThe **form** checks itself.' } });
+    expect(c.tab(1)!.gist).toBe('The form checks itself.');
+    done(900);
+    expect(pc.take('last_answer')).toHaveLength(1);
+    expect(c.tab(1)!.gist).toBe('');
+    c.sawTab(1);
+    pc.say({ type: 'last_answer', session_id: 1, answer: { text: 'Read already.' } });
+    expect(c.tab(1)!.gist).toBe('');
   });
 
   it("takes every one of the PC's messages without failing", () => {

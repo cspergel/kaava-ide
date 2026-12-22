@@ -649,6 +649,15 @@ Where this differs from sections 3, 4 and 6, this holds.
 - **The question:** a command and the line under it are no longer joined: `readMenu` is given the screen's real width.
 - **Updates itself:** the build stamps `sw.js`; the app asks for it each time it is brought back, and loads the new page once nothing would be lost (no text, question, sheet or pairing under way), at the same tab. `e2e/update.mjs` checks it with two real builds.
 
+### 2026-12-22, second round: things told apart ("clean, easy to read and differentiate")
+
+A look at other phone apps for coding agents (store pages and docs, none used by hand): Orbital marks each session working, waiting or done; Fleet Command keeps one ranked list of what needs you. Home had both already. What it lacked was telling things apart.
+
+- Home: each project, and what finished, is a card. A project has its letter on its PC colour (the PC sent the colour all along); the same colour is a small square wherever a tab stands away from its project. A quiet tab shows what it runs instead of an empty circle; Working and Failed take their state's colour, always with the word.
+- A finished tab says how its answer starts (`last_answer`, asked once a turn for unseen tabs only).
+- Tabs of no mission come first, so "No mission" is not needed. The + beside each project is gone: the round one asks for the project.
+- A question: what would be run or written has a box of its own (`partsOf`). Claude draws two dashed lines around exactly that; with none, a `$ ` or indented paragraph is taken. Only the look depends on it: every word is kept, and what the PC checks before an answer is unchanged. A file's `+` and `-` lines are green and red. The words before it stand next to the card, in the reading face.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.
