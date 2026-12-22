@@ -4,17 +4,18 @@
 //! tabs phones start, the phones connected now, and the PIN ([`Pin`]).
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
-use kaava_ipc::{MAX_REMOTE_STARTS, PIN_AFTER, PIN_DIGITS, PIN_TRIES, RemoteRefusal, RemoteWorkspace, ServerMsg};
+use kaava_ipc::{MAX_REMOTE_STARTS, PIN_AFTER, PIN_DIGITS, PIN_TRIES, RemoteRefusal, RemoteState, RemoteWorkspace, ServerMsg, SessionId};
 use sha2::{Digest, Sha256};
 
 use crate::{
     backlog::Backlog,
     phone_start::{add, live},
+    timeline::capture::Phase,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -105,6 +106,63 @@ impl Pin {
     }
 }
 
+/// What each tab runs and is doing, for phones: told by `session.rs` whenever a tab's settled
+/// signals or its link change.
+#[derive(Default)]
+pub struct TabStates {
+    tabs: Mutex<BTreeMap<SessionId, Tab>>,
+    phones: Mutex<Vec<Weak<Backlog>>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Tab {
+    agent: Option<&'static str>,
+    state: Option<RemoteState>,
+    since: u64,
+}
+
+impl TabStates {
+    /// Tab `id` runs `agent` now, in `phase`, at `now` (Unix ms).
+    pub fn tell(&self, id: SessionId, agent: Option<&'static str>, phase: Option<Phase>, now: u64) {
+        let mut tabs = self.tabs.lock().unwrap();
+        let was = tabs.get(&id).filter(|t| t.agent == agent);
+        let state = phase.map(|p| match p {
+            Phase::Working => RemoteState::Working,
+            Phase::NeedsYou => RemoteState::NeedsYou,
+            // At its prompt after a turn: done, and it stays so until the next one.
+            Phase::Idle if was.is_some_and(|t| matches!(t.state, Some(RemoteState::Working | RemoteState::NeedsYou | RemoteState::Done))) => RemoteState::Done,
+            Phase::Idle => RemoteState::Idle,
+        });
+        if was.is_some_and(|t| t.state == state) {
+            return;
+        }
+        let t = Tab { agent, state, since: now };
+        let m = said(id, &t);
+        tabs.insert(id, t);
+        for b in live(&self.phones) {
+            b.send(m.clone());
+        }
+    }
+
+    /// Tab `id` has ended or gone.
+    pub fn gone(&self, id: SessionId) {
+        self.tabs.lock().unwrap().remove(&id);
+    }
+
+    /// `phone` is told each tab now, and each change.
+    pub fn watch(&self, phone: &Arc<Backlog>) {
+        let tabs = self.tabs.lock().unwrap();
+        add(&self.phones, phone);
+        for (id, t) in tabs.iter() {
+            phone.send(said(*id, t));
+        }
+    }
+}
+
+fn said(id: SessionId, t: &Tab) -> ServerMsg {
+    ServerMsg::TabState { session_id: id, agent: t.agent.map(str::to_owned), state: t.state, since: t.since }
+}
+
 /// As a phone is told it.
 fn without_folders(mut w: RemoteWorkspace) -> ServerMsg {
     w.projects.iter_mut().for_each(|p| p.folder = None);
@@ -183,6 +241,34 @@ mod tests {
     use kaava_ipc::RemoteProject;
 
     use super::*;
+
+    /// Done is a turn finished, and lasts until the next; an agent that has just come is idle; one
+    /// that leaves is a shell again. Told once per change, with when it began.
+    #[test]
+    fn a_tabs_state_follows_its_agents_turns() {
+        use RemoteState as S;
+        let t = TabStates::default();
+        let mut seen = Vec::new();
+        for (agent, phase, now) in [
+            (None, None, 1),
+            (Some("claude"), Some(Phase::Idle), 2),
+            (Some("claude"), Some(Phase::Idle), 3),
+            (Some("claude"), Some(Phase::Working), 4),
+            (Some("claude"), Some(Phase::NeedsYou), 5),
+            (Some("claude"), Some(Phase::Idle), 6),
+            (Some("claude"), Some(Phase::Idle), 7),
+            (None, None, 8),
+            (Some("codex"), Some(Phase::Idle), 9),
+        ] {
+            t.tell(1, agent, phase, now);
+            let now = t.tabs.lock().unwrap()[&1].clone();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        let seen: Vec<_> = seen.into_iter().map(|t| (t.agent, t.state, t.since)).collect();
+        assert_eq!(seen, [(None, None, 1), (Some("claude"), Some(S::Idle), 2), (Some("claude"), Some(S::Working), 4), (Some("claude"), Some(S::NeedsYou), 5), (Some("claude"), Some(S::Done), 6), (None, None, 8), (Some("codex"), Some(S::Idle), 9)]);
+    }
 
     /// The PIN: asked of a phone away for five minutes, not of one just heard from; five wrong ones
     /// lock that phone out, the right one then too, until it is set again; kept as no PIN.

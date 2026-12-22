@@ -2058,6 +2058,7 @@ impl Conn {
             ClientMsg::WatchWorkspace => {
                 if manager.phone_remote() {
                     self.shared.desk.watch(&self.backlog);
+                    manager.tab_states().watch(&self.backlog);
                 }
             }
             ClientMsg::LastAnswer { session_id } => {

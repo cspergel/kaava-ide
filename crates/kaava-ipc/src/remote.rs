@@ -125,6 +125,18 @@ pub struct RemoteTab {
     pub name: String,
 }
 
+/// What a tab's agent is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteState {
+    Working,
+    NeedsYou,
+    /// At its prompt, a turn finished.
+    Done,
+    /// At its prompt, nothing finished yet that the supervisor saw.
+    Idle,
+}
+
 /// What a phone may start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

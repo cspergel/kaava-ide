@@ -1191,7 +1191,8 @@ pub enum ClientMsg {
     /// them, at the start and whenever they change. It also makes this connection one that is told
     /// of tabs a phone starts and closes.
     Workspace(crate::RemoteWorkspace),
-    /// ([`crate::FEATURE_PHONE_REMOTE`]) The desktop's [`ServerMsg::Workspace`], now and on change.
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The desktop's [`ServerMsg::Workspace`] and each tab's
+    /// [`ServerMsg::TabState`], now and on change.
     WatchWorkspace,
     /// ([`crate::FEATURE_PHONE_REMOTE`]) An agent tab's last finished answer: [`ServerMsg::LastAnswer`].
     LastAnswer { session_id: SessionId },
@@ -2146,6 +2147,17 @@ pub enum ServerMsg {
     PcUse { idle_ms: u64 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The desktop's projects and tab names, without folders.
     Workspace(crate::RemoteWorkspace),
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) What session `session_id` runs and is doing, by the
+    /// supervisor's own reading: `agent` (`claude`, `codex`) in it now, typed at a shell's prompt
+    /// too, its state, and since when (Unix ms). Neither: a plain shell.
+    TabState {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::RemoteState>,
+        since: u64,
+    },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) `answer` absent: none is known.
     LastAnswer {
         session_id: SessionId,

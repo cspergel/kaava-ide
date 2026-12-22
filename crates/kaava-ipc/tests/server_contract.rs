@@ -202,6 +202,8 @@ fn expected(name: &str) -> ServerMsg {
                 ],
             })
         }
+        "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000 },
+        "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000 },
         "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },
         "last_answer_none" => ServerMsg::LastAnswer { session_id: 4, answer: None },
         "remote_started" => ServerMsg::RemoteStarted { id: "s1".into(), project: "p1".into(), session: Box::new(info(3, "S03 · Shell", Program::Shell, true, None)) },

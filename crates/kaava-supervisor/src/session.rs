@@ -1732,11 +1732,9 @@ impl Session {
         {
             h.runs.phase(self.info.session_id, crate::agents::phase_of(&self.info, &m.facts));
         }
-        // The trigger feed (the phone companion plan, Task 3): only while something listens.
-        if let (Some(m), Some(h)) = (&msg, &self.links)
-            && h.triggers.active()
-        {
-            h.triggers.phase(self.info.session_id, crate::agents::phase_of(&self.info, &m.facts), claude_agent::clock::now_ms());
+        // The trigger feed (the phone companion plan, Task 3) and the phones' tabs.
+        if msg.is_some() {
+            self.tell_state();
         }
         if let Some(w) = &self.watchers
             && (msg.is_some() || shown || self.signals_held.is_some_and(|at| at <= now))
@@ -2144,10 +2142,39 @@ impl Session {
         }
     }
 
+    /// The agent in it now by `facts`: its own, the one its program reports itself (Codex typed at a
+    /// shell's prompt), or the Claude linked in a shell. The last is not in
+    /// [`crate::agents::phase_of`], whose callers type and record by a tab's own kind.
+    fn agent_by(&self, facts: &Facts, hub: Option<&Arc<LinkHub>>) -> Option<&'static dyn crate::agents::Adapter> {
+        crate::agents::for_session(&self.info).or_else(|| crate::agents::reported(&self.info, facts)).or_else(|| {
+            // Lock order: `sessions`, then the hub's `links`.
+            let linked = !self.codex_shell && hub?.links.lock().unwrap().get(&self.info.session_id).is_some_and(|l| l.state == LinkState::Linked);
+            linked.then(|| crate::agents::for_program(Program::Claude)).flatten()
+        })
+    }
+
+    fn hub(&self) -> Option<Arc<LinkHub>> {
+        self.links.clone().or_else(|| self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade))
+    }
+
+    /// Tells what it is doing now, as settled (`sessions` locked): the triggers, while something
+    /// listens, and the phones.
+    fn tell_state(&self) {
+        let Some(h) = self.hub().filter(|_| self.info.alive) else { return };
+        let (facts, id, now) = (self.settler.settled().0, self.info.session_id, claude_agent::clock::now_ms());
+        let agent = self.agent_by(facts, Some(&h));
+        let phase = agent.and_then(|a| a.phase(facts));
+        if h.triggers.active() {
+            h.triggers.phase(id, phase, now);
+        }
+        h.tabs.tell(id, agent.map(|a| a.id()), phase, now);
+    }
+
     /// It is asking its user something: settled, or as of the last output (a question just drawn has
     /// not settled yet).
     fn asking(&self) -> bool {
-        let asks = |f| crate::agents::phase_of(&self.info, f) == Some(timeline::capture::Phase::NeedsYou);
+        let hub = self.hub();
+        let asks = |f| self.agent_by(f, hub.as_ref()).and_then(|a| a.phase(f)) == Some(timeline::capture::Phase::NeedsYou);
         asks(self.settler.settled().0) || asks(self.settler.raw())
     }
 
@@ -2338,6 +2365,8 @@ pub struct LinkHub {
     /// The trigger feed (the phone companion plan, Task 3): told each settled change, exit and
     /// kill, and quiet (one atomic load) while no push channel or client listens.
     triggers: Arc<crate::notify::triggers::TriggerHub>,
+    /// What each tab is doing, for phones (Kaava Remote).
+    tabs: crate::desk::TabStates,
     /// Each Claude tab's Remote Control link (the phone companion plan, CP13), sent to `listeners`.
     remote: crate::remote_link::RemoteLinks,
     /// The playbook runner (the controller plan, M2.2): told the receipts, each settled change,
@@ -2490,7 +2519,7 @@ impl LinkHub {
                     r.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -2744,6 +2773,7 @@ impl LinkHub {
             && let Some(s) = map.lock().unwrap().get_mut(&id)
         {
             s.retry_held(Instant::now());
+            s.tell_state();
         }
     }
 
@@ -2890,6 +2920,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 // Not a plain shell's (one that ran Claude is still a shell: no Failed push).
                 if !(s.info.program == Program::Shell && s.info.agent.is_none()) {
                     links.triggers.exit(id, code, claude_agent::clock::now_ms());
+                    links.tabs.gone(id);
                 }
                 if let Some(u) = links.usage.get() {
                     u.ended(id);
@@ -4726,6 +4757,11 @@ impl SessionManager {
         let cut = text.len() > kaava_ipc::MAX_ANSWER;
         text.truncate(text.floor_char_boundary(kaava_ipc::MAX_ANSWER));
         Some(kaava_ipc::RemoteAnswer { text, prompt: b.last_prompt, at: at.and_then(|t| crate::agents::clock::parse(&t)), cut })
+    }
+
+    /// What each tab is doing, for phones.
+    pub fn tab_states(&self) -> &crate::desk::TabStates {
+        &self.links.tabs
     }
 
     /// Ends session `id` and removes it, waiting up to `wait` for its end (blocking).
@@ -8345,6 +8381,47 @@ mod tests {
         m.sessions.lock().unwrap().get_mut(&1).unwrap().input = None;
         assert_eq!(m.remote_input(&remote("d", hi(), &[], false)), Err(No::Ended));
         assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// Claude typed at a shell's prompt, once linked: its state is told (to phones, and as a trigger),
+    /// and a question it asks is guarded as a Claude tab's is. Unlinked, the tab is a shell again.
+    #[test]
+    fn a_claude_typed_in_a_shell_has_its_state_and_its_questions_guarded() {
+        use kaava_ipc::{RemoteRefusal as No, RemoteState as S};
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        {
+            let mut map = m.sessions.lock().unwrap();
+            let s = map.get_mut(&1).unwrap();
+            s.info.program = Program::Shell;
+            s.shell_hub = Some(Arc::downgrade(&m.links));
+            s.links = None;
+        }
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        m.links.triggers.add(Arc::new(move |x| { t.lock().unwrap().push(x.kind); true }), &[], claude_agent::clock::now_ms());
+        let phone = Arc::new(Backlog::new(1 << 20, 0));
+        m.tab_states().watch(&phone);
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        settle(&m, WAITING, t0 + Duration::from_secs(2));
+        assert_eq!(m.remote_input(&remote("a", enter(), &[], true)), Err(No::Asking));
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(3));
+        assert_eq!(m.remote_input(&remote("a", enter(), &[], true)), Ok(()));
+        assert_eq!(sent_to_program(&input), "\r");
+        settle(&m, BUSY, t0 + Duration::from_secs(4));
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(5));
+        assert_eq!(*told.lock().unwrap(), [kaava_ipc::TriggerKind::Done], "Working then its prompt: a Done, as a Claude tab's");
+        m.links.links.lock().unwrap().insert(1, AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None });
+        m.sessions.lock().unwrap()[&1].tell_state();
+        let states: Vec<_> = phone
+            .write(usize::MAX)
+            .into_iter()
+            .filter_map(|t| match serde_json::from_str(&t).ok()? {
+                kaava_ipc::ServerMsg::TabState { agent, state, .. } => Some((agent, state)),
+                _ => None,
+            })
+            .collect();
+        let claude = |s| (Some("claude".to_owned()), Some(s));
+        assert_eq!(states, [claude(S::Idle), claude(S::Working), claude(S::NeedsYou), claude(S::Done), claude(S::Working), claude(S::Done), (None, None)]);
     }
 
     /// The check and the write are one hold of the lock: a question can't be drawn between them.
