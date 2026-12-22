@@ -138,6 +138,11 @@ impl Settler {
         (&self.settled, self.changed_at.is_some())
     }
 
+    /// The facts as of the last output, settled or not.
+    pub fn raw(&self) -> &Facts {
+        &self.raw
+    }
+
     /// What clients that watch have been told (a new watcher is sent this first); `None` before
     /// any message.
     pub fn sent(&self) -> Option<&Facts> {

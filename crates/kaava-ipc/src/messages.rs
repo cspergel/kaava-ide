@@ -1168,6 +1168,9 @@ pub enum ClientMsg {
     /// number. Any other `msg` is handled as sent alone, its answers not wrapped; a request inside
     /// a request is refused.
     Request { req: u64, msg: Box<ClientMsg> },
+    /// Kaava Remote ([`crate::FEATURE_PHONE_REMOTE`]): the phone types into a tab ([`crate::remote`]).
+    /// Answered [`ServerMsg::RemoteInputOk`] or [`ServerMsg::RemoteInputRefused`].
+    RemoteInput(crate::RemoteInput),
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -2076,4 +2079,8 @@ pub enum ServerMsg {
     /// ([`FEATURE_SPAWN_REQ`]) The answer to [`ClientMsg::Request`] `req`: its `spawned`, `error` or
     /// `resume_refused`. Anything else the spawn brings (`worktree_ignore`) comes alone, after it.
     Answer { req: u64, msg: Box<ServerMsg> },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) `remote_input` `id` was written to the tab's program.
+    RemoteInputOk { id: String },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Nothing of `remote_input` `id` was written, and why.
+    RemoteInputRefused { id: String, reason: crate::RemoteRefusal },
 }

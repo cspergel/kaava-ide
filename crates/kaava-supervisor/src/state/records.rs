@@ -470,7 +470,7 @@ pub(crate) fn save_layout_with(db: &mut Db, client: &str, tabs: &[TabRecord], la
 /// (the user): Quit Kaava"): `due` once the window was closed while sessions ran, `seen` once the
 /// next launch showed it. `os_notify`: `on` or `off`, Customize → Windows notifications (the review
 /// cards plan, Task 9; off unless set): the supervisor shows them, the window open or not.
-const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start", "quit_note", "os_notify", "agent_hooks", "mission_titles"];
+const SETTINGS: &[&str] = &["restore_mode", "retention_days", "theme", "ambient", "terminal_colours", "recent_folders", "tour_seen", "phone", "phone_start", "quit_note", "os_notify", "agent_hooks", "mission_titles", "phone_remote"];
 
 /// Refuses a setting off the allow-list, or a value it may not hold.
 pub fn check_setting(key: &str, value: &str) -> Result<()> {
@@ -480,7 +480,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<()> {
     let ok = match key {
         "restore_mode" => restore_mode_of(value).is_some(),
         "retention_days" => value.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) && !value.starts_with('+') && !value.starts_with('0'),
-        "phone" | "phone_start" | "os_notify" | "agent_hooks" | "mission_titles" => matches!(value, "on" | "off"),
+        "phone" | "phone_start" | "os_notify" | "agent_hooks" | "mission_titles" | "phone_remote" => matches!(value, "on" | "off"),
         "quit_note" => matches!(value, "due" | "seen"),
         "recent_folders" => value.len() <= 64 * 1024 && serde_json::from_str::<Vec<String>>(value).is_ok(),
         _ => !value.is_empty() && value.len() <= 64 && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),

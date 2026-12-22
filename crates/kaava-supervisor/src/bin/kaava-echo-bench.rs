@@ -568,7 +568,7 @@ impl Bench {
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
                     // The bench sends no `request`.
-                    ServerMsg::Answer { .. } => {}
+                    ServerMsg::Answer { .. } | ServerMsg::RemoteInputOk { .. } | ServerMsg::RemoteInputRefused { .. } => {}
                     ServerMsg::Review { .. } | ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
                     // The collision radar (FEATURE_COLLISIONS).
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}

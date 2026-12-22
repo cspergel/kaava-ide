@@ -135,6 +135,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Error { .. } => true,
         // The hook feed's answers (M8): a result, a whole command, the status, the test: the PC's alone.
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
+        // Kaava Remote: the answers to the phone's own typing.
+        M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } => true,
         // Missions (Step 2) are the PC's sidebar's; an `answer` only ever answers the PC's own
         // `request` (the bridge never sends one).
         M::Mission(_) | M::MissionGone { .. } | M::Answer { .. } => false,
@@ -365,7 +367,9 @@ impl Relay {
             }
             return FromPhone::Supervisor(vec![ClientMsg::PhonePush(kaava_ipc::PhonePush { device: Some(device), ..p })]);
         }
-        if kaava_ipc::bridge::rule(&msg) != Rule::Read {
+        // Kaava Remote: only from a channel whose handshake proved a paired device.
+        let drives = kaava_ipc::bridge::rule(&msg) == Rule::Drive && ready && self.device.is_some();
+        if kaava_ipc::bridge::rule(&msg) != Rule::Read && !drives {
             // Refused, or an action sent outside `act`.
             return not_allowed();
         }
@@ -801,6 +805,25 @@ mod tests {
 
     fn dev() -> kaava_ipc::PhoneDevice {
         kaava_ipc::PhoneDevice { id: "plaintext-test".into(), name: "Test phone".into() }
+    }
+
+    /// Kaava Remote: typing goes on, unchanged, only from a proven, paired channel with the
+    /// supervisor there; inside `act` it is no action; its answers go back to the phone.
+    #[test]
+    fn remote_typing_goes_on_only_from_a_paired_channel() {
+        let m = r#"{"type":"remote_input","session_id":2,"id":"r1","items":[{"kind":"key","name":"enter"}],"guard":{"not_asking":true}}"#;
+        let msg: ClientMsg = serde_json::from_str(m).unwrap();
+        let mut r = relay();
+        assert_eq!(r.from_phone(m, true), not_allowed(), "no paired device");
+        r.device = Some(dev());
+        assert_eq!(r.from_phone(m, false), not_allowed(), "the handshake isn't done");
+        assert_eq!(r.from_phone(m, true), FromPhone::Supervisor(vec![msg.clone()]));
+        assert_eq!(r.from_phone(&act("a1", BasedKind::State, 0, msg), true), act_refused("a1", ActRefusal::NotAllowed));
+        r.connected = false;
+        assert!(matches!(r.from_phone(m, true), FromPhone::Phone(_)), "not kept for later");
+        for back in [ServerMsg::RemoteInputOk { id: "r1".into() }, ServerMsg::RemoteInputRefused { id: "r1".into(), reason: kaava_ipc::RemoteRefusal::Changed }] {
+            assert_eq!(r.from_supervisor(back.clone()), [json(&back)]);
+        }
     }
 
     /// Web Push (Task 10): the subscription goes on only from a proven, paired channel, with the

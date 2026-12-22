@@ -75,5 +75,7 @@
   { "name": "hooks_test",       "json": { "type": "hooks_test", "ran": true, "exit": 0, "ms": 7, "arrived": true } },
   { "name": "mission",          "json": { "type": "mission", "id": 3, "title": "Resume after restart", "title_from": "model", "leads": [4], "started_at": 1765700000000, "last_at": 1765700000000, "turns": 2, "agents": 5 } },
   { "name": "mission_gone",     "json": { "type": "mission_gone", "id": 2 } },
-  { "name": "answer",           "json": { "type": "answer", "req": 7, "msg": { "type": "error", "message": "folder C:\\no\\such does not exist" } } }
+  { "name": "answer",           "json": { "type": "answer", "req": 7, "msg": { "type": "error", "message": "folder C:\\no\\such does not exist" } } },
+  { "name": "remote_input_ok", "json": { "type": "remote_input_ok", "id": "r1" } },
+  { "name": "remote_input_refused", "json": { "type": "remote_input_refused", "id": "r2", "reason": "changed" } }
 ]

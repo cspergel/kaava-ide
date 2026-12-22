@@ -616,6 +616,22 @@ If v1 must be cut: Read for agents can ship later, with the wrapped screen text 
 
 ---
 
+## 18b. Built so far
+
+| Piece | State |
+|---|---|
+| Typing with a check (10.3), the setting, the `Drive` rule (10.6), the bridge's part | **Built 2026-12-21**: `kaava-ipc/src/remote.rs`, `kaava-supervisor/src/remote.rs`, `SessionManager::remote_input`. Not yet: `wheel` items, the `locked` reason (PIN) |
+| Live view (10.2) | next |
+| Size (10.4), last answer, names, missions, close, start, PIN, alert timing (10.5) | to do, in that order |
+| The phone page | to do, from the prototype |
+| Kaava's Settings page, pairing in two steps, the bridge in the installer | to do (kaava-native) |
+
+As built, `remote_input` differs in two small ways: refusals also say `lines` (more than one line into a
+program without bracketed paste; sent again with `lines: true` after the user's yes) and `bad`; and keys
+are plain terminal keys, which the console host turns into whatever the program asked for.
+
+---
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

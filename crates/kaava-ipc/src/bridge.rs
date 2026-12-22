@@ -61,6 +61,10 @@ pub enum Rule {
     /// it is, but the bridge passes it on only from a channel whose handshake proved a paired
     /// device, rebuilt with that device; the supervisor takes it from the bridge's role only.
     Own,
+    /// Kaava Remote ([`crate::remote`]): seeing and driving a tab. The phone sends it as it is, from
+    /// a paired device's channel only; the supervisor takes it only while
+    /// [`crate::PHONE_REMOTE_SETTING`] is on.
+    Drive,
     /// Never from the bridge.
     Refused,
 }
@@ -106,6 +110,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         M::StartSession(_) | M::ResumeSession(_) => Rule::Act,
         // Web Push (Task 10): the phone's own subscription, for its own paired device only.
         M::PhonePush(_) => Rule::Own,
+        // Kaava Remote: typing, checked on the PC against what the user saw. `input` itself stays
+        // refused below, so no bridge mistake becomes unchecked typing.
+        M::RemoteInput(_) => Rule::Drive,
         // Authentication happens once, before any rule.
         M::Hello { .. }
         // Input and output.

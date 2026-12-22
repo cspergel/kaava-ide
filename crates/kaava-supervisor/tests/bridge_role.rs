@@ -112,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 153, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 164, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -124,7 +124,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
                 assert_eq!(errors, [NOT_ALLOWED_FOR_ROLE], "{m}: refused, with that error alone");
                 refused += 1;
             }
-            Rule::Read | Rule::Act | Rule::Own => {
+            Rule::Read | Rule::Act | Rule::Own | Rule::Drive => {
                 assert_eq!(role_refused, 0, "{m}: taken ({errors:?})");
                 taken += 1;
             }
@@ -150,7 +150,9 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // ACP agents (the ACP plan, §4): twelve more, every one refused until Task X8.
     // New project's `project_create` (a folder and `git init` on the PC): refused.
     // Run plan…'s `plan_find` (a PC folder's plan files): refused.
-    assert_eq!((taken, refused), (26, 127));
+    // The hook feed: `watch_hooks` read, its four others refused. Missions: four, and `request`:
+    // refused. Kaava Remote: `remote_input` taken (and answered `off`: the setting is off here).
+    assert_eq!((taken, refused), (28, 136));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;
@@ -163,6 +165,50 @@ async fn shell_in(pc: &mut Client, folder: &str) -> SessionId {
     pc.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(folder.into()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session } = pc.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     session.session_id
+}
+
+/// Kaava Remote's typing (docs/design/phone-remote), into a real shell through the bridge's role:
+/// off, nothing is typed and the bridge can't turn it on; on, a line runs once however often its id
+/// comes; a wrong guard types nothing; plain `input` is refused either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_types_only_through_remote_input_and_only_while_it_is_on() {
+    async fn ask(b: &mut Client, id: SessionId, req: &str, text: &str, guard: Value) -> Value {
+        let m = serde_json::json!({ "type": "remote_input", "session_id": id, "id": req, "items": [{ "kind": "paste", "text": text, "enter": true }], "guard": guard });
+        let (errors, others, _) = send_and_settle(b, &m, 20_000).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut got: Vec<Value> = others.iter().map(|m| serde_json::to_value(m).unwrap()).filter(|m| m["type"].as_str().unwrap().starts_with("remote_input")).collect();
+        assert_eq!(got.len(), 1, "one answer: {got:?}");
+        got.remove(0)
+    }
+    let s = start().await;
+    let mut pc = Client::connect(s.port, TOKEN).await;
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let id = shell_in(&mut pc, &work.to_string_lossy()).await;
+    pc.attach(id).await;
+    pc.output_until(id, "work>").await;
+    let mut b = bridge(s.port).await;
+    let refused = |req: &str, why: &str| serde_json::json!({ "type": "remote_input_refused", "id": req, "reason": why });
+
+    let run = "Add-Content ran.txt one";
+    let not_asking = serde_json::json!({ "not_asking": true });
+    assert_eq!(ask(&mut b, id, "r1", run, not_asking.clone()).await, refused("r1", "off"));
+    let set = serde_json::json!({ "type": "set_setting", "key": "phone_remote", "value": "on" });
+    assert_eq!(send_and_settle(&mut b, &set, 20_001).await.0, [NOT_ALLOWED_FOR_ROLE]);
+    assert_eq!(ask(&mut b, id, "r1", run, not_asking.clone()).await, refused("r1", "off"), "the bridge turned it on");
+
+    s.manager.set_phone_remote(true);
+    let input = serde_json::json!({ "type": "input", "session_id": id, "data": "Add-Content ran.txt input\r" });
+    assert_eq!(send_and_settle(&mut b, &input, 20_002).await.0, [NOT_ALLOWED_FOR_ROLE]);
+    assert_eq!(ask(&mut b, id, "r2", run, serde_json::json!({ "rows": [{ "row": 0, "text": "never on this screen" }] })).await, refused("r2", "changed"));
+    let ok = serde_json::json!({ "type": "remote_input_ok", "id": "r3" });
+    assert_eq!(ask(&mut b, id, "r3", run, not_asking.clone()).await, ok);
+    assert_eq!(ask(&mut b, id, "r3", run, not_asking.clone()).await, ok, "the same id again");
+    ask(&mut b, id, "r4", "echo all-done", not_asking).await;
+    pc.output_until(id, "all-done\r\n").await;
+    let ran = std::fs::read_to_string(work.join("ran.txt")).unwrap();
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["one"], "exactly the one line that was allowed, once");
 }
 
 /// The Build Map's summary (Task 8): the role watches a plan only for a folder some session works

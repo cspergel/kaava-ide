@@ -1,5 +1,5 @@
 {
-  "about": "One message of every ClientMsg variant and what the bridge role may do with it (crates/kaava-ipc/src/bridge.rs, rule). read: the phone sends it as it is; act: only inside the phone channel's act; own: the phone's own setting for its own paired device, rebuilt by the bridge with that device; refused: never. tests/bridge_contract.rs holds this list to every variant.",
+  "about": "One message of every ClientMsg variant and what the bridge role may do with it (crates/kaava-ipc/src/bridge.rs, rule). read: the phone sends it as it is; act: only inside the phone channel's act; own: the phone's own setting for its own paired device, rebuilt by the bridge with that device; drive: Kaava Remote, only while its setting is on; refused: never. tests/bridge_contract.rs holds this list to every variant.",
   "messages": [
     { "rule": "refused",  "json": {"type": "hello", "token": "t0k"} },
     { "rule": "refused",  "json": {"type": "spawn", "program": "claude", "cwd": "C:\\work", "cols": 120, "rows": 40} },
@@ -163,6 +163,7 @@
     { "rule": "refused",  "json": {"type": "acp_list", "agent": "acp:opencode", "cwd": "C:\\Work\\Shop"} },
     { "rule": "refused",  "json": {"type": "project_create", "parent": "C:\\Work", "name": "new-app", "init_git": true, "files": [{"name": "plan.md", "from": {"path": "C:\\Drop\\plan.md"}, "kind": "plan"}]} },
     { "rule": "refused",  "json": {"type": "plan_find", "path": "C:\\Work\\App"} },
-    {"rule": "refused", "json": {"type": "request", "req": 1, "msg": {"type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24}}}
+    {"rule": "refused", "json": {"type": "request", "req": 1, "msg": {"type": "spawn", "program": "shell", "cwd": null, "cols": 80, "rows": 24}}},
+    { "rule": "drive",    "json": {"type": "remote_input", "session_id": 3, "id": "r1", "items": [{"kind": "key", "name": "enter"}]} }
   ]
 }

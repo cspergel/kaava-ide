@@ -169,6 +169,9 @@ fn expected(name: &str) -> ServerMsg {
         "mission_gone" => ServerMsg::MissionGone { id: 2 },
         // A spawn's answer, with its request's id (found 2026-12-15).
         "answer" => ServerMsg::Answer { req: 7, msg: Box::new(ServerMsg::Error { message: r"folder C:\no\such does not exist".into() }) },
+        // Kaava Remote's typing, answered by its id.
+        "remote_input_ok" => ServerMsg::RemoteInputOk { id: "r1".into() },
+        "remote_input_refused" => ServerMsg::RemoteInputRefused { id: "r2".into(), reason: kaava_ipc::RemoteRefusal::Changed },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

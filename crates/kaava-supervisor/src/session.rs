@@ -2851,6 +2851,9 @@ pub struct SessionManager {
     isolate_seq: std::sync::atomic::AtomicU64,
     /// Project binders (their plan, Task 4): told when a session starts or is removed.
     binders_hook: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// Kaava Remote is on, and the ids it wrote lately ([`Self::remote_input`]).
+    phone_remote: AtomicBool,
+    remote_ids: Mutex<crate::remote::Recent>,
     /// Tests: run between a composer check and its write, `sessions` locked (C1's race test).
     #[cfg(test)]
     between: Mutex<Option<BetweenHook>>,
@@ -2905,6 +2908,8 @@ impl SessionManager {
             isolate_plans: Mutex::default(),
             isolate_seq: std::sync::atomic::AtomicU64::new(0),
             binders_hook: std::sync::OnceLock::new(),
+            phone_remote: AtomicBool::new(false),
+            remote_ids: Mutex::default(),
             #[cfg(test)]
             between: Mutex::default(),
         }
@@ -4512,6 +4517,58 @@ impl SessionManager {
             (Pty::Starting { .. }, _) => Err(anyhow!("session {id} is still starting")),
             (Pty::Released, _) => Err(anyhow!("session {id} has exited")),
         }
+    }
+
+    // ---- Kaava Remote (docs/design/phone-remote; crate::remote) ----
+
+    /// The user's switch: off, the server refuses every one of its messages.
+    pub fn set_phone_remote(&self, on: bool) {
+        self.phone_remote.store(on, Ordering::SeqCst);
+    }
+
+    pub fn phone_remote(&self) -> bool {
+        self.phone_remote.load(Ordering::SeqCst)
+    }
+
+    /// The phone's typing: its items, all or none, if its guard still holds, the check and the
+    /// write in one hold of the `sessions` lock (nothing the program draws can come between). It
+    /// is the user's own typing, as [`Self::send_input`]'s is. An id written in the last minute
+    /// is not written again.
+    pub fn remote_input(&self, r: &kaava_ipc::RemoteInput) -> Result<(), kaava_ipc::RemoteRefusal> {
+        use kaava_ipc::RemoteRefusal as No;
+        crate::remote::check(r)?;
+        let now = Instant::now();
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&r.session_id).ok_or(No::NoSession)?;
+        let mut ids = self.remote_ids.lock().unwrap();
+        if ids.holds(r.session_id, &r.id, now) {
+            return Ok(());
+        }
+        if !s.info.alive || s.input.is_none() {
+            return Err(No::Ended);
+        }
+        // Asking now, or as of the last output: a question just drawn has not settled yet.
+        let asks = |f| crate::agents::phase_of(&s.info, f) == Some(timeline::capture::Phase::NeedsYou);
+        if r.guard.not_asking && (asks(s.settler.settled().0) || asks(s.settler.raw())) {
+            return Err(No::Asking);
+        }
+        let screen = s.with_engine("remote", |e| {
+            e.settle();
+            (e.mode(), (!r.guard.rows.is_empty()).then(|| timeline::frame::Grid::copy(e)))
+        });
+        let (mode, grid) = screen.map_or((None, None), |(m, g)| (Some(m), g));
+        if !r.guard.rows.is_empty() && !grid.is_some_and(|g| crate::remote::shows(&timeline::frame::Frame::build(&g), &r.guard.rows)) {
+            return Err(No::Changed);
+        }
+        let bytes = crate::remote::encode(&r.items, mode)?;
+        #[cfg(test)]
+        self.between();
+        s.draft.input(&bytes, now);
+        if !s.type_now(&bytes, now) {
+            return Err(No::Ended);
+        }
+        ids.wrote(r.session_id, &r.id, now);
+        Ok(())
     }
 
     // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
@@ -7899,6 +7956,68 @@ mod tests {
         assert_eq!(m.type_checked(1, b"\x1b", working_only), Verdict::Type);
         assert_eq!(m.type_checked(7, b"\x1b", working_only), Verdict::Skip(kaava_ipc::ReceiptReason::NoSession));
         assert_eq!(sent_to_program(&input), "\x1b");
+    }
+
+    // ---- Kaava Remote's typing (docs/design/phone-remote, section 10.3) ----
+
+    fn remote(id: &str, items: Vec<kaava_ipc::RemoteItem>, rows: &[(u16, &str)], not_asking: bool) -> kaava_ipc::RemoteInput {
+        let rows = rows.iter().map(|(row, text)| kaava_ipc::GuardRow { row: *row, text: (*text).into() }).collect();
+        kaava_ipc::RemoteInput { session_id: 1, id: id.into(), items, guard: kaava_ipc::RemoteGuard { rows, not_asking } }
+    }
+    fn enter() -> Vec<kaava_ipc::RemoteItem> {
+        vec![kaava_ipc::RemoteItem::Key { name: kaava_ipc::RemoteKey::Enter }]
+    }
+    const QUESTION: &str = "\x1b[2J\x1b[HRun npm install?\r\n\x1b[7m\u{276f} 1. Yes\x1b[m\r\n  2. No";
+
+    /// An answer goes only while the screen still shows the question that was read, the marked row
+    /// with it: another question, or the mark moved, and nothing is written.
+    #[test]
+    fn a_remote_answer_goes_only_to_the_question_that_was_read() {
+        use kaava_ipc::RemoteRefusal as No;
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        settle(&m, &format!("{QUESTION}{WAITING}"), t0 + Duration::from_secs(1));
+        let seen = [(0, "Run npm install?"), (1, "\u{276f} 1. Yes"), (2, "  2. No")];
+        assert_eq!(m.remote_input(&remote("a", enter(), &[(0, "Run rm -r?"), seen[1]], false)), Err(No::Changed));
+        assert_eq!(m.remote_input(&remote("a", enter(), &[(1, "  1. Yes")], false)), Err(No::Changed), "not the marked row");
+        assert_eq!(m.remote_input(&remote("a", enter(), &[(99, "")], false)), Err(No::Changed), "no such row");
+        assert_eq!(sent_to_program(&input), "", "a refused answer was typed");
+        assert_eq!(m.remote_input(&remote("a", enter(), &seen, false)), Ok(()));
+        assert_eq!(sent_to_program(&input), "\r");
+        settle(&m, "\x1b[HRun git push?   ", t0 + Duration::from_secs(5));
+        assert_eq!(m.remote_input(&remote("b", enter(), &seen, false)), Err(No::Changed));
+        assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// Text is never sent into a question, not even one drawn a moment ago (not settled yet); a tab
+    /// that isn't asking takes it, once for one id.
+    #[test]
+    fn remote_text_never_answers_a_question_and_is_never_typed_twice() {
+        use kaava_ipc::{RemoteItem, RemoteRefusal as No};
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        let hi = || vec![RemoteItem::Paste { text: "hi".into(), enter: true, lines: false }];
+        assert_eq!(m.remote_input(&remote("a", hi(), &[], true)), Ok(()));
+        assert_eq!(m.remote_input(&remote("a", hi(), &[], true)), Ok(()), "asked again: answered, not typed");
+        assert_eq!(sent_to_program(&input), PASTE_HI);
+        deliver_at(&m.sessions, 1, WAITING.as_bytes(), t0 + Duration::from_secs(2));
+        assert_eq!(m.remote_input(&remote("b", hi(), &[], true)), Err(No::Asking), "drawn, not settled");
+        fire_signals(&m.sessions, &[1], t0 + Duration::from_secs(2) + crate::signals::HOLD);
+        assert_eq!(m.remote_input(&remote("b", hi(), &[], true)), Err(No::Asking));
+        assert_eq!(m.remote_input(&kaava_ipc::RemoteInput { session_id: 9, ..remote("c", hi(), &[], false) }), Err(No::NoSession));
+        m.sessions.lock().unwrap().get_mut(&1).unwrap().input = None;
+        assert_eq!(m.remote_input(&remote("d", hi(), &[], false)), Err(No::Ended));
+        assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// The check and the write are one hold of the lock: a question can't be drawn between them.
+    #[test]
+    fn remote_input_checks_and_writes_in_one_hold_of_the_lock() {
+        let (m, input, _) = claude_tab(LinkState::Linked);
+        let got_in = Arc::new(AtomicBool::new(false));
+        let g = Arc::clone(&got_in);
+        *m.between.lock().unwrap() = Some(Box::new(move |sessions: &Sessions| g.store(sessions.try_lock().is_ok(), Ordering::SeqCst)));
+        assert_eq!(m.remote_input(&remote("a", enter(), &[], true)), Ok(()));
+        assert!(!got_in.load(Ordering::SeqCst), "the sessions were free between the check and the write");
+        assert_eq!(sent_to_program(&input), "\r");
     }
 
     // ---- The radar's Interrupt and Hold (docs/plans/2026-11-27-collision-radar.md, Task 6) ----

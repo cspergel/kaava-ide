@@ -126,6 +126,9 @@ pub mod bridge;
 pub use bridge::{
     ActRefusal, BRIDGE_STATE_CLIENT, BasedKind, BasedOn, ComposeRefusal, FEATURE_BRIDGE_ROLE, FEATURE_REMOTE_LINK, MAX_ACT_ID, MAX_REMOTE_LINK, NOT_ALLOWED_FOR_ROLE, PHONE_PROTOCOL, PcState, PhoneMsg, PhoneRefusal, PhoneServerMsg, REFUSED_BY_PC, ReviewRefusal, Role, Rule, Transport,
 };
+// Kaava Remote: a paired phone sees and drives every tab (its own block: docs/design/phone-remote).
+pub mod remote;
+pub use remote::{FEATURE_PHONE_REMOTE, GuardRow, MAX_REMOTE_ID, MAX_REMOTE_ITEMS, MAX_REMOTE_TEXT, PHONE_REMOTE_SETTING, RemoteGuard, RemoteInput, RemoteItem, RemoteKey, RemoteRefusal};
 // Playbooks and their runs (their own block: the controller plan, M2.1-M2.3).
 pub mod playbooks;
 pub use playbooks::FEATURE_PLAYBOOKS;
