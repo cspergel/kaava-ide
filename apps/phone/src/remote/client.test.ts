@@ -65,6 +65,12 @@ beforeEach(() => {
 });
 
 const Q = ['Run npm install?', '❯ 1. Yes', '  2. No'];
+it('keeps a command apart from the line under it: only the screen\'s own width says a line was wrapped', () => {
+  c.view(1);
+  pc.say(view(1, 1, ['Bash command', '', '  npm install zod@4 --save-exact', '  Install the validator', '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No']));
+  expect(c.menu()!.body).toContain('--save-exact\n  Install the validator');
+});
+
 function ask(at = 0): void {
   pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'needs_you', since: 600 });
   c.view(1);

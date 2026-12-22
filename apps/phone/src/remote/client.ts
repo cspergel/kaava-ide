@@ -493,7 +493,7 @@ export class Client {
     return Array.from({ length: s.rows }, (_, y) => s.lines.get(s.top + y) ?? { runs: [], wrapped: false });
   }
   menu(): Menu | null {
-    return this.screen && this.screen.version > 0 ? readMenu(this.shown()) : null;
+    return this.screen && this.screen.version > 0 ? readMenu(this.shown(), this.screen.cols) : null;
   }
 
   private input(id: number, items: Item[], guard: Guard, done: (r: { ok: boolean; why?: Refusal }) => void): string {

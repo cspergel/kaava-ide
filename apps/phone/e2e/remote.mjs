@@ -205,11 +205,12 @@ async function main() {
   // Home.
   check('home_has_the_pcs_names', await until('the names', `['shop', 'dev server', 'Checkout form', 'import'].every((x) => document.querySelector('.hbody')?.innerText.includes(x))`));
   check('what_asks_is_first', await until('Needs you', `document.querySelector('.asks')?.innerText.includes('Checkout form')`));
+  check('each_tab_is_there_once', await ev(`return [...document.querySelectorAll('.hbody .row')].filter((e) => e.innerText.includes('Checkout form')).length === 1`));
   await shot('04-home');
 
   // (a) Answer a question: from Home here, one tap to the tab (as an alert's tap opens it) and one to answer.
   taps = 0;
-  await tap('.hfoot .btn', 'Answer');
+  await tap('.asks .row', 'Checkout form');
   check('the_question_is_read', await until('the card', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.qt').innerText.includes('npm install zod@4')`));
   await shot('05-question');
   await wait(600);
@@ -261,7 +262,7 @@ async function main() {
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
   taps = 0;
-  await tap('.proj .ib');
+  await tap('.phead .ib');
   await tap('.kind .btn', 'Shell');
   check('e_the_box_is_ready_in_the_tap', (await ev(`return document.activeElement?.id`)) === 'say');
   await type('echo from-the-phone');
@@ -298,6 +299,15 @@ async function main() {
   taps = 0;
   await tap('.send');
   check('f_then_send_works', (await until('the output', shows('after-the-drop'))) && taps === 1);
+
+  // A newer page on the PC (its worker takes over): not while a text is being written, then at once, and
+  // back at the same tab.
+  await ev(`window.oldPage = true; const b = document.querySelector('#say'); b.value = 'half a tho'; b.dispatchEvent(new InputEvent('input')); navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))`);
+  await wait(1500);
+  check('a_new_version_waits_for_your_text', await ev(`return window.oldPage === true && document.querySelector('#say').value === 'half a tho'`));
+  await ev(`document.activeElement?.blur(); const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new InputEvent('input'))`);
+  say({ type: 'input', session_id: plainTab, data: 'echo newer\r' });
+  check('then_it_loads_and_comes_back_to_the_tab', await until('the tab again', `!window.oldPage && document.querySelector('.title .n')?.innerText === 'dev server' && ${shows('newer')}`, 20000));
 
   // The question changes under the finger: nothing is answered.
   say({ type: 'input', session_id: plainTab, data: '.\\ask.ps1 "rm -r build"\r' });

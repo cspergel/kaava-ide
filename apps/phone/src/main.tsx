@@ -50,7 +50,15 @@ void link.start();
 // The service worker keeps the app, so the installed one opens (and can explain) while the PC can't be
 // reached; and shows the PC's alerts. Only over https (Tailscale Serve's).
 if (window.isSecureContext && 'serviceWorker' in navigator && import.meta.env.PROD) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // The build stamps sw.js, so a new version of the page is a new worker: asked for whenever the app is
+  // opened or brought back (iOS wakes a Home Screen app without loading it again), and taken by a reload.
+  const had = navigator.serviceWorker.controller !== null;
+  let first = !had;
+  navigator.serviceWorker.addEventListener('controllerchange', () => (first ? (first = false) : app.update()));
+  navigator.serviceWorker
+    .register('./sw.js', { updateViaCache: 'none' })
+    .then((r) => document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void r.update().catch(() => {})))
+    .catch(() => {});
   navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
     const d = e.data as { type?: unknown; session?: unknown } | null;
     if (d?.type === 'kaava-open' && Number.isInteger(d.session) && (d.session as number) >= 0) app.openWhenKnown(d.session as number);

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vitest/config';
 
@@ -26,12 +29,22 @@ const csp: Plugin = {
   transformIndexHtml: (html) => html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
 };
 
+/** Marks sw.js with what was built, so that a phone that asks for it learns there is a newer page. */
+const stamp: Plugin = {
+  name: 'kaava-phone:stamp',
+  apply: 'build',
+  writeBundle(out, bundle) {
+    const names = Object.keys(bundle).sort().join('\n');
+    appendFileSync(join(out.dir!, 'sw.js'), `\n// build ${createHash('sha256').update(names).digest('hex').slice(0, 16)}\n`);
+  },
+};
+
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 
 export default defineConfig({
   clearScreen: false,
   base: './',
-  plugins: [csp],
+  plugins: [csp, stamp],
   // The desktop's shared modules import Preact and signals from the desktop's own node_modules:
   // one copy of each, the phone's.
   resolve: { dedupe: ['preact', '@preact/signals', '@preact/signals-core'] },

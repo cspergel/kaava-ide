@@ -639,6 +639,16 @@ are plain terminal keys, which the console host turns into whatever the program 
 
 ---
 
+### 2026-12-22: a calmer page, after the first day on the user's iPhone ("it could be a cleaner interface")
+
+Where this differs from sections 3, 4 and 6, this holds.
+
+- **Colours:** the PC's default look (Graphite). Gold only on what acts; no outlines on switches, choices or keys.
+- **Home:** each tab once: what needs an answer, then what finished, then the rest under its project on one 46 px line. A project where nothing works or has failed is folded to one line ("homelab, 4 tabs"); a tap opens it and the phone remembers. The connected state is a dot; anything else is the strip's words. The bottom bar is gone: a waiting tab's own row answers it, and + starts a tab.
+- **Keys:** five (Ctrl C, Tab in a shell or Esc in an agent, up, down, Enter). The others are in More. An agent's Read view shows only the text box.
+- **The question:** a command and the line under it are no longer joined: `readMenu` is given the screen's real width.
+- **Updates itself:** the build stamps `sw.js`; the app asks for it each time it is brought back, and loads the new page once nothing would be lost (no text, question, sheet or pairing under way), at the same tab. `e2e/update.mjs` checks it with two real builds.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

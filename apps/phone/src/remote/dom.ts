@@ -44,6 +44,7 @@ const ICONS = {
   down: [18, '<path d="M12 5v14M5 12l7 7 7-7"/>'],
   dots: [22, '<g fill="currentColor"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></g>'],
   keys: [25, '<rect x="2.5" y="6" width="19" height="12.5" rx="2.5"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/>'],
+  fold: [16, '<path d="M9 5l7 7-7 7"/>'],
   gear: [24, '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'],
   fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
 } as const;

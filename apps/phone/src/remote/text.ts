@@ -101,7 +101,7 @@ const TICK = /^(\[[ xX✓✔*]\]|[☐☑☒◻◼◯◉])\s/;
  * (2 to 9), exactly one marked, nothing but a few lines after them, no checkboxes. Null means "show
  * the text and the keys", never a guess.
  */
-export function readMenu(all: Row[]): Menu | null {
+export function readMenu(all: Row[], cols?: number): Menu | null {
   const rows = all.map((r) => (DASHED.test(rowText(r)) ? { runs: [], wrapped: false } : r));
   const strip = (s: string): string => s.replace(/^\s*[│┃|]/, (m) => ' '.repeat(m.length)).replace(/[│┃|]\s*$/, '');
   const text = rows.map((r) => strip(rowText(r)));
@@ -155,7 +155,7 @@ export function readMenu(all: Row[]): Menu | null {
     else if (left < near) break;
     top = a;
   }
-  const body = joinRows(rows.slice(top + 1, run[0].i))
+  const body = joinRows(rows.slice(top + 1, run[0].i), cols)
     .replace(/^\n+|\s+$/g, '')
     .replace(/\n{3,}/g, '\n\n');
   return { body, choices, at: run.findIndex((h) => h.mark), top: top + 1, end };

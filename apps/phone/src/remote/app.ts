@@ -32,8 +32,9 @@ interface Look {
 
 const GRID: Array<[number, number]> = [[11, 15], [12, 17], [13, 18], [15, 21], [17, 24], [20, 28]];
 const READ = [15, 17, 19, 22, 25];
-const KEYS: Array<[Key, string, string]> = [['ctrl_c', 'Ctrl C', 'Control C, stop'], ['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['right', '→', 'Right'], ['enter', 'Enter', 'Enter']];
-const MORE: Array<[Key | string, string, string]> = [['y', 'y', 'y'], ['n', 'n', 'n'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'], ['4', '4', '4'], ['page_up', 'PgUp', 'Page up'], ['page_down', 'PgDn', 'Page down'], ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['backspace', '⌫', 'Backspace'], ['delete', 'Del', 'Delete'], ['shift_tab', '⇧Tab', 'Shift Tab'], ['ctrl_d', '^D', 'Control D'], ['ctrl_z', '^Z', 'Control Z'], ['ctrl_l', '^L', 'Control L'], ['ctrl_r', '^R', 'Control R'], ['ctrl_o', '^O', 'Control O']];
+/** The five always in reach (a shell has Tab where an agent has Esc); every other key is one tap away, in More. */
+const KEYS: Array<[Key, string, string, Kind?]> = [['ctrl_c', 'Ctrl C', 'Control C, stop'], ['esc', 'Esc', 'Escape', 'claude'], ['tab', 'Tab', 'Tab', 'shell'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['enter', 'Enter', 'Enter']];
+const MORE: Array<[Key | string, string, string]> = [['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['right', '→', 'Right'], ['/', '/', 'Slash'], [' ', 'Space', 'Space'], ['y', 'y', 'y'], ['n', 'n', 'n'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'], ['4', '4', '4'], ['page_up', 'PgUp', 'Page up'], ['page_down', 'PgDn', 'Page down'], ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['backspace', '⌫', 'Backspace'], ['delete', 'Del', 'Delete'], ['shift_tab', '⇧Tab', 'Shift Tab'], ['ctrl_d', '^D', 'Control D'], ['ctrl_z', '^Z', 'Control Z'], ['ctrl_l', '^L', 'Control L'], ['ctrl_r', '^R', 'Control R'], ['ctrl_o', '^O', 'Control O']];
 const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
 const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
 const hhmm = (ms: number | null): string => (ms === null ? '' : new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -45,7 +46,7 @@ const stateWord = (t: Tab): string => (!t.alive ? 'Ended' : t.kind === 'shell' ?
 const saying = (t: Tab): string => (!t.alive ? `${PROGRAM[t.kind]} · ended${t.exitCode ? ` with code ${t.exitCode}` : ''}` : t.mark === 'need' ? `${PROGRAM[t.kind]} ${t.label ?? 'is asking'}` : t.kind === 'shell' ? 'Shell' : `${PROGRAM[t.kind]} · ${stateWord(t)}`);
 const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { openWhenKnown(id: number): void } {
+export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { openWhenKnown(id: number): void; update(): void } {
   const get = (k: string, d: string): string => env.kept?.getItem(`kaava.remote.${k}`) ?? d;
   const put = (k: string, v: string): void => env.kept?.setItem(`kaava.remote.${k}`, v);
   let policy = get('size', 'auto') as Policy;
@@ -119,7 +120,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   function place(): void {
     const t = toastAt.firstElementChild as HTMLElement | null;
     if (!t) return;
-    const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .hfoot')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
+    const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .fab')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
     t.style.bottom = `${over ? app.getBoundingClientRect().bottom - over.getBoundingClientRect().top + 10 : 24}px`;
   }
   c.onSay = (w) => say(w, /^Sent: /.test(w) && c.needs().some((t) => t.id !== tabId) ? ['Next question', () => open(c.needs().find((t) => t.id !== tabId)!.id)] : undefined);
@@ -139,54 +140,72 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
 
   // ---- Home ----
-  function tabRow(t: Tab, sub: string, current = false): HTMLElement {
-    const when = t.since > 0 && (t.mark === 'need' || t.mark === 'work' || t.unseen) ? ago(t.since) : '';
-    return h('button.row', { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, mark(t.mark), h('span.t', null, h('span.n', null, t.name), h('span.d', null, sub)), h('span.w', null, when));
+  const when = (t: Tab): string => (t.since > 0 && (t.mark === 'need' || t.mark === 'work' || t.unseen) ? ago(t.since) : '');
+  const toTab = (t: Tab, cls: string, current: boolean, ...inside: HTMLElement[]): HTMLElement => h(`button.row${cls}`, { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, mark(t.mark), ...inside);
+  /** Two lines, where tabs of several projects stand together. */
+  const tabRow = (t: Tab, current = false): HTMLElement => toTab(t, '', current, h('span.t', null, h('span.n', null, t.name), h('span.d', null, `${t.project} · ${saying(t)}`)), h('span.w', null, when(t)));
+  /** One line, under its project: a quiet tab says only what it runs, any other its state. */
+  const lineRow = (t: Tab): HTMLElement => toTab(t, '.one', false, h('span.t.n', null, t.name), h('span.w', null, t.alive && t.mark === 'idle' ? (t.kind !== 'shell' && t.state === null ? 'Starting' : PROGRAM[t.kind]) : [stateWord(t), when(t)].filter(Boolean).join(' · ')));
+  /** Which projects were opened or folded by hand; the others fold while all is quiet in them. */
+  let folds: Record<string, boolean> = {};
+  try {
+    folds = (JSON.parse(get('folds', '{}')) as Record<string, boolean> | null) ?? {};
+  } catch {
+    /* a kept value that can't be read is none */
   }
   function home(): void {
     let body = view.querySelector<HTMLElement>('.hbody');
     if (!body) {
       view.replaceChildren(
-        h('header.hhead', null, h('div.who', null, h('h1'), h('div.link')), h('button.ib', { type: 'button', 'aria-label': 'Settings', onclick: () => push({ v: 'settings' }) }, icon('gear'))),
+        h('header.hhead', null, h('h1'), h('span.link', { role: 'img' }), h('button.ib', { type: 'button', 'aria-label': 'Settings', onclick: () => push({ v: 'settings' }) }, icon('gear'))),
         h('div.off'),
         (body = h('main.scroll.hbody')),
-        h('footer.hfoot'),
+        h('button.fab', { type: 'button', 'aria-label': 'New tab', onclick: () => show('new') }, icon('plus')),
       );
     }
     const q = (s: string): HTMLElement => view.querySelector<HTMLElement>(s)!;
     q('h1').textContent = c.pcName;
-    fill(q('.link'), c.conn + c.asOf, () => [h('i'), c.conn === 'live' ? 'Live' : `${c.conn === 'connecting' ? 'Connecting' : c.conn === 'asleep' ? 'PC asleep' : 'Not connected'}${c.asOf === null ? '' : ` · showing ${hhmm(c.asOf)}`}`]);
+    // Connected is a dot; anything else is said in words by the strip under it.
+    q('.link').setAttribute('aria-label', c.conn === 'live' ? 'Connected' : 'Not connected');
     q('.link').classList.toggle('bad', c.conn !== 'live');
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     const projects = c.projects();
     const needs = c.needs();
     const fresh = c.tabs().filter((t) => t.unseen);
-    const key = JSON.stringify([projects, needs, fresh, c.live, Math.floor(Date.now() / 60_000)]);
+    const key = JSON.stringify([projects, needs, fresh, c.live, folds, Math.floor(Date.now() / 60_000)]);
     body.classList.toggle('old', c.conn !== 'live');
     fill(body, key, () => {
       const out: HTMLElement[] = [];
-      if (needs.length > 0) out.push(h('h2.sec', null, 'Needs you'), h('div.asks', null, ...needs.map((t) => tabRow(t, `${t.project} · ${saying(t)}`))));
-      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished, not seen yet'), ...fresh.map((t) => tabRow(t, `${t.project} · ${saying(t)}`)));
+      if (needs.length > 0) out.push(h('h2.sec', null, 'Needs you'), h('div.asks', null, ...needs.map((t) => tabRow(t))));
+      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished'), ...fresh.map((t) => tabRow(t)));
+      // Each tab is on Home once: what waits above is not listed again under its project.
+      const above = new Set([...needs, ...fresh].map((t) => t.id));
       for (const p of projects) {
         const all = p.groups.flatMap((g) => g.tabs);
+        const groups = p.groups.map((g) => ({ ...g, tabs: g.tabs.filter((t) => !above.has(t.id)) })).filter((g) => g.tabs.length > 0);
         const n = (m: string): number => all.filter((t) => t.mark === m).length;
-        const words = [n('need') && `${n('need')} ${n('need') === 1 ? 'needs' : 'need'} you`, n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ') || (all.length > 0 ? 'Idle' : 'No tabs');
+        const busy = [n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ');
+        const isOpen = folds[p.id] ?? (projects.length === 1 || busy !== '');
+        const count = all.length === 0 ? 'No tabs' : `${all.length} ${all.length === 1 ? 'tab' : 'tabs'}`;
+        const flip = (): void => {
+          folds = { ...folds, [p.id]: !isOpen };
+          put('folds', JSON.stringify(folds));
+          home();
+        };
         out.push(
           h(
-            'section.proj',
+            `section.proj${isOpen ? '.open' : ''}`,
             { 'aria-label': p.name },
-            h('div.phead', null, h('h2', null, p.name), h('span.pc', null, words), p.id && c.live ? h('button.ib', { type: 'button', 'aria-label': `New tab in ${p.name}`, onclick: () => show('new', p.id) }, icon('plus')) : null),
-            ...p.groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : p.groups.length > 1 ? h('h3.mis.none', null, 'No mission') : null, ...g.tabs.map((t) => tabRow(t, saying(t)))]),
+            h('div.phead', null, h('h2', null, h('button.fold', { type: 'button', 'aria-expanded': String(isOpen), onclick: flip }, icon('fold'), h('span.pn', null, p.name), h('span.pc', null, isOpen ? '' : busy || count))), isOpen && p.id && c.live ? h('button.ib', { type: 'button', 'aria-label': `New tab in ${p.name}`, onclick: () => show('new', p.id) }, icon('plus')) : null),
+            ...(isOpen ? groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : groups.length > 1 ? h('h3.mis', null, 'No mission') : null, ...g.tabs.map(lineRow)]) : []),
+            isOpen && groups.length === 0 ? h('p.none', null, all.length === 0 ? 'No tabs' : 'Its tabs are listed above.') : null,
           ),
         );
       }
       if (projects.length === 0) out.push(h('p.empty', null, c.conn === 'live' ? `No tabs open on ${c.pcName}.` : c.conn === 'connecting' ? 'Your tabs appear here once the PC answers.' : 'Nothing to show yet.'));
       return out;
     });
-    fill(q('.hfoot'), JSON.stringify([needs.map((t) => t.id), needs[0]?.name, c.live]), () => [
-      needs.length > 0 ? h('button.btn.need.grow', { type: 'button', onclick: () => open(c.needs()[0]?.id ?? needs[0].id) }, needs.length > 1 ? `Answer the first of ${needs.length}` : `Answer ${needs[0].name}`) : null,
-      h(`button.btn${needs.length > 0 ? '' : '.grow'}`, { type: 'button', disabled: !c.live, onclick: () => show('new') }, icon('plus'), 'New tab'),
-    ]);
+    (q('.fab') as HTMLButtonElement).disabled = !c.live;
   }
 
   // ---- a tab ----
@@ -252,7 +271,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const key = (k: Key | string, words: string, label: string, cls = ''): HTMLElement => h(`button${cls}`, { type: 'button', 'aria-label': label, 'data-key': k, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, h('span', null, words));
     dock.append(
       h('div.noteat'),
-      h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l]) => key(k, w, l, k === 'ctrl_c' ? '.stop' : ''))),
+      h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l, only]) => key(k, w, l, `${k === 'ctrl_c' ? '.stop' : w.length === 1 ? '.arrow' : ''}${only ? `.for-${only === 'shell' ? 'shell' : 'agent'}` : ''}`))),
       h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => send() }, h('span', null, icon('up')))),
       h('div.more', null, ...MORE.map(([k, w, l]) => key(k, w, l)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
     );
@@ -463,7 +482,11 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     q('.box').className = `box${kind === 'shell' ? ' cmd' : ''}${l.direct ? ' direct' : ''}`;
     q('.dir').textContent = l.direct ? 'Stop typing directly' : 'Type directly';
     q('.dir').setAttribute('aria-pressed', String(l.direct));
-    q('.keys').hidden = q('.comp').hidden = dead;
+    q('.comp').hidden = dead;
+    // Reading an agent's answer needs no keys: the text box is enough, and More brings them.
+    q('.keys').hidden = dead || (kind !== 'shell' && l.view === 'read' && !l.keysOnly && !l.more);
+    q('.for-agent').hidden = kind === 'shell';
+    q('.for-shell').hidden = kind !== 'shell';
     for (const b of view.querySelectorAll<HTMLButtonElement>('.keys button, .more button')) b.disabled = !ok;
     // A shell's box is plain: no capitals, no corrections. An agent's is for prose.
     const shell = kind === 'shell';
@@ -537,7 +560,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (!land()) body.append(h('div.qt', null, ...hanging(m.body)));
       body.append(h('div.cs', null, ...m.choices.map((x, i) => h(`button.ch${c.picking === i ? '.on' : ''}`, { type: 'button', disabled: off, onclick: () => Date.now() >= l.armed && c.pick(t.id, i, m) }, h('i', null, String(i + 1)), h('span', null, c.picking === i ? `Choosing: ${x.text}` : x.text, x.sub ? h('small', null, x.sub) : null)))));
     } else if (!land()) body.append(h('div.qt', null, ...hanging(text)));
-    const fold = h('div.fold', { hidden: true }, 'More below');
+    const fold = h('div.morebelow', { hidden: true }, 'More below');
     const next = h(
       'section.ask',
       { 'aria-label': who },
@@ -549,7 +572,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         null,
         m ? null : h('p', null, "Kaava can't tell these choices apart, so it shows no buttons for them. Move with the arrows, then Enter."),
         m ? null : h('div.duo', null, btn('up', '↑', 'Up'), btn('down', '↓', 'Down'), btn('esc', 'Esc', 'Escape'), btn('enter', 'Enter', 'Enter', '.gold')),
-        h('button.plain', { type: 'button', onclick: () => ((l.keysOnly = true), (l.view = 'screen'), tabFill(true)) }, m ? 'Use the keys, or type an answer' : 'All the keys'),
+        h('button.plain', { type: 'button', onclick: () => ((l.keysOnly = true), (l.view = 'screen'), tabFill(true)) }, m ? 'Type an answer instead' : 'All the keys'),
       ),
     );
     next.dataset.k = key;
@@ -708,7 +731,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   const btn = (words: string, f: () => void, cls = '', disabled = false): HTMLElement => h(`button.btn${cls}`, { type: 'button', disabled, onclick: f }, words);
   const SHEETS: Record<SheetName, (data?: string) => [string, HTMLElement[], string?]> = {
-    tabs: () => ['Tabs', [...[...c.needs(), ...c.tabs().filter((t) => t.mark !== 'need')].map((t) => tabRow(t, `${t.project} · ${saying(t)}`, t.id === tabId)), h('div.pad1', null, btn('New tab', () => show('new'), '.full1', !c.live))], 'flush'],
+    tabs: () => ['Tabs', [...[...c.needs(), ...c.tabs().filter((t) => t.mark !== 'need')].map((t) => tabRow(t, t.id === tabId)), h('div.pad1', null, btn('New tab', () => show('new'), '.full1', !c.live))], 'flush'],
     new: (p) => {
       const projects = c.projects().filter((x) => x.id !== '');
       const cur = p ?? projects.find((x) => x.name === c.tab(tabId)?.project)?.id ?? projects[0]?.id;
@@ -802,10 +825,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         h('h2.sec', null, 'Text size'),
         h('div.in16', null, sizes()),
         alertsPossible(env)
-          ? row('Alerts', words || 'When a tab needs you, finishes or fails. They name the project, never a command.', on, () => void toggleAlerts(!on), !c.live || !c.push)
+          ? row('Alerts', words || 'When a tab needs you, finishes or fails.', on, () => void toggleAlerts(!on), !c.live || !c.push)
           : h('div.li', null, h('span.t', null, 'Alerts', h('small', null, env.ios ? 'Only from the Home Screen: Share, then Add to Home Screen. Pair there.' : 'This browser has no notifications.'))),
-        row('Ask for a PIN', 'When this phone has been away for 5 minutes. The PC checks it. Five wrong tries lock this phone out until the PIN is removed on the PC.', c.pinSet, () => (c.pinSet ? c.setPin(null) : push({ v: 'pin', first: false })), !c.live),
-        h('div.li', null, h('span.t', null, c.pcName, h('small', null, 'Paired. Goes through your own Tailscale network.')), btn('Unpair…', unpair)),
+        row('Ask for a PIN', 'After 5 minutes away. Five wrong tries lock this phone out until the PIN is removed on the PC.', c.pinSet, () => (c.pinSet ? c.setPin(null) : push({ v: 'pin', first: false })), !c.live),
+        h('div.li', null, h('span.t', null, c.pcName, h('small', null, 'Paired, over your Tailscale network')), btn('Unpair…', unpair)),
       ),
     ]);
   }
@@ -962,6 +985,16 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   });
 
   // One drawing a frame, however much comes in.
+  // A newer page is on the PC: taken as soon as nothing would be lost by it, and back at the same tab.
+  let newer = false;
+  function renew(): void {
+    // Still to be paired: only while nothing has been typed or scanned.
+    const idle = link.state.peek().kind === 'unpaired' && !view.querySelector('video') && !view.querySelector<HTMLInputElement>('#pcode')?.value;
+    if (!newer || (shown === 'pair' && !idle) || top().v === 'pin' || sheet || starting || c.pending || c.picking !== null || c.unsure !== null || look().direct || app.classList.contains('kbopen') || [...c.drafts.values()].some((d) => d.trim() !== '')) return;
+    newer = false;
+    if (top().v === 'tab' && tabId > 0) history.replaceState(history.state, '', `#session=${tabId}`);
+    location.reload();
+  }
   let due = false;
   c.onChange = () => {
     if (due) return;
@@ -969,6 +1002,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     requestAnimationFrame(() => {
       due = false;
       draw();
+      renew();
     });
   };
   link.state.subscribe(() => c.onChange());
@@ -978,6 +1012,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   return {
     openWhenKnown: (id) => {
       wanted = id;
+      c.onChange();
+    },
+    update: () => {
+      newer = true;
       c.onChange();
     },
   };
