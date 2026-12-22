@@ -26,27 +26,20 @@ describe('the phone app, built', () => {
     expect(overBudget({ ...m, chunks: { ...m.chunks, X: BUDGETS.chunk + 1 } })).toEqual([`X ${((BUDGETS.chunk + 1) / 1000).toFixed(2)} KB > ${(BUDGETS.chunk / 1000).toFixed(2)} KB`]);
   });
 
-  it('loads the review and Peek views, the actions, the alerts, the Build Map summary, the start sheet, the pairing screen, the scanner and its decoder only when opened', () => {
-    // `review`: the desktop's review card model, shared by the review view and Approve's sheet.
-    expect(Object.keys(m.chunks).sort()).toEqual(['Actions', 'Alerts', 'BuildPlans', 'PairScreen', 'PeekPanel', 'QrScan', 'ReviewPanel', 'StartSheet', 'decode', 'review']);
+  it('loads the scanner and its decoder (and Preact, which only the scanner uses) only when opened', () => {
     const first = ['index', ...m.statics.index].flatMap((c) => m.modules[c]);
-    for (const lazy of [
-      'apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts', 'apps/phone/src/ui/ReviewPanel.tsx', 'apps/phone/src/ui/PeekPanel.tsx', 'apps/phone/src/ui/StartSheet.tsx', 'apps/phone/src/ui/PairScreen.tsx', 'apps/phone/src/ui/QrScan.tsx', 'apps/phone/src/qr/decode.ts',
-      'apps/phone/src/ui/Actions.tsx', 'apps/desktop/src/state/composeLogic.ts', 'apps/phone/src/ui/Alerts.tsx', 'apps/phone/src/ui/BuildPlans.tsx', 'apps/desktop/src/state/buildmap.ts',
-    ]) expect(first).not.toContain(lazy);
+    expect(allModules()).toEqual(expect.arrayContaining(['apps/phone/src/ui/QrScan.tsx', 'apps/phone/src/qr/decode.ts']));
+    for (const lazy of ['apps/phone/src/ui/QrScan.tsx', 'apps/phone/src/qr/decode.ts']) expect(first).not.toContain(lazy);
     // The channel itself is in the first screen: a kept pairing connects at once.
     expect(first).toContain('apps/phone/src/channel/noise.ts');
   });
 
-  it("runs the desktop's own modules, from where they live, and one copy of Preact and signals", () => {
-    const mods = allModules();
-    for (const shared of ['apps/desktop/src/state/status.ts', 'apps/desktop/src/state/agents.ts', 'apps/desktop/src/protocol.ts', 'apps/desktop/src/state/collisions.ts', 'apps/desktop/src/state/review.ts', 'apps/desktop/src/ui/PeekScreen.ts']) expect(mods).toContain(shared);
-    expect(mods.filter((x) => x.includes('apps/desktop/node_modules'))).toEqual([]);
-    expect(mods.filter((x) => /node_modules\/.*preact\/dist\/preact\.mjs$/.test(x))).toHaveLength(1);
-    expect(mods.filter((x) => /signals-core\/dist\/signals-core\.module\.js$/.test(x))).toHaveLength(1);
-    expect(mods.filter((x) => /@preact\/signals\/dist\/signals\.module\.js$/.test(x))).toHaveLength(1);
-    // Nothing of the desktop's DOM glue, Tauri or xterm.js.
-    expect(mods.filter((x) => /apps\/desktop\/src\/main\.ts$|@tauri-apps|@xterm/.test(x))).toEqual([]);
+  it("carries nothing of the old companion's views, the desktop's, or xterm.js", () => {
+    expect(allModules().filter((x) => /apps\/desktop\/|@tauri-apps|@xterm|apps\/phone\/src\/(ui\/App|model|phone)\.tsx?$/.test(x))).toEqual([]);
+  });
+
+  it('asks for no style in its markup, which its CSP would refuse', () => {
+    for (const [f, js] of appJs()) expect([f, /setAttribute\(["'`]style|<[a-z]+[^>]* style=/.test(js)]).toEqual([f, false]);
   });
 });
 

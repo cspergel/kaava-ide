@@ -1,0 +1,659 @@
+// Kaava Remote's state and its half of the protocol (docs/design/phone-remote/DESIGN.md, section 10;
+// crates/kaava-ipc/src/remote.rs), with no DOM: what the PC says goes in, what the views draw comes
+// out, and `onChange` says there is something new. The rules kept here:
+// - nothing is ever sent by itself after a drop: a text on its way goes back to its tab's draft, marked
+//   as one that may have arrived;
+// - an answer goes in two steps, arrows then Enter, each only if the PC still shows what was read;
+// - every Send says `not_asking`.
+import type { Transport } from '../bridge';
+import { readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
+
+export const APP = '0.3.0';
+/** The channel's major version (crates/kaava-ipc/src/bridge.rs `PHONE_PROTOCOL`). */
+const PROTOCOL = 1;
+export const HISTORY = 200;
+export const HISTORY_MOST = 1000;
+/** The PC unused for this long: nobody is at it, and Automatic fits a tab to the phone. */
+export const AWAY_MS = 5 * 60_000;
+const PING_MS = 25_000;
+const PONG_MS = 10_000;
+const LIST_MS = 5_000;
+const ANSWER_MS = 4_000;
+const REPLY_MS = 10_000;
+
+export type Conn = 'connecting' | 'live' | 'lost' | 'asleep' | 'off' | 'old';
+export type AgentState = 'working' | 'needs_you' | 'done' | 'idle';
+export type Key =
+  | 'enter' | 'esc' | 'tab' | 'shift_tab' | 'up' | 'down' | 'left' | 'right' | 'home' | 'end' | 'page_up' | 'page_down'
+  | 'backspace' | 'delete' | 'ctrl_c' | 'ctrl_d' | 'ctrl_l' | 'ctrl_o' | 'ctrl_r' | 'ctrl_z';
+export type Kind = 'shell' | 'claude' | 'codex';
+export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed';
+type Item = { kind: 'text'; text: string } | { kind: 'paste'; text: string; enter?: true; lines?: true } | { kind: 'key'; name: Key };
+type Guard = { rows?: Array<{ row: number; text: string }>; not_asking?: true };
+
+/** What a tab is, in a word and a mark. */
+export type Mark = 'need' | 'work' | 'done' | 'fail' | 'idle';
+
+export interface Tab {
+  id: number;
+  name: string;
+  project: string;
+  kind: Kind;
+  state: AgentState | null;
+  since: number;
+  alive: boolean;
+  exitCode: number | null;
+  /** "asks to run npm install": the hook feed's words, when there are any. */
+  label: string | null;
+  mark: Mark;
+  /** Done or failed, and not opened since. */
+  unseen: boolean;
+}
+export interface Project {
+  id: string;
+  name: string;
+  groups: Array<{ mission: string | null; tabs: Tab[] }>;
+}
+export interface Screen {
+  id: number;
+  cols: number;
+  rows: number;
+  top: number;
+  alt: boolean;
+  mouse: boolean;
+  fast: boolean;
+  /** A phone holds the size. */
+  phone: boolean;
+  cursor: [number, number] | null;
+  lines: Map<number, Row>;
+  /** Rises with each picture. */
+  version: number;
+  /** The history asked for. */
+  history: number;
+}
+export interface Answer {
+  text: string;
+  prompt: string | null;
+  at: number | null;
+  cut: boolean;
+}
+export interface Pending {
+  tab: number;
+  id: string;
+  text: string;
+  at: number;
+}
+
+interface Session {
+  alive: boolean;
+  exitCode: number | null;
+  title: string;
+  agent: string | null;
+  /** The tab's own for good: numbers start over when the supervisor does. */
+  key: string | null;
+}
+type Obj = Record<string, unknown>;
+
+export interface Clock {
+  now(): number;
+  after(fn: () => void, ms: number): () => void;
+}
+const realClock: Clock = {
+  now: () => Date.now(),
+  after: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
+};
+export interface Kept {
+  get(key: string): string | null;
+  set(key: string, value: string): void;
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const str = (v: unknown): v is string => typeof v === 'string';
+
+export class Client {
+  conn: Conn = 'connecting';
+  /** When the last thing shown was true. */
+  asOf: number | null = null;
+  pcName = 'Your PC';
+  /** The PIN is asked: tries left. */
+  locked: number | null = null;
+  pinSet = false;
+  push: Obj | null = null;
+  screen: Screen | null = null;
+  answers = new Map<number, Answer | null>();
+  drafts = new Map<number, string>();
+  /** The text being sent, and the one a drop left in doubt. */
+  pending: Pending | null = null;
+  unsure: number | null = null;
+  /** The choice being picked. */
+  picking: number | null = null;
+  onChange: () => void = () => {};
+  /** One true thing to say, once. */
+  onSay: (words: string) => void = () => {};
+  /** The PC has kept or changed this tab's text box (a refused or dropped send). */
+  onDraft: (tab: number) => void = () => {};
+  onStarted: (req: string, tab: number) => void = () => {};
+  onStartRefused: (req: string, why: Refusal) => void = () => {};
+  onLines: (tab: number, text: string) => void = () => {};
+
+  private link: Transport | null = null;
+  private subscribed = false;
+  private sessions = new Map<number, Session>();
+  private states = new Map<number, { agent: string | null; state: AgentState | null; since: number }>();
+  private asks = new Map<number, string>();
+  private missions = new Map<number, { title: string; leads: number[]; last: number }>();
+  private workspace: Array<{ id: string; name: string; tabs: Array<{ id: number; name: string }> }> = [];
+  private seen: Record<string, number>;
+  private waits = new Map<string, (r: { ok: boolean; why?: Refusal }) => void>();
+  private idle: Array<(ms: number) => void> = [];
+  private n = 0;
+  private stops: Array<() => void> = [];
+  private stopPong: (() => void) | null = null;
+
+  constructor(
+    private readonly kept: Kept = { get: () => null, set: () => {} },
+    private readonly clock: Clock = realClock,
+  ) {
+    let seen: unknown = null;
+    try {
+      const s = JSON.parse(kept.get('kaava.remote.last') ?? 'null') as Obj | null;
+      if (s && str(s.pc)) this.pcName = s.pc;
+      seen = JSON.parse(kept.get('kaava.remote.seen') ?? '{}');
+    } catch {
+      /* a kept value that can't be read is none */
+    }
+    this.seen = typeof seen === 'object' && seen !== null ? (seen as Record<string, number>) : {};
+  }
+
+  // ---- the channel ----
+
+  attach(t: Transport): void {
+    this.link = t;
+    t.onMessage((text) => {
+      if (this.link === t) this.take(text);
+    });
+    t.onClose(() => {
+      if (this.link === t) this.dropped('lost');
+    });
+    this.send({ type: 'hello_phone', v: PROTOCOL, app_version: APP });
+  }
+
+  /** The PC can't be reached (or the connection has gone). */
+  dropped(conn: 'lost' | 'asleep'): void {
+    if (this.conn === 'asleep' && conn === 'lost') conn = 'asleep';
+    this.link = null;
+    this.subscribed = false;
+    for (const s of this.stops) s();
+    this.stops = [];
+    this.stopPong?.();
+    this.stopPong = null;
+    if (this.conn === 'live') this.asOf = this.clock.now();
+    if (this.conn !== 'old') this.conn = conn;
+    const p = this.pending;
+    if (p) {
+      this.pending = null;
+      this.unsure = p.tab;
+      this.drafts.set(p.tab, p.text);
+      this.onDraft(p.tab);
+    }
+    this.waits.clear();
+    this.idle = [];
+    this.picking = null;
+    this.onChange();
+  }
+
+  get live(): boolean {
+    return this.conn === 'live' && this.locked === null;
+  }
+
+  private send(m: Obj): boolean {
+    if (!this.link) return false;
+    this.link.send(JSON.stringify(m));
+    return true;
+  }
+
+  private every(ms: number, f: () => void): void {
+    let stop = (): void => {};
+    const again = (): void => {
+      stop = this.clock.after(() => {
+        f();
+        if (this.link) again();
+      }, ms);
+    };
+    again();
+    this.stops.push(() => stop());
+  }
+
+  private subscribe(): void {
+    if (this.subscribed) return;
+    this.subscribed = true;
+    this.send({ type: 'watch_workspace' });
+    this.send({ type: 'watch_missions' });
+    this.send({ type: 'watch_hooks' });
+    this.send({ type: 'list' });
+    this.send({ type: 'phone_push', op: 'state' });
+    if (this.screen) this.view(this.screen.id, this.screen.history, true);
+  }
+
+  private take(text: string): void {
+    let m: Obj;
+    try {
+      m = JSON.parse(text) as Obj;
+    } catch {
+      return;
+    }
+    if (typeof m !== 'object' || m === null || Array.isArray(m)) return;
+    this.stopPong?.();
+    this.stopPong = null;
+    const id = num(m.session_id) ? m.session_id : -1;
+    switch (m.type) {
+      case 'welcome_phone': {
+        if (str(m.pc_name)) this.pcName = m.pc_name;
+        this.kept.set('kaava.remote.last', JSON.stringify({ pc: this.pcName }));
+        const features = Array.isArray(m.features) ? m.features : [];
+        if (features.length === 0) {
+          // The bridge is there but Kaava's supervisor isn't: as unreachable as the PC.
+          this.link?.close();
+          return;
+        }
+        if (!features.includes('phone_remote')) {
+          this.conn = 'old';
+          break;
+        }
+        this.conn = m.pc === 'asleep' ? 'asleep' : 'live';
+        this.locked = null;
+        this.every(PING_MS, () => {
+          this.send({ type: 'ping' });
+          this.stopPong ??= this.clock.after(() => this.link?.close(), PONG_MS);
+        });
+        this.every(LIST_MS, () => this.locked === null && this.send({ type: 'list' }));
+        this.subscribe();
+        break;
+      }
+      case 'phone_refused':
+        this.conn = 'old';
+        break;
+      case 'pc':
+        if (m.state === 'asleep') this.dropped('asleep');
+        break;
+      case 'remote_off':
+        this.conn = 'off';
+        this.screen = null;
+        break;
+      case 'remote_unlocked':
+        this.pinSet = m.pin === true;
+        this.locked = null;
+        this.subscribe();
+        break;
+      case 'remote_locked':
+        this.locked = num(m.tries) ? m.tries : 0;
+        this.subscribed = false;
+        break;
+      case 'sessions': {
+        const now = new Map<number, Session>();
+        for (const s of (Array.isArray(m.sessions) ? m.sessions : []) as Obj[]) {
+          if (!num(s.session_id) || s.restored) continue;
+          now.set(s.session_id, { alive: s.alive === true, exitCode: num(s.exit_code) ? s.exit_code : null, title: str(s.title) ? s.title : '', agent: str(s.agent) ? s.agent : s.program === 'claude' ? 'claude' : null, key: str(s.key) ? s.key : null });
+        }
+        if (JSON.stringify([...now]) === JSON.stringify([...this.sessions])) return;
+        // Another tab under a number already known (the supervisor started over): nothing kept for the
+        // old one is the new one's, a draft above all.
+        for (const [n, was] of this.sessions) if (now.has(n) && now.get(n)!.key !== was.key) this.forget(n);
+        this.sessions = now;
+        break;
+      }
+      case 'exited':
+        if (this.sessions.has(id)) Object.assign(this.sessions.get(id)!, { alive: false, exitCode: num(m.exit_code) ? m.exit_code : null });
+        break;
+      case 'workspace':
+        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name) })) }));
+        this.send({ type: 'list' });
+        break;
+      case 'tab_state':
+        this.states.set(id, { agent: str(m.agent) ? m.agent : null, state: (m.state as AgentState | undefined) ?? null, since: num(m.since) ? m.since : this.clock.now() });
+        if (this.screen?.id === id && m.state === 'done') this.askAnswer(id);
+        if (!this.sessions.has(id)) this.send({ type: 'list' });
+        break;
+      case 'mission':
+        if (num(m.id)) this.missions.set(m.id, { title: String(m.title ?? ''), leads: Array.isArray(m.leads) ? (m.leads as number[]) : [], last: num(m.last_at) ? m.last_at : 0 });
+        break;
+      case 'mission_gone':
+        this.missions.delete(Number(m.id));
+        break;
+      case 'hook': {
+        const asks = ((m.hook as Obj | undefined)?.asks ?? []) as Obj[];
+        const label = asks[0]?.label;
+        if (str(label) && label) this.asks.set(id, label);
+        else this.asks.delete(id);
+        break;
+      }
+      case 'view':
+        this.takeView(id, m);
+        break;
+      case 'view_refused':
+        if (this.screen?.id === id) this.screen = null;
+        break;
+      case 'last_answer': {
+        const a = m.answer as Obj | undefined;
+        this.answers.set(id, a && str(a.text) ? { text: a.text, prompt: str(a.prompt) ? a.prompt : null, at: num(a.at) ? a.at : null, cut: a.cut === true } : null);
+        break;
+      }
+      case 'pc_use':
+        this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
+        return;
+      case 'remote_input_ok':
+      case 'remote_input_refused': {
+        const f = this.waits.get(String(m.id));
+        this.waits.delete(String(m.id));
+        f?.({ ok: m.type === 'remote_input_ok', why: m.reason as Refusal | undefined });
+        break;
+      }
+      case 'remote_started': {
+        const s = m.session as Obj;
+        const tab = Number(s?.session_id);
+        this.sessions.set(tab, { alive: true, exitCode: null, title: str(s?.title) ? s.title : '', agent: str(s?.agent) ? s.agent : s?.program === 'claude' ? 'claude' : null, key: str(s?.key) ? s.key : null });
+        const p = this.workspace.find((w) => w.id === m.project);
+        // The desktop names it when it has made the tab; until then the phone's own word.
+        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell' });
+        this.onStarted(String(m.id), tab);
+        break;
+      }
+      case 'remote_start_refused':
+        this.onStartRefused(String(m.id), m.reason as Refusal);
+        break;
+      case 'remote_closed':
+        this.sessions.delete(id);
+        this.states.delete(id);
+        for (const p of this.workspace) p.tabs = p.tabs.filter((t) => t.id !== id);
+        break;
+      case 'phone_push':
+        this.push = m;
+        break;
+      case 'pong':
+        return;
+      default:
+        return;
+    }
+    this.onChange();
+  }
+
+  private forget(id: number): void {
+    this.drafts.delete(id);
+    this.answers.delete(id);
+    delete this.seen[id];
+    if (this.unsure === id) this.unsure = null;
+    if (this.screen?.id === id) this.screen = null;
+    this.onDraft(id);
+  }
+
+  private takeView(id: number, m: Obj): void {
+    // Acknowledged whatever it is, or no other comes.
+    this.send({ type: 'view_ack', session_id: id, seq: m.seq });
+    const s = this.screen;
+    if (!s || s.id !== id) return;
+    const styles = (m.styles ?? []) as Style[];
+    if (m.full === true) s.lines.clear();
+    for (const r of (m.changed ?? []) as Array<{ at: number; runs: Array<[number, number, number, string]>; wrapped?: boolean }>) {
+      s.lines.set(r.at, { wrapped: r.wrapped === true, runs: r.runs.map(([col, cells, style, text]): Run => ({ col, cells, style: styles[style] ?? [null, null, 0], text })) });
+    }
+    Object.assign(s, { cols: m.cols, rows: m.rows, top: m.top, alt: m.alt === true, mouse: m.mouse === true, fast: m.fast === true, phone: m.phone === true, cursor: (m.cursor as [number, number] | undefined) ?? null });
+    // What scrolled by while the tab is open stays, up to the most a view may hold.
+    const first = s.top - HISTORY_MOST;
+    if (s.lines.size > HISTORY_MOST + s.rows) for (const at of s.lines.keys()) if (at < first) s.lines.delete(at);
+    s.version += 1;
+    this.asOf = this.clock.now();
+  }
+
+  // ---- finding a tab ----
+
+  tab(id: number): Tab | null {
+    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name);
+    return this.sessions.has(id) ? this.make(id, this.sessions.get(id)!.title.replace(/^S\d+ · /, ''), 'Other tabs') : null;
+  }
+
+  private make(id: number, name: string, project: string): Tab | null {
+    const s = this.sessions.get(id);
+    if (!s) return null;
+    const st = this.states.get(id);
+    const agent = st?.agent ?? s.agent;
+    const kind: Kind = agent === 'claude' || agent === 'codex' ? agent : 'shell';
+    const state = s.alive && kind !== 'shell' ? (st?.state ?? null) : null;
+    const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
+    const since = st?.since ?? 0;
+    return { id, name, project, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen: (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since };
+  }
+
+  projects(): Project[] {
+    const placed = new Set<number>();
+    const out = this.workspace.map((p) => {
+      const tabs = p.tabs.flatMap((t) => {
+        placed.add(t.id);
+        return this.make(t.id, t.name, p.name) ?? [];
+      });
+      return { id: p.id, name: p.name, groups: this.grouped(tabs) };
+    });
+    const rest = [...this.sessions.keys()].filter((id) => !placed.has(id)).flatMap((id) => this.tab(id) ?? []);
+    if (rest.length > 0) out.push({ id: '', name: 'Other tabs', groups: this.grouped(rest) });
+    return out;
+  }
+
+  private grouped(tabs: Tab[]): Project['groups'] {
+    const by = new Map<string | null, Tab[]>();
+    for (const t of tabs) {
+      const m = [...this.missions.values()].filter((x) => x.leads.includes(t.id)).sort((a, b) => b.last - a.last)[0];
+      const k = m?.title ?? null;
+      by.set(k, [...(by.get(k) ?? []), t]);
+    }
+    return [...by].sort((a, b) => Number(a[0] === null) - Number(b[0] === null)).map(([mission, t]) => ({ mission, tabs: t }));
+  }
+
+  tabs(): Tab[] {
+    return this.projects().flatMap((p) => p.groups.flatMap((g) => g.tabs));
+  }
+  /** What waits for the user, the longest first. */
+  needs(): Tab[] {
+    return this.tabs()
+      .filter((t) => t.mark === 'need')
+      .sort((a, b) => a.since - b.since);
+  }
+
+  sawTab(id: number): void {
+    const t = this.tab(id);
+    if (!t?.unseen) return;
+    this.seen[id] = t.since;
+    // Only tabs that are still there: ids are the supervisor's run's.
+    this.seen = Object.fromEntries(Object.entries(this.seen).filter(([k]) => this.sessions.has(Number(k))));
+    this.kept.set('kaava.remote.seen', JSON.stringify(this.seen));
+  }
+
+  // ---- one tab ----
+
+  view(id: number, history = HISTORY, again = false): void {
+    if (!again || this.screen?.id !== id) this.screen = { id, cols: 0, rows: 0, top: 0, alt: false, mouse: false, fast: false, phone: false, cursor: null, lines: new Map(), version: 0, history };
+    this.screen!.history = history;
+    this.send({ type: 'view_open', session_id: id, lines: history });
+    if (this.tab(id)?.kind !== 'shell') this.askAnswer(id);
+  }
+  closeView(): void {
+    if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
+    this.screen = null;
+  }
+  askAnswer(id: number): void {
+    this.send({ type: 'last_answer', session_id: id });
+  }
+
+  /** The screen's own rows (no history), a missing one empty. */
+  shown(): Row[] {
+    const s = this.screen;
+    if (!s) return [];
+    return Array.from({ length: s.rows }, (_, y) => s.lines.get(s.top + y) ?? { runs: [], wrapped: false });
+  }
+  menu(): Menu | null {
+    return this.screen && this.screen.version > 0 ? readMenu(this.shown()) : null;
+  }
+
+  private input(id: number, items: Item[], guard: Guard, done: (r: { ok: boolean; why?: Refusal }) => void): string {
+    this.n += 1;
+    const req = `p${this.clock.now().toString(36)}-${this.n}`;
+    this.waits.set(req, done);
+    this.send({ type: 'remote_input', session_id: id, id: req, items, ...(guard.rows || guard.not_asking ? { guard } : {}) });
+    return req;
+  }
+
+  /** Sends `text` into tab `id` as one paste, then Enter unless `enter` is false. */
+  sendText(id: number, text: string, o: { enter?: boolean; lines?: boolean } = {}): boolean {
+    if (!this.live || this.pending || !text) return false;
+    const enter = o.enter !== false;
+    const item: Item = { kind: 'paste', text, ...(enter ? { enter: true as const } : {}), ...(o.lines ? { lines: true as const } : {}) };
+    const back = (): void => {
+      this.drafts.set(id, text);
+      this.onDraft(id);
+    };
+    this.unsure = this.unsure === id ? null : this.unsure;
+    const req = this.input(id, [item], enter ? { not_asking: true } : {}, (r) => {
+      if (this.pending?.id !== req) return;
+      this.pending = null;
+      if (r.ok) {
+        if (!enter) this.onSay(`Typed into ${this.tab(id)?.name ?? 'the tab'}, without Enter.`);
+        return;
+      }
+      back();
+      if (r.why === 'lines') this.onLines(id, text);
+      else this.onSay(refusalWords(r.why));
+    });
+    this.pending = { tab: id, id: req, text, at: this.clock.now() };
+    this.drafts.set(id, '');
+    this.clock.after(() => {
+      // The PC is there but doesn't answer: in doubt, as after a drop.
+      if (this.pending?.id !== req) return;
+      this.pending = null;
+      this.unsure = id;
+      back();
+      this.onChange();
+    }, REPLY_MS);
+    this.onChange();
+    return true;
+  }
+
+  key(id: number, name: Key, said?: string): void {
+    if (!this.live) return;
+    this.input(id, [{ kind: 'key', name }], {}, (r) => (r.ok ? said && this.onSay(said) : this.onSay(refusalWords(r.why))));
+  }
+  /** Direct typing: finished characters, a line end as Enter. */
+  type(id: number, text: string): void {
+    if (!this.live) return;
+    const items = text
+      .split(/(\n)/)
+      .filter((t) => t !== '')
+      .map((t): Item => (t === '\n' ? { kind: 'key', name: 'enter' } : { kind: 'text', text: t }));
+    if (items.length > 0) this.input(id, items, {}, (r) => !r.ok && this.onSay(refusalWords(r.why)));
+  }
+
+  /** The rows a menu was read from, as the PC checks them. */
+  private guardOf(m: Menu, rows: Row[]): Guard {
+    const out: Array<{ row: number; text: string }> = [];
+    for (let y = m.top; y <= m.end; y += 1) out.push({ row: y, text: rowText(rows[y]) });
+    return { rows: out };
+  }
+
+  /**
+   * Answers choice `i` of the question the user read (`read`): arrows to its row, and once the screen
+   * shows that row marked, Enter. Each step is written only if the PC still shows the same question.
+   */
+  pick(id: number, i: number, read: Menu): void {
+    if (!this.live || this.picking !== null || this.screen?.id !== id) return;
+    const same = (m: Menu | null): m is Menu => m !== null && m.body === read.body && m.choices.length === read.choices.length && m.choices.every((c, k) => c.text === read.choices[k].text);
+    const stop = (words: string): void => {
+      this.picking = null;
+      this.onSay(words);
+      this.onChange();
+    };
+    const until = this.clock.now() + ANSWER_MS;
+    const changed = 'The question changed. Read it again.';
+    this.picking = i;
+    this.onChange();
+    const step = (moved: boolean): void => {
+      if (this.picking !== i || this.screen?.id !== id) return;
+      const m = this.menu();
+      if (!same(m)) return stop(changed);
+      const guard = this.guardOf(m, this.shown());
+      if (m.at === i) {
+        this.input(id, [{ kind: 'key', name: 'enter' }], guard, (r) => {
+          if (!r.ok) return stop(r.why === 'changed' ? changed : refusalWords(r.why));
+          this.picking = null;
+          this.onSay(`Sent: ${m.choices[i].text}`);
+        });
+        return;
+      }
+      if (moved) {
+        // The arrows are in: wait for the screen to say so.
+        if (this.clock.now() > until) return stop("The mark didn't move there. Use the keys.");
+        this.clock.after(() => step(true), 60);
+        return;
+      }
+      const by = i - m.at;
+      const items = Array.from({ length: Math.abs(by) }, (): Item => ({ kind: 'key', name: by > 0 ? 'down' : 'up' }));
+      this.input(id, items, guard, (r) => (r.ok ? step(true) : stop(r.why === 'changed' ? changed : refusalWords(r.why))));
+    };
+    step(false);
+  }
+
+  // ---- size, starting, closing, the PIN ----
+
+  fit(id: number, cols: number, rows: number): void {
+    if (this.live) this.send({ type: 'size_take', session_id: id, cols, rows });
+  }
+  unfit(id: number): void {
+    if (this.live) this.send({ type: 'size_release', session_id: id });
+  }
+  /** Whether nobody is at the PC. */
+  ifAway(f: () => void): void {
+    if (!this.live) return;
+    this.idle.push((ms) => ms >= AWAY_MS && f());
+    this.send({ type: 'pc_use' });
+  }
+  start(project: string, kind: Kind, cols: number, rows: number): string {
+    this.n += 1;
+    const req = `s${this.clock.now().toString(36)}-${this.n}`;
+    this.send({ type: 'remote_start', id: req, project, kind, cols, rows });
+    return req;
+  }
+  close(id: number): void {
+    if (this.live) this.send({ type: 'remote_close', session_id: id });
+  }
+  unlock(pin: string): void {
+    this.send({ type: 'remote_unlock', pin });
+  }
+  setPin(pin: string | null): void {
+    this.send({ type: 'remote_pin', ...(pin ? { pin } : {}) });
+  }
+  sendPush(m: Obj): void {
+    this.send(m);
+  }
+}
+
+export function refusalWords(why: Refusal | undefined): string {
+  switch (why) {
+    case 'off':
+      return 'Kaava Remote is off on the PC.';
+    case 'no_session':
+      return 'That tab is gone.';
+    case 'ended':
+      return 'This tab has ended.';
+    case 'asking':
+      return 'Not sent: it is asking something. Answer that first.';
+    case 'changed':
+      return 'The screen changed, so nothing was sent.';
+    case 'no_project':
+      return 'That project is not on the PC any more.';
+    case 'limit':
+      return 'Too many tabs started in the last hour. Start it at the PC.';
+    case 'failed':
+      return "The PC couldn't start it.";
+    default:
+      return 'The PC refused this.';
+  }
+}

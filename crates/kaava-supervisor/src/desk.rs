@@ -215,6 +215,13 @@ impl Desk {
         phone.send(without_folders(said.clone()));
     }
 
+    /// Remote has been switched off: every phone is told, and none is told anything more.
+    pub fn off(&self) {
+        for b in live(&Mutex::new(std::mem::take(&mut *self.phones.lock().unwrap()))) {
+            b.send(ServerMsg::RemoteOff);
+        }
+    }
+
     pub fn tell_desktops(&self, m: &ServerMsg) {
         for b in live(&self.desktops) {
             b.send(m.clone());

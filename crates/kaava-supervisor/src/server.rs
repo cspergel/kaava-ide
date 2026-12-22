@@ -1795,6 +1795,9 @@ impl Conn {
                 // Kaava Remote's switch: taken or refused from the next message on.
                 if key == kaava_ipc::PHONE_REMOTE_SETTING {
                     manager.set_phone_remote(value == "on");
+                    if value != "on" {
+                        self.shared.desk.off();
+                    }
                 }
                 if key == kaava_ipc::missions::TITLES_SETTING {
                     manager.hooks().missions().set_titles(value == "on");
@@ -2059,6 +2062,8 @@ impl Conn {
                 if manager.phone_remote() {
                     self.shared.desk.watch(&self.backlog);
                     manager.tab_states().watch(&self.backlog);
+                } else {
+                    self.backlog.send(ServerMsg::RemoteOff);
                 }
             }
             ClientMsg::LastAnswer { session_id } => {

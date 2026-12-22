@@ -210,6 +210,7 @@ fn expected(name: &str) -> ServerMsg {
         "remote_start_refused" => ServerMsg::RemoteStartRefused { id: "s2".into(), reason: kaava_ipc::RemoteRefusal::NoProject },
         "remote_unlocked" => ServerMsg::RemoteUnlocked { pin: true },
         "remote_locked" => ServerMsg::RemoteLocked { tries: 5 },
+        "remote_off" => ServerMsg::RemoteOff,
         "remote_phones" => ServerMsg::RemotePhones { names: vec!["iPhone".into()] },
         "remote_closed" => ServerMsg::RemoteClosed { session_id: 3 },
         "pc_use" => ServerMsg::PcUse { idle_ms: 300_000 },

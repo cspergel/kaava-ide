@@ -1,0 +1,271 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import serverMsgs from '../../../../crates/kaava-ipc/fixtures/server_msgs.json';
+import { AWAY_MS, Client, type Clock } from './client';
+
+/** The PC's end of a channel, and a clock the test turns. */
+class Pc implements Clock {
+  t = 1_000_000;
+  sent: Array<Record<string, any>> = [];
+  timers: Array<{ at: number; fn: () => void }> = [];
+  said: string[] = [];
+  closed = false;
+  private msg: (t: string) => void = () => {};
+  private end: () => void = () => {};
+  now = (): number => this.t;
+  after = (fn: () => void, ms: number): (() => void) => {
+    const x = { at: this.t + ms, fn };
+    this.timers.push(x);
+    return () => {
+      this.timers = this.timers.filter((y) => y !== x);
+    };
+  };
+  pass(ms: number): void {
+    const end = this.t + ms;
+    for (;;) {
+      const next = this.timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      this.timers = this.timers.filter((x) => x !== next);
+      this.t = next.at;
+      next.fn();
+    }
+    this.t = end;
+  }
+  transport(): any {
+    return { send: (t: string) => this.sent.push(JSON.parse(t)), onMessage: (f: any) => (this.msg = f), onClose: (f: any) => (this.end = f), close: () => this.drop() };
+  }
+  say(m: object): void {
+    this.msg(JSON.stringify(m));
+  }
+  drop(): void {
+    this.closed = true;
+    this.end();
+  }
+  take(type: string): Array<Record<string, any>> {
+    const out = this.sent.filter((m) => m.type === type);
+    this.sent = this.sent.filter((m) => m.type !== type);
+    return out;
+  }
+}
+
+let pc: Pc;
+let c: Client;
+const session = (id: number, o: object = {}): object => ({ session_id: id, title: `S0${id} · Shell`, program: 'shell', alive: true, exit_code: null, ...o });
+const welcome = { type: 'welcome_phone', v: 1, pc_name: 'Studio', features: ['phone_remote'], transport: 'tailscale', pc: 'awake' };
+const view = (id: number, seq: number, lines: string[], o: object = {}): object => ({ type: 'view', session_id: id, seq, full: true, cols: 60, rows: lines.length, top: 0, styles: [[null, null, 0]], changed: lines.map((t, at) => ({ at, runs: t ? [[0, t.length, 0, t]] : [] })), ...o });
+
+beforeEach(() => {
+  pc = new Pc();
+  c = new Client(undefined, pc);
+  c.onSay = (w) => pc.said.push(w);
+  c.attach(pc.transport());
+  pc.say(welcome);
+  pc.say({ type: 'sessions', sessions: [session(1), session(2), session(3)] });
+  pc.say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', tabs: [{ session_id: 1, name: 'Checkout' }, { session_id: 2, name: 'dev server' }] }] });
+  pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'working', since: 500 });
+});
+
+const Q = ['Run npm install?', '❯ 1. Yes', '  2. No'];
+function ask(at = 0): void {
+  pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'needs_you', since: 600 });
+  c.view(1);
+  pc.say(view(1, 1, Q.map((l, i) => (i === 0 ? l : `${i - 1 === at ? '❯' : ' '}${l.slice(1)}`))));
+  pc.sent = [];
+}
+
+describe('finding a tab', () => {
+  it("shows the desktop's projects and names, missions, states, and tabs it hasn't named", () => {
+    pc.say({ type: 'mission', id: 4, title: 'Checkout flow', leads: [1], last_at: 9 });
+    pc.say({ type: 'hook', session_id: 1, hook: { seq: 1, turn: 'needs_you', asks: [{ label: 'asks to run npm install' }] } });
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'needs_you', since: 600 });
+    const p = c.projects();
+    expect(p.map((x) => [x.name, x.groups.map((g) => [g.mission, g.tabs.map((t) => t.name)])])).toEqual([
+      ['shop', [['Checkout flow', ['Checkout']], [null, ['dev server']]]],
+      ['Other tabs', [[null, ['Shell']]]],
+    ]);
+    expect(c.needs()).toMatchObject([{ id: 1, kind: 'claude', mark: 'need', label: 'asks to run npm install' }]);
+    expect(c.tab(2)).toMatchObject({ kind: 'shell', mark: 'idle', state: null });
+  });
+
+  it('marks a finished or failed tab until it is opened, and again when it finishes again', () => {
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'done', since: 700 });
+    expect(c.tab(1)!.unseen).toBe(true);
+    c.sawTab(1);
+    expect(c.tab(1)!.unseen).toBe(false);
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'done', since: 900 });
+    expect(c.tab(1)!.unseen).toBe(true);
+    pc.say({ type: 'exited', session_id: 2, exit_code: 1, killed: false });
+    expect(c.tab(2)).toMatchObject({ mark: 'fail', alive: false, exitCode: 1 });
+  });
+
+  it("takes every one of the PC's messages without failing", () => {
+    for (const f of serverMsgs as Array<{ name: string; json: object }>) expect(() => pc.say(f.json), f.name).not.toThrow();
+  });
+});
+
+describe('the live screen', () => {
+  it('keeps rows by their numbers, acknowledges each picture, and keeps what scrolled by', () => {
+    c.view(1);
+    pc.sent = [];
+    pc.say(view(1, 1, ['a', 'b']));
+    pc.say({ type: 'view', session_id: 1, seq: 2, cols: 60, rows: 2, top: 1, styles: [[2, null, 1]], changed: [{ at: 2, runs: [[1, 1, 0, 'c']], wrapped: true }], cursor: [2, 1] });
+    expect(pc.take('view_ack').map((m) => m.seq)).toEqual([1, 2]);
+    expect([...c.screen!.lines.keys()]).toEqual([0, 1, 2]);
+    expect(c.shown()[1]).toEqual({ wrapped: true, runs: [{ col: 1, cells: 1, style: [2, null, 1], text: 'c' }] });
+    pc.say({ type: 'view', session_id: 9, seq: 5, cols: 1, rows: 1, top: 0, changed: [] });
+    expect(pc.take('view_ack')).toMatchObject([{ session_id: 9, seq: 5 }]);
+    expect(c.screen!.id).toBe(1);
+  });
+});
+
+describe('answering', () => {
+  it('moves to the choice, sees it marked, and only then sends Enter, each with what was read', () => {
+    ask();
+    c.pick(1, 1, c.menu()!);
+    const [move] = pc.take('remote_input');
+    expect(move.items).toEqual([{ kind: 'key', name: 'down' }]);
+    expect(move.guard.rows).toEqual([{ row: 0, text: 'Run npm install?' }, { row: 1, text: '❯ 1. Yes' }, { row: 2, text: '  2. No' }]);
+    pc.say({ type: 'remote_input_ok', id: move.id });
+    pc.pass(500);
+    expect(pc.take('remote_input'), 'Enter before the screen showed the mark there').toEqual([]);
+    pc.say(view(1, 2, ['Run npm install?', '  1. Yes', '❯ 2. No']));
+    pc.pass(100);
+    const [enter] = pc.take('remote_input');
+    expect(enter.items).toEqual([{ kind: 'key', name: 'enter' }]);
+    expect(enter.guard.rows[2]).toEqual({ row: 2, text: '❯ 2. No' });
+    pc.say({ type: 'remote_input_ok', id: enter.id });
+    expect([c.picking, pc.said]).toEqual([null, ['Sent: No']]);
+  });
+
+  it('sends nothing more once the question has changed, here or on the PC', () => {
+    ask();
+    const read = c.menu()!;
+    pc.say(view(1, 2, ['Run rm -r?', '❯ 1. Yes', '  2. No']));
+    c.pick(1, 0, read);
+    expect([pc.take('remote_input'), pc.said]).toEqual([[], ['The question changed. Read it again.']]);
+    c.pick(1, 0, c.menu()!);
+    const [enter] = pc.take('remote_input');
+    pc.say({ type: 'remote_input_refused', id: enter.id, reason: 'changed' });
+    expect([c.picking, pc.take('remote_input'), pc.said.length]).toEqual([null, [], 2]);
+  });
+
+  it('gives up, saying so, when the mark never moves', () => {
+    ask();
+    c.pick(1, 1, c.menu()!);
+    pc.say({ type: 'remote_input_ok', id: pc.take('remote_input')[0].id });
+    pc.pass(6000);
+    expect([c.picking, pc.take('remote_input'), pc.said]).toEqual([null, [], ["The mark didn't move there. Use the keys."]]);
+  });
+});
+
+describe('sending text', () => {
+  it('is one paste with Enter, never into a question; the draft goes once the PC has it', () => {
+    c.drafts.set(1, 'fix it');
+    expect(c.sendText(1, 'fix it')).toBe(true);
+    expect(c.sendText(1, 'fix it'), 'a second tap while it is on its way').toBe(false);
+    const [m] = pc.take('remote_input');
+    expect(m).toMatchObject({ session_id: 1, items: [{ kind: 'paste', text: 'fix it', enter: true }], guard: { not_asking: true } });
+    pc.say({ type: 'remote_input_ok', id: m.id });
+    expect([c.pending, c.drafts.get(1)]).toEqual([null, '']);
+  });
+
+  it('gives the text back when refused, and asks before running several lines', () => {
+    const lines: string[] = [];
+    c.onLines = (_, t) => lines.push(t);
+    c.sendText(1, 'x');
+    pc.say({ type: 'remote_input_refused', id: pc.take('remote_input')[0].id, reason: 'asking' });
+    expect([c.drafts.get(1), pc.said]).toEqual(['x', ['Not sent: it is asking something. Answer that first.']]);
+    c.sendText(2, 'a\nb');
+    pc.say({ type: 'remote_input_refused', id: pc.take('remote_input')[0].id, reason: 'lines' });
+    expect([lines, c.drafts.get(2), pc.said.length]).toEqual([['a\nb'], 'a\nb', 1]);
+    c.sendText(2, 'a\nb', { lines: true });
+    expect(pc.take('remote_input')[0].items[0].lines).toBe(true);
+  });
+
+  it('after a drop is back in its box, said to be in doubt, and never sent by itself', () => {
+    c.sendText(1, 'run it');
+    c.key(1, 'enter');
+    pc.drop();
+    expect([c.conn, c.drafts.get(1), c.unsure, c.pending]).toEqual(['lost', 'run it', 1, null]);
+    expect(c.sendText(1, 'run it')).toBe(false);
+    pc.sent = [];
+    c.attach(pc.transport());
+    pc.say(welcome);
+    pc.pass(20_000);
+    expect(c.live).toBe(true);
+    expect(pc.take('remote_input')).toEqual([]);
+  });
+
+  it('never moves to another tab that has taken the same number', () => {
+    pc.say({ type: 'sessions', sessions: [session(1, { key: 'a' }), session(2, { key: 'b' })] });
+    c.drafts.set(1, 'for a');
+    c.drafts.set(2, 'for b');
+    pc.drop();
+    c.attach(pc.transport());
+    pc.say(welcome);
+    pc.say({ type: 'sessions', sessions: [session(1, { key: 'c' }), session(2, { key: 'b' })] });
+    expect([c.drafts.get(1), c.drafts.get(2)]).toEqual([undefined, 'for b']);
+  });
+
+  it('is in doubt too when the PC never answers', () => {
+    c.sendText(1, 'run it');
+    pc.say({ type: 'pong' });
+    pc.pass(10_000);
+    expect([c.pending, c.unsure, c.drafts.get(1)]).toEqual([null, 1, 'run it']);
+  });
+
+  it('typed directly goes as characters, a line end as Enter', () => {
+    c.type(2, 'ls\n');
+    expect(pc.take('remote_input')[0].items).toEqual([{ kind: 'text', text: 'ls' }, { kind: 'key', name: 'enter' }]);
+  });
+});
+
+describe('the connection', () => {
+  it('closes itself when the PC stops answering, and picks the open tab up again', () => {
+    c.view(1, 400);
+    pc.pass(25_000);
+    expect(pc.take('ping')).toHaveLength(1);
+    pc.pass(9_999);
+    expect(pc.closed).toBe(false);
+    pc.pass(1);
+    expect([pc.closed, c.conn]).toEqual([true, 'lost']);
+    expect(c.asOf).not.toBeNull();
+    pc.sent = [];
+    c.attach(pc.transport());
+    pc.say(welcome);
+    expect(pc.take('view_open')).toEqual([{ type: 'view_open', session_id: 1, lines: 400 }]);
+  });
+
+  it('waits behind the PIN and asks for everything again once past it', () => {
+    pc.say({ type: 'remote_locked', tries: 5 });
+    expect([c.locked, c.live]).toEqual([5, false]);
+    expect(c.sendText(1, 'x')).toBe(false);
+    pc.sent = [];
+    c.unlock('481516');
+    pc.say({ type: 'remote_locked', tries: 4 });
+    expect(c.locked).toBe(4);
+    pc.say({ type: 'remote_unlocked', pin: true });
+    expect([c.locked, c.live, c.pinSet]).toEqual([null, true, true]);
+    expect(pc.sent.map((m) => m.type)).toEqual(['remote_unlock', 'watch_workspace', 'watch_missions', 'watch_hooks', 'list', 'phone_push']);
+  });
+
+  it('says when Remote is off, the PC sleeps, or Kaava there is too old', () => {
+    pc.say({ type: 'remote_off' });
+    expect(c.conn).toBe('off');
+    pc.say({ type: 'pc', state: 'asleep', at: 5 });
+    expect(c.conn).toBe('asleep');
+    c.dropped('lost');
+    expect(c.conn, 'asleep stays the reason').toBe('asleep');
+    c.attach(pc.transport());
+    pc.say({ ...welcome, features: ['peek'] });
+    expect(c.conn).toBe('old');
+  });
+
+  it('fits a tab by itself only when nobody is at the PC', () => {
+    let fitted = 0;
+    c.ifAway(() => (fitted += 1));
+    pc.say({ type: 'pc_use', idle_ms: AWAY_MS - 1 });
+    c.ifAway(() => (fitted += 1));
+    pc.say({ type: 'pc_use', idle_ms: AWAY_MS });
+    expect(fitted).toBe(1);
+  });
+});

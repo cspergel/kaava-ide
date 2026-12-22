@@ -2177,4 +2177,7 @@ pub enum ServerMsg {
     RemoteLocked { tries: u8 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: the phones connected now, by name.
     RemotePhones { names: Vec<String> },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) To a phone: Kaava Remote is off here (`watch_workspace`'s answer
+    /// then), or has just been switched off.
+    RemoteOff,
 }

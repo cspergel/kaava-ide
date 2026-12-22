@@ -160,6 +160,8 @@ async fn a_phone_sees_a_tab_types_into_it_and_stops_a_flood() {
     while p.next(Instant::now() + Duration::from_millis(300)).await.is_some() {}
     pc.c.send(&ClientMsg::Input { session_id: pc.tab, data: "echo more\r".into() }).await;
     assert!(p.next(Instant::now() + Duration::from_secs(1)).await.is_none(), "a view after it was switched off");
+    p.c.send(&ClientMsg::WatchWorkspace).await;
+    p.expect("a word that it is off", |m| matches!(m, ServerMsg::RemoteOff)).await;
     p.open().await;
     p.expect("a refusal", |m| matches!(m, ServerMsg::ViewRefused { reason: RemoteRefusal::Off, .. })).await;
     p.c.send(&ClientMsg::SizeTake { session_id: pc.tab, cols: 49, rows: 30 }).await;

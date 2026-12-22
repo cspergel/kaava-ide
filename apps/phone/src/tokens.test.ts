@@ -33,7 +33,7 @@ describe("the phone's tokens", () => {
     expect(auto.has('--k-bg-canvas') && light.has('--k-bg-canvas') && !shared.has('--k-bg-canvas')).toBe(true);
     expect([...used].filter((n) => dark.has(n) && !light.has(n))).toEqual([]);
     expect([...used].filter((n) => dark.has(n) && !auto.has(n))).toEqual([]);
-    expect(html).toContain('<html lang="en" data-theme="auto">');
+    expect(html).toContain('<html lang="en" data-theme="dark">');
   });
 
   it('a made-up token is caught', () => {

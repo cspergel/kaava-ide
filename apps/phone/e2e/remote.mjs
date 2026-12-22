@@ -1,0 +1,362 @@
+// Kaava Remote, whole (docs/design/phone-remote/DESIGN.md, 15.2 and 15.3): the real supervisor, the real
+// bridge serving the built page, and headless Chrome as the phone, over the encrypted channel only. It
+// pairs with the typed code, then walks the six tasks, taps counted, with real PowerShell tabs and a
+// script that asks as Codex does (its state report and a numbered menu that reads keys).
+//
+//   node e2e/remote.mjs <folder with kaava-supervisor.exe and kaava-bridge.exe built with KAAVA_PHONE_WEB> [shots folder]
+//
+// It uses a scratch state folder and stops only what it started. Chrome can't show how iOS behaves.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const [bin, shots] = process.argv.slice(2);
+const CHROME = process.env.CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaava-remote-e2e-'));
+const state = path.join(dir, 'state');
+const work = path.join(dir, 'shop');
+fs.mkdirSync(state);
+fs.mkdirSync(work);
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const checks = {};
+let failed = 0;
+const check = (name, ok, more = '') => {
+  checks[name] = !!ok;
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !more ? '' : `: ${more}`}`);
+};
+
+// Asks as Codex does: its own state report (OSC 7501), a numbered menu, arrows and Enter.
+fs.writeFileSync(
+  path.join(work, 'ask.ps1'),
+  `param([string]$what = 'npm install zod@4 --save-exact')
+$e = [char]27; $m = [string][char]0x203A; $at = 0
+$opts = 'Yes, proceed (y)', "Yes, and don't ask again for commands that start with this one (p)", 'No, and tell Codex what to do differently (esc)'
+[Console]::Write("$e]7501;state=working:app=codex$e\\")
+Start-Sleep -Milliseconds 400
+[Console]::Write("$e[2J$e[H")
+function draw { [Console]::Write("$e[H  Would you like to run the following command?$e[K\`r\`n$e[K\`r\`n  $ $what$e[K\`r\`n$e[K\`r\`n"); for ($i = 0; $i -lt 3; $i++) { $p = if ($i -eq $script:at) { $m } else { ' ' }; [Console]::Write("$p $($i + 1). $($opts[$i])$e[K\`r\`n") }; [Console]::Write("$e[K\`r\`n  Press enter to confirm or esc to cancel$e[K") }
+draw
+[Console]::Write("$e]7501;state=blocked:app=codex$e\\")
+while ($true) { $k = [Console]::ReadKey($true); if ($k.Key -eq 'DownArrow') { $script:at = [Math]::Min(2, $script:at + 1) } elseif ($k.Key -eq 'UpArrow') { $script:at = [Math]::Max(0, $script:at - 1) } elseif ($k.Key -eq 'Enter') { break }; draw }
+Add-Content (Join-Path $PSScriptRoot 'picked.txt') "$what=$($at + 1)"
+[Console]::Write("$e[2J$e[Hpicked $($at + 1)\`r\`n$e]7501;state=working:app=codex$e\\")
+Start-Sleep -Milliseconds 700
+[Console]::Write("$e]7501;state=idle:app=codex$e\\")
+Start-Sleep -Seconds 600
+`,
+);
+
+const env = { ...process.env, KAAVA_STATE_DIR: state, KAAVA_TEST: '1' };
+for (const k of ['KAAVA_HOOK_PORT', 'KAAVA_HOOK_TOKEN', 'KAAVA_SESSION_ID']) delete env[k];
+const exe = path.join(bin, 'kaava-supervisor.exe');
+const sup = spawn(exe, ['run'], { env, stdio: 'ignore' });
+let chrome = null;
+const prof = path.join(dir, 'chrome');
+
+async function main() {
+  // ---- the PC's client ----
+  let ep = null;
+  for (let i = 0; i < 200 && !ep; i += 1) {
+    await wait(50);
+    try {
+      const e = JSON.parse(fs.readFileSync(path.join(state, 'supervisor.json'), 'utf8'));
+      if (e.pid === sup.pid) ep = e;
+    } catch {
+      /* not yet */
+    }
+  }
+  if (!ep) throw new Error('the supervisor did not start');
+  const pc = new WebSocket(`ws://127.0.0.1:${ep.port}`);
+  pc.binaryType = 'arraybuffer';
+  const heard = [];
+  pc.onmessage = (e) => typeof e.data === 'string' && heard.push(JSON.parse(e.data));
+  await new Promise((r) => (pc.onopen = r));
+  const say = (m) => pc.send(JSON.stringify(m));
+  const hear = async (f, ms = 15000) => {
+    for (let t = 0; t < ms; t += 25) {
+      const i = heard.findIndex(f);
+      if (i >= 0) return heard.splice(i, 1)[0];
+      await wait(25);
+    }
+    throw new Error(`the PC never heard ${f}`);
+  };
+  say({ type: 'hello', token: ep.token });
+  await hear((m) => m.type === 'welcome');
+  const shell = async (run) => {
+    say({ type: 'spawn', program: 'shell', cwd: work, cols: 120, rows: 30 });
+    const id = (await hear((m) => m.type === 'spawned')).session.session_id;
+    await wait(1500);
+    say({ type: 'input', session_id: id, data: "function prompt { 'PS shop> ' }; cls\r" });
+    if (run) {
+      await wait(400);
+      say({ type: 'input', session_id: id, data: `${run}\r` });
+    }
+    return id;
+  };
+  const [plainTab, asking, other] = [await shell(), await shell('.\\ask.ps1'), await shell()];
+  const names = [[plainTab, 'dev server'], [asking, 'Checkout form'], [other, 'import']];
+  say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }] });
+  say({ type: 'set_setting', key: 'phone_remote', value: 'on' });
+  say({ type: 'set_setting', key: 'phone', value: 'on' });
+  let offer = null;
+  for (let i = 0; i < 60 && !offer; i += 1) {
+    say({ type: 'pair_start' });
+    const m = await hear((x) => x.type === 'pair_offer' || x.type === 'pair_refused');
+    if (m.type === 'pair_offer' && m.port) offer = m;
+    else await wait(250);
+  }
+  if (!offer) throw new Error('no pairing offer');
+
+  // ---- the phone ----
+  chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${prof}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const ws = await new Promise((r) => {
+    let b = '';
+    chrome.stderr.on('data', (d) => {
+      b += d;
+      const m = /ws:\/\/\S+/.exec(b);
+      if (m) r(m[0]);
+    });
+  });
+  const page = (await (await fetch(`http://${new URL(ws).host}/json`)).json()).find((x) => x.type === 'page');
+  const s = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r) => (s.onopen = r));
+  let n = 0;
+  const waits = {};
+  const errors = [];
+  s.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id) waits[m.id]?.(m.result ?? m.error);
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+  };
+  const c = (method, params = {}) =>
+    new Promise((r) => {
+      n += 1;
+      waits[n] = r;
+      s.send(JSON.stringify({ id: n, method, params }));
+    });
+  for (const d of ['Runtime.enable', 'Page.enable', 'Log.enable', 'Network.enable']) await c(d);
+  await c('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1' });
+  const metrics = (width, height) => c('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+  await metrics(390, 797);
+  await c('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await c('Page.navigate', { url: `http://127.0.0.1:${offer.port}/` });
+  const ev = async (x) => {
+    const r = await c('Runtime.evaluate', { expression: `(() => { ${x} })()`, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`${x}: ${r.exceptionDetails.exception?.description}`);
+    return r.result?.value;
+  };
+  const text = (sel = '#remote') => ev(`return [...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.offsetParent || e.id === 'remote').map((e) => e.innerText).join('\\n')`);
+  const until = async (what, x, ms = 15000) => {
+    for (let t = 0; t < ms; t += 50) {
+      if (await ev(`return !!(${x})`)) return true;
+      await wait(50);
+    }
+    console.log(`     never ${what}; the page says:\n${(await text()).split('\n').map((l) => `       ${l}`).join('\n')}`);
+    return false;
+  };
+  let taps = 0;
+  /** A touch on the visible element `sel` whose words include `words`. */
+  const tap = async (sel, words = '') => {
+    const p = await ev(`const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.offsetParent && !e.disabled && e.innerText.includes(${JSON.stringify(words)})); if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    if (!p) throw new Error(`nothing to tap: ${sel} ${words}\n${await text()}`);
+    taps += 1;
+    await c('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p[0], y: p[1] }] });
+    await c('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await wait(80);
+  };
+  const type = (t) => c('Input.insertText', { text: t });
+  const shot = async (name) => {
+    if (!shots) return;
+    await wait(250);
+    fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await c('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  };
+  const shows = (t) => `document.querySelector('.grid')?.innerText.replace(/\\u00a0/g, ' ').includes(${JSON.stringify(t)})`;
+  const row = (name) => tap('.proj .row', name);
+
+  // First run: an iPhone's Safari is told to install first; it may go on without alerts.
+  check('safari_is_told_to_install_first', await until('the install step', `document.body.innerText.includes('Put Kaava on your Home Screen first')`));
+  await shot('01-install');
+  await tap('button', 'Use it here');
+  await until('the code step', `document.querySelector('#pcode')`);
+  await tap('#pcode');
+  await type(offer.code.toLowerCase());
+  await tap('button', 'Pair');
+  const pending = await hear((m) => m.type === 'pair_pending');
+  check('the_same_six_digits', await until('the digits', `document.body.innerText.replace(/\\s/g, '').includes('${pending.sas}')`));
+  await shot('02-digits');
+  say({ type: 'pair_confirm', offer_id: pending.offer_id, name: 'Test iPhone' });
+  check('the_pin_is_offered', await until('the PIN step', `document.body.innerText.includes('Choose a PIN')`));
+  await shot('03-pin');
+  await tap('button', 'Not now');
+  const phones = await hear((m) => m.type === 'remote_phones' && m.names.length === 1);
+  check('the_pc_is_told_who_is_there', phones.names[0] === 'Test iPhone', JSON.stringify(phones));
+
+  // Home.
+  check('home_has_the_pcs_names', await until('the names', `['shop', 'dev server', 'Checkout form', 'import'].every((x) => document.querySelector('.hbody')?.innerText.includes(x))`));
+  check('what_asks_is_first', await until('Needs you', `document.querySelector('.asks')?.innerText.includes('Checkout form')`));
+  await shot('04-home');
+
+  // (a) Answer a question: from Home here, one tap to the tab (as an alert's tap opens it) and one to answer.
+  taps = 0;
+  await tap('.hfoot .btn', 'Answer');
+  check('the_question_is_read', await until('the card', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.qt').innerText.includes('npm install zod@4')`));
+  await shot('05-question');
+  await wait(600);
+  await tap('.ch', "don't ask again");
+  await until('the answer', shows('picked'), 8000);
+  check('a_answered_with_the_choice_tapped', fs.existsSync(path.join(work, 'picked.txt')) && fs.readFileSync(path.join(work, 'picked.txt'), 'utf8').trim() === 'npm install zod@4 --save-exact=2', fs.existsSync(path.join(work, 'picked.txt')) ? fs.readFileSync(path.join(work, 'picked.txt'), 'utf8') : 'nothing picked');
+  check('a_two_taps', taps === 2, String(taps));
+  await shot('06-answered');
+
+  // (c) A line to the right tab.
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  taps = 0;
+  await row('dev server');
+  await until('its screen', shows('PS shop>'));
+  await tap('#say');
+  await type('echo (“phone” + "-one")');
+  await wait(500); // Send counts only half a second after a tab opens
+  await tap('.send');
+  check('c_the_line_ran_with_plain_quotes', await until('the output', shows('phone-one')), await text('.grid'));
+  check('c_three_taps', taps === 3, String(taps));
+  check('the_box_is_empty_again', (await ev(`return document.querySelector('#say').value`)) === '');
+  await shot('07-shell');
+
+  // Its size: the phone's, and the PC told; then the PC's again when it is used there.
+  heard.length = 0;
+  await tap('.back.opt');
+  await tap('.opts button', 'Phone size');
+  const sized = await hear((m) => m.type === 'sized' || (m.type === 'error'), 3000).catch(() => null);
+  check('the_phone_fits_the_tab', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`), JSON.stringify(sized));
+  await shot('08-fitted');
+  say({ type: 'size_release', session_id: plainTab });
+  check('used_at_the_pc_it_is_wide_again', await until('the PC width', `document.querySelector('.pill.l')?.innerText.includes('Fit to phone')`));
+  await shot('09-pc-width');
+
+  // (d) A flood, stopped.
+  say({ type: 'input', session_id: other, data: '$i = 0; while ($true) { $i++; "flood $i " + ("x" * 60) }\r' });
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  taps = 0;
+  await row('import');
+  check('a_flood_is_said', await until('the flood', `document.querySelector('.noteat')?.innerText.includes('Printing fast')`));
+  await shot('10-flood');
+  await tap('.keys button', 'Ctrl C');
+  check('d_the_flood_stops', await until('the prompt', `/PS shop>\\s*$/.test(document.querySelector('.grid').innerText.replace(/\\u00a0/g, ' ').trimEnd()) && !document.querySelector('.noteat').innerText`));
+  check('d_two_taps', taps === 2, String(taps));
+
+  // (e) A new shell in a project, and a command in it.
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  taps = 0;
+  await tap('.proj .ib');
+  await tap('.kind .btn', 'Shell');
+  check('e_the_box_is_ready_in_the_tap', (await ev(`return document.activeElement?.id`)) === 'say');
+  await type('echo from-the-phone');
+  check('e_the_tab_started', await until('its prompt', `!document.querySelector('.send').disabled && document.querySelector('.grid').innerText.includes('>')`));
+  const started = await hear((m) => m.type === 'remote_started');
+  check('e_the_pc_hears_of_it', started.project === 'p1');
+  await wait(1200);
+  await tap('.send');
+  check('e_its_command_ran', await until('the output', `(document.querySelector('.grid').innerText.match(/from-the-phone/g) ?? []).length >= 2`));
+  check('e_three_taps', taps === 3, String(taps));
+  await shot('11-new-shell');
+  await tap('.back.opt');
+  await tap('.btn', 'Close tab');
+  await tap('.btn.bad', 'Close');
+  check('closed_and_back_home', await until('Home', `document.querySelector('.hbody')`));
+  await hear((m) => m.type === 'remote_closed');
+
+  // (f) The connection drops mid-typing: the text stays, nothing is sent by itself, then Send works.
+  await row('dev server');
+  await until('its screen', shows('PS shop>'));
+  await tap('#say');
+  await type('echo after-the-drop');
+  await c('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+  // The PC restarts its bridge: every phone's connection ends.
+  say({ type: 'set_setting', key: 'phone', value: 'off' });
+  check('f_the_drop_is_said', await until('the strip', `document.querySelector('.strip')?.innerText.includes("Can't reach the PC")`, 45000));
+  check('f_send_is_off_and_the_text_kept', await ev(`return document.querySelector('.send').disabled && document.querySelector('#say').value === 'echo after-the-drop'`));
+  await shot('12-lost');
+  say({ type: 'set_setting', key: 'phone', value: 'on' });
+  await c('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  check('f_back_by_itself', await until('the connection', `!document.querySelector('.strip') && !document.querySelector('.send').disabled`, 45000));
+  await wait(500);
+  check('f_nothing_went_by_itself', !(await ev(`return ${shows('after-the-drop')}`)));
+  taps = 0;
+  await tap('.send');
+  check('f_then_send_works', (await until('the output', shows('after-the-drop'))) && taps === 1);
+
+  // The question changes under the finger: nothing is answered.
+  say({ type: 'input', session_id: plainTab, data: '.\\ask.ps1 "rm -r build"\r' });
+  check('a_question_opens_its_card_where_you_are', await until('the card', `document.querySelector('.qt')?.innerText.includes('rm -r build')`));
+  await wait(600);
+
+  // Sizes: nothing under 44 px, nothing over the edge, on each phone and turned sideways.
+  const audit = () => ev(`const bad = []; for (const e of document.querySelectorAll('#remote button, #remote textarea, #remote input')) { if (!e.offsetParent) continue; const r = e.getBoundingClientRect(); if (r.width < 43.9 || r.height < 43.9) bad.push((e.getAttribute('aria-label') || e.innerText || e.id) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); } const over = document.documentElement.scrollWidth - innerWidth; if (over > 0) bad.push('over the edge by ' + over); return bad.join('; ')`);
+  for (const [w, hgt, name] of [[375, 667, 'small'], [430, 932, 'large'], [844, 390, 'sideways'], [390, 797, 'usual']]) {
+    await metrics(w, hgt);
+    await wait(700);
+    const a = await audit();
+    check(`targets_and_edges_question_${name}`, a === '', a);
+    await shot(`13-question-${name}`);
+  }
+  await tap('.plain');
+  for (const [w, hgt, name] of [[375, 667, 'small'], [844, 390, 'sideways'], [390, 797, 'usual']]) {
+    await metrics(w, hgt);
+    await wait(700);
+    const a = await audit();
+    check(`targets_and_edges_keys_${name}`, a === '', a);
+    await shot(`14-keys-${name}`);
+  }
+  check('send_is_off_while_it_asks', await ev(`return document.querySelector('.send').disabled`));
+  await tap('.noteat button', 'Show');
+  await wait(700);
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  await tap('.hhead .ib');
+  await until('Settings', `document.body.innerText.includes('Ask for a PIN')`);
+  const a = await audit();
+  check('targets_and_edges_settings', a === '', a);
+  await shot('15-settings');
+
+  // The PIN: set, then asked of the phone once it has been away... by a supervisor that never saw it.
+  await tap('.li', 'Ask for a PIN');
+  for (let k = 0; k < 2; k += 1) {
+    for (const d of '481516') await tap('.pad button', d);
+    await wait(300);
+  }
+  check('the_pin_is_set', await until('Settings again', `[...document.querySelectorAll('[role=switch]')].some((e) => e.innerText.includes('PIN') && e.getAttribute('aria-checked') === 'true')`));
+
+  // Switched off at the PC: the phone says so.
+  say({ type: 'set_setting', key: 'phone_remote', value: 'off' });
+  check('off_is_said', await until('the word', `document.body.innerText.includes('Kaava Remote is off on')`));
+  await shot('16-off');
+  check('no_errors_on_the_page', errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|WebSocket|ERR_CONNECTION/.test(e)).length === 0, errors.join('\n'));
+  pc.close();
+  s.close();
+}
+
+try {
+  await main();
+} catch (e) {
+  failed += 1;
+  console.log(`FAIL ${e.stack}`);
+}
+chrome?.kill();
+spawnSync(exe, ['stop'], { env, stdio: 'ignore', timeout: 15000 });
+await wait(800);
+if (sup.exitCode === null) sup.kill();
+await wait(500);
+try {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+} catch (e) {
+  console.log(`left behind: ${dir} (${e.code})`);
+}
+console.log(`${Object.values(checks).filter(Boolean).length} of ${Object.keys(checks).length} checks passed`);
+process.exit(failed === 0 ? 0 : 1);

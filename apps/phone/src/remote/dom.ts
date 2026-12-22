@@ -1,0 +1,152 @@
+// Small DOM pieces for Kaava Remote. Nothing here takes HTML from outside: text is always a text node
+// (what a terminal prints is never markup), and the only markup is this file's own icons.
+import { inline, markdown, type Inline, type Row, type Style } from './text';
+import type { Mark } from './client';
+
+type Child = Node | string | null | undefined | false;
+type Attrs = Record<string, string | number | boolean | null | undefined | ((e: any) => void)>;
+
+/** `h('button.btn.gold', { onclick }, 'Send')`: classes in the tag, `on…` as listeners. */
+export function h(tag: string, attrs: Attrs | null = null, ...children: Child[]): HTMLElement {
+  const [name, ...classes] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (classes.length > 0) el.className = classes.join(' ');
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v !== null && v !== undefined) el.setAttribute(k, String(v));
+  }
+  el.append(...children.filter((c): c is Node | string => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+/** Puts `children` in `el` in place of what it held, unless `key` says nothing changed. */
+export function fill(el: HTMLElement, key: string, children: () => Child[]): boolean {
+  if (el.dataset.k === key) return false;
+  el.dataset.k = key;
+  el.replaceChildren(...children().filter((c): c is Node | string => c !== null && c !== undefined && c !== false));
+  return true;
+}
+
+const NS = 'http://www.w3.org/2000/svg';
+function svg(size: number, box: number, body: string, cls = ''): SVGElement {
+  const s = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: `0 0 ${box} ${box}`, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, String(v));
+  if (cls) s.setAttribute('class', cls);
+  s.innerHTML = body;
+  return s;
+}
+const ICONS = {
+  back: [26, '<path d="M15 4l-8 8 8 8"/>'],
+  plus: [22, '<path d="M12 5v14M5 12h14"/>'],
+  x: [22, '<path d="M6 6l12 12M18 6L6 18"/>'],
+  up: [24, '<path d="M12 19V5M5 12l7-7 7 7"/>'],
+  down: [18, '<path d="M12 5v14M5 12l7 7 7-7"/>'],
+  dots: [22, '<g fill="currentColor"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></g>'],
+  keys: [25, '<rect x="2.5" y="6" width="19" height="12.5" rx="2.5"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/>'],
+  gear: [24, '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'],
+  fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
+} as const;
+export const icon = (k: keyof typeof ICONS): SVGElement => svg(ICONS[k][0], 24, ICONS[k][1]);
+
+/** A state's own shape: never colour alone, and its word is always beside it. */
+const MARKS: Record<Mark, string> = {
+  need: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor" stroke="none"/>',
+  work: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>',
+  done: '<path d="M2.5 8.5l3.6 3.7L13.5 4"/>',
+  fail: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+  idle: '<circle cx="8" cy="8" r="5.5"/>',
+};
+export const mark = (m: Mark): SVGElement => svg(16, 16, MARKS[m], `g c-${m}`);
+
+// ---- a terminal's row ----
+
+const SIXTEEN = ['#1b1e27', '#ff6b6b', '#34e39c', '#e8c25e', '#5aaef5', '#b48cf2', '#5ee0e6', '#e6dfcf', '#8e99af', '#ff8f8f', '#6cf0b8', '#f5d98a', '#8cc8ff', '#cbaeff', '#93eef2', '#ffffff'];
+const hex = (n: number): string => n.toString(16).padStart(2, '0');
+export function colour(c: string | number | null): string | null {
+  if (typeof c !== 'number') return c !== null && /^#[0-9a-f]{6}$/i.test(c) ? c : null;
+  if (c < 16) return SIXTEEN[c] ?? null;
+  if (c > 255) return null;
+  if (c >= 232) return `#${hex(8 + (c - 232) * 10).repeat(3)}`;
+  const step = (n: number): string => hex(n === 0 ? 0 : 55 + n * 40);
+  const n = c - 16;
+  return `#${step(Math.floor(n / 36))}${step(Math.floor(n / 6) % 6)}${step(n % 6)}`;
+}
+function dress(el: HTMLElement, [fg, bg, attrs]: Style): void {
+  const has = (bit: number): boolean => (attrs & bit) !== 0;
+  let f = colour(fg);
+  let b = colour(bg);
+  if (has(16)) [f, b] = [b ?? 'var(--term)', f ?? 'var(--ink)'];
+  if (f) el.style.color = f;
+  if (b) el.style.background = b;
+  if (has(1)) el.style.fontWeight = '700';
+  if (has(2)) el.style.opacity = '.72';
+  if (has(4)) el.style.fontStyle = 'italic';
+  if (has(8) || has(32)) el.style.textDecoration = `${has(8) ? 'underline' : ''} ${has(32) ? 'line-through' : ''}`.trim();
+  if (has(64)) el.style.visibility = 'hidden';
+}
+
+const URL_RE = /https?:\/\/[^\s<>"'()]*[^\s<>"'().,;:!?]/g;
+/** One row on the grid, `cell` px a column. Characters the font may draw wider get whole cells. */
+export function rowEl(r: Row, cell: number): HTMLElement {
+  const el = h('div.r');
+  let at = 0;
+  for (const run of r.runs) {
+    if (run.col > at) el.append(' '.repeat(run.col - at));
+    const span = h('span');
+    dress(span, run.style);
+    const plain = /^[\x20-\x7e]*$/.test(run.text);
+    if (plain) {
+      let from = 0;
+      for (const m of run.text.matchAll(URL_RE)) {
+        span.append(run.text.slice(from, m.index), h('a', { href: m[0], 'data-url': m[0] }, m[0]));
+        from = m.index + m[0].length;
+      }
+      span.append(run.text.slice(from));
+    } else {
+      span.className = 'x';
+      const chars = [...new Intl.Segmenter().segment(run.text)].map((s) => s.segment);
+      // One width for all of them when it comes out whole, else the run as one box.
+      if (run.cells === chars.length) for (const c of chars) /^[\x20-\x7e]$/.test(c) ? span.append(c) : span.append(box(c, cell));
+      else if (run.cells === chars.length * 2) for (const c of chars) span.append(box(c, cell * 2));
+      else span.append(box(run.text, run.cells * cell));
+    }
+    el.append(span);
+    at = run.col + run.cells;
+  }
+  if (r.runs.length === 0) el.append(' ');
+  return el;
+}
+function box(text: string, width: number): HTMLElement {
+  const b = h('span.x1', null, text);
+  b.style.width = `${width.toFixed(2)}px`;
+  return b;
+}
+
+// ---- text ----
+
+function inlineEls(parts: Inline[]): Node[] {
+  return parts.map((p) => (p.kind === 'code' ? h('code', null, p.text) : p.kind === 'bold' ? h('b', null, p.text) : p.kind === 'link' ? h('a', { href: p.url, 'data-url': p.url }, p.text) : document.createTextNode(p.text)));
+}
+export function answerEl(md: string): HTMLElement {
+  const el = h('div.rans');
+  for (const b of markdown(md)) {
+    if (b.kind === 'pre') el.append(h('pre', { tabindex: 0 }, b.text));
+    else if ('items' in b) el.append(h(b.kind, null, ...b.items.map((i) => h('li', null, ...inlineEls(i)))));
+    else el.append(h(b.kind === 'heading' ? 'h3' : 'p', null, ...inlineEls(b.inline)));
+  }
+  return el;
+}
+export const inlineText = (t: string): Node[] => inlineEls(inline(t));
+
+/** A screen's text, wrapped: each line keeps its indent and hangs under its bullet. */
+export function hanging(t: string): HTMLElement[] {
+  return t.split('\n').map((l) => {
+    const m = /^(\s*)([●•⎿└>$✻*-]\s+)?/.exec(l)!;
+    const k = (m[2] ?? '').length;
+    const el = h('div', null, l.slice(m[1].length) || ' ');
+    el.style.paddingLeft = `${m[1].length + k}ch`;
+    el.style.textIndent = `-${k}ch`;
+    return el;
+  });
+}

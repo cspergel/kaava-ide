@@ -137,7 +137,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
-        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } => true,
+        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
         // Who is connected: the desktop's to show.
         M::RemotePhones { .. } => false,
         // Missions, asked for with `watch_missions`: only while Kaava Remote is on.
@@ -256,6 +256,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
 
 /// The features the phone is told of: the supervisor's that the bridge forwards something of.
 pub const PHONE_FEATURES: &[&str] = &[
+    kaava_ipc::FEATURE_PHONE_REMOTE,
     "signals",
     "persist",
     "agent_link",
@@ -662,6 +663,8 @@ mod tests {
     fn only_the_plans_messages_reach_the_phone_and_errors_say_a_fixed_reason() {
         let mut r = relay();
         assert!(r.from_supervisor(ServerMsg::Welcome { supervisor_version: "0".into(), features: vec![] }).is_empty());
+        // Kaava Remote's page asks for this one before anything else.
+        assert!(r.welcome("Desk", kaava_ipc::Transport::Tailscale, Some(&["phone_remote".into(), "attach_only".into()])).contains(r#""features":["phone_remote"]"#));
         assert!(r.from_supervisor(ServerMsg::Kitty { session_id: 2, flags: 1 }).is_empty());
         assert!(r.from_supervisor(ServerMsg::Flushed).is_empty());
         assert!(r.from_supervisor(ServerMsg::PushRefused { kind: kaava_ipc::PushKind::Ntfy, message: "x".into() }).is_empty());

@@ -4,9 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import bridgeMsgs from '../../../crates/kaava-ipc/fixtures/bridge_msgs.json';
 import pushFixtures from '../../../crates/kaava-ipc/fixtures/phone_push_msgs.json';
-import { parsePushPayload } from './alerts';
 
 const SOURCE = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 const ORIGIN = 'https://desk.tail1234.ts.net';
@@ -102,81 +100,16 @@ describe("the service worker's alerts", () => {
   });
 });
 
-// Phone approvals, the Claude path (the ACP plan's §2.7, Task X9; gates PA1, PA2).
-describe("the service worker's Needs you: the tool in the words, the link never shown, a tap that opens it", () => {
-  const LINK = 'https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv?from=cli';
-  const linkCases = bridgeMsgs.remote_link_cases as Array<{ url: string; ok: boolean }>;
-
-  it("shows the PC's words exactly; the link is in the notification's data only, never in what is shown", async () => {
-    const w = pushWorker();
-    await w.push(w.text(JSON.stringify(payload('needs_you_permission'))));
-    expect(w.shown[0]).toEqual({ title: 'Kaava', options: { body: 'App · S03 needs you · Bash', tag: 'kaava-3', data: { session: 3, kind: 'permission', link: LINK } } });
-    expect(w.shown[0].title + w.shown[0].options.body).not.toContain('claude.ai');
-    await w.push(w.text(JSON.stringify(payload('needs_you_question'))));
-    expect(w.shown[1].options).toEqual({ body: 'App · S04 has a question', tag: 'kaava-4', data: { session: 4, kind: 'question', link: 'https://claude.ai/code/session_01AbC' } });
-    await w.push(w.text(JSON.stringify(payload('needs_you_dialog'))));
-    expect(w.shown[2].options.data).toEqual({ session: 5, kind: 'dialog' });
-  });
-
-  it('a hostile field is dropped (the same rule as alerts.ts parsePushPayload), the words still shown', async () => {
-    for (const h of pushFixtures.payload_hostile) {
+// Kaava Remote (docs/design/phone-remote, section 11): a question is answered in Kaava, whatever asks.
+describe("the service worker's Needs you", () => {
+  it('opens Kaava at that tab, never Claude: a link in the payload is neither kept nor opened', async () => {
+    for (const name of ['needs_you_permission', 'needs_you_question', 'needs_you_dialog']) {
       const w = pushWorker();
-      await w.push(w.text(JSON.stringify(h.json)));
-      const want: Record<string, unknown> = { session: 3 };
-      if (h.kind !== null) want.kind = h.kind;
-      if (h.link !== null) want.link = h.link;
-      expect([h.why, w.shown[0].options.data]).toEqual([h.why, want]);
-      expect([h.why, w.shown[0].options.body]).toEqual([h.why, h.json.body]);
-      const p = parsePushPayload(h.json);
-      expect([h.why, p?.tool ?? null, p?.kind ?? null, p?.link ?? null]).toEqual([h.why, h.tool, h.kind, h.link]);
-    }
-  });
-
-  it("PA2: each of bridge.rs's link fixtures: the worker opens only a good one; a bad one opens the session view", async () => {
-    expect(linkCases.some((c) => c.ok) && linkCases.some((c) => !c.ok)).toBe(true);
-    for (const c of linkCases) {
-      const w = pushWorker();
-      await w.push(w.text(JSON.stringify({ title: 'Kaava', body: 'App · S03 needs you · Bash', session: 3, tool: 'Bash', kind: 'permission', link: c.url })));
+      const p = payload(name);
+      await w.push(w.text(JSON.stringify(p)));
+      expect(w.shown[0].options).toEqual({ body: p.body, tag: `kaava-${p.session}`, data: { session: p.session } });
       await w.click(w.shown[0]);
-      expect([c.url, w.opened]).toEqual([c.url, c.ok ? [c.url] : ['./#session=3&open=claude']]);
-      expect([c.url, parsePushPayload({ title: 'Kaava', body: 'x', session: 3, kind: 'permission', link: c.url })?.link ?? null]).toEqual([c.url, c.ok ? c.url : null]);
+      expect(w.opened).toEqual([`./#session=${p.session}`]);
     }
-  });
-
-  it("the link is checked again at the tap, whatever the notification's data says", async () => {
-    const w = pushWorker();
-    await w.click({ title: 'Kaava', options: { body: 'x', tag: 'kaava-3', data: { session: 3, kind: 'permission', link: 'https://claude.ai.example.com/code/s' } } });
-    await w.click({ title: 'Kaava', options: { body: 'x', tag: 'kaava-3', data: { session: 3, kind: 'nope', link: LINK } } });
-    expect(w.opened).toEqual(['./#session=3&open=claude', './#session=3']);
-  });
-
-  it('one tap, one window: the link alone, nothing else opened and no window told', async () => {
-    const w = pushWorker([`${ORIGIN}/`]);
-    await w.push(w.text(JSON.stringify(payload('needs_you_permission'))));
-    expect(await w.click(w.shown[0])).toBe(true);
-    expect(w.opened).toEqual([LINK]);
-    expect(w.clients[0].posted).toEqual([]);
-  });
-
-  it('where opening the link fails, the app opens at the session with Open in Claude first', async () => {
-    const w = pushWorker([], (u) => u.startsWith('https://claude.ai/'));
-    await w.push(w.text(JSON.stringify(payload('needs_you_permission'))));
-    await w.click(w.shown[0]);
-    expect(w.opened).toEqual([LINK, './#session=3&open=claude']);
-    const open = pushWorker([`${ORIGIN}/`], () => true);
-    await open.push(open.text(JSON.stringify(payload('needs_you_permission'))));
-    await open.click(open.shown[0]);
-    expect(open.clients[0].posted).toEqual([{ type: 'kaava-open', session: 3, claude: true }]);
-  });
-
-  it('a session with no link: the tap opens its view (which says Remote Control is off), never a guess', async () => {
-    const w = pushWorker();
-    await w.push(w.text(JSON.stringify(payload('needs_you_permission_no_link'))));
-    await w.click(w.shown[0]);
-    expect(w.opened).toEqual(['./#session=3&open=claude']);
-    // A Done is as before: the session, no Open in Claude first.
-    await w.push(w.text(JSON.stringify(payload('done'))));
-    await w.click(w.shown[1]);
-    expect(w.opened[1]).toBe('./#session=7');
   });
 });

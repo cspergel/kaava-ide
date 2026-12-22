@@ -94,5 +94,6 @@
   { "name": "remote_closed", "json": { "type": "remote_closed", "session_id": 3 } },
   { "name": "remote_unlocked", "json": { "type": "remote_unlocked", "pin": true } },
   { "name": "remote_locked", "json": { "type": "remote_locked", "tries": 5 } },
-  { "name": "remote_phones", "json": { "type": "remote_phones", "names": ["iPhone"] } }
+  { "name": "remote_phones", "json": { "type": "remote_phones", "names": ["iPhone"] } },
+  { "name": "remote_off", "json": { "type": "remote_off" } }
 ]

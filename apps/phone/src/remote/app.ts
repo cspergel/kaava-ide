@@ -1,0 +1,984 @@
+// Kaava Remote's views (docs/design/phone-remote/DESIGN.md; the prototype beside it): Home, a tab
+// (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
+// PIN. Everything shown comes from `Client`; everything done goes through it.
+import { AWAY_MS, HISTORY_MOST, refusalWords, type Client, type Key, type Kind, type Tab } from './client';
+import { answerEl, fill, h, hanging, icon, inlineText, mark, rowEl } from './dom';
+import { alertsOff, alertsOn, alertsPossible } from './alerts';
+import { pairViews } from './pair';
+import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
+import type { Link } from '../channel/run';
+
+export interface Env {
+  /** Opened from the Home Screen. */
+  installed: boolean;
+  ios: boolean;
+  camera: boolean;
+  kept: Storage | null;
+}
+type View = { v: 'home' } | { v: 'tab' } | { v: 'settings' } | { v: 'pin'; first: boolean };
+type SheetName = 'tabs' | 'new' | 'menu' | 'close' | 'quit' | 'link' | 'why' | 'lines';
+type Policy = 'auto' | 'pc' | 'phone';
+/** How a tab is shown; kept while the app runs. */
+interface Look {
+  view: 'read' | 'screen';
+  /** The question card put away for the keys. */
+  keysOnly: boolean;
+  more: boolean;
+  direct: boolean;
+  stick: boolean;
+  /** When a tap on this tab may first count (a tap meant for what was there before must not). */
+  armed: number;
+}
+
+const GRID: Array<[number, number]> = [[11, 15], [12, 17], [13, 18], [15, 21], [17, 24], [20, 28]];
+const READ = [15, 17, 19, 22, 25];
+const KEYS: Array<[Key, string, string]> = [['ctrl_c', 'Ctrl C', 'Control C, stop'], ['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['right', '→', 'Right'], ['enter', 'Enter', 'Enter']];
+const MORE: Array<[Key | string, string, string]> = [['y', 'y', 'y'], ['n', 'n', 'n'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'], ['4', '4', '4'], ['page_up', 'PgUp', 'Page up'], ['page_down', 'PgDn', 'Page down'], ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['backspace', '⌫', 'Backspace'], ['delete', 'Del', 'Delete'], ['shift_tab', '⇧Tab', 'Shift Tab'], ['ctrl_d', '^D', 'Control D'], ['ctrl_z', '^Z', 'Control Z'], ['ctrl_l', '^L', 'Control L'], ['ctrl_r', '^R', 'Control R'], ['ctrl_o', '^O', 'Control O']];
+const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
+const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
+const hhmm = (ms: number | null): string => (ms === null ? '' : new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+const ago = (ms: number): string => {
+  const m = Math.floor((Date.now() - ms) / 60_000);
+  return m < 1 ? 'now' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+};
+const stateWord = (t: Tab): string => (!t.alive ? 'Ended' : t.kind === 'shell' ? 'Shell' : t.state === null ? 'Starting' : WORD[t.mark]);
+const saying = (t: Tab): string => (!t.alive ? `${PROGRAM[t.kind]} · ended${t.exitCode ? ` with code ${t.exitCode}` : ''}` : t.mark === 'need' ? `${PROGRAM[t.kind]} ${t.label ?? 'is asking'}` : t.kind === 'shell' ? 'Shell' : `${PROGRAM[t.kind]} · ${stateWord(t)}`);
+const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { openWhenKnown(id: number): void } {
+  const get = (k: string, d: string): string => env.kept?.getItem(`kaava.remote.${k}`) ?? d;
+  const put = (k: string, v: string): void => env.kept?.setItem(`kaava.remote.${k}`, v);
+  let policy = get('size', 'auto') as Policy;
+  let gridStep = Number(get('grid', '2'));
+  let readStep = Number(get('read', '1'));
+
+  const view = h('div.view');
+  const toastAt = h('div');
+  const sheets = h('div');
+  const live = h('div.sr', { role: 'status', 'aria-live': 'polite' });
+  const probe = h('span.probe', { 'aria-hidden': 'true' }, 'M'.repeat(20));
+  const dyn = h('span.dyn', { 'aria-hidden': 'true' }, 'a');
+  app.replaceChildren(view, toastAt, sheets, live, probe, dyn);
+
+  // ---- where we are. Only Home to a screen is a history entry, pushed inside the tap; a sheet is none:
+  // Back closes it first. ----
+  let stack: View[] = [{ v: 'home' }];
+  let sheet: { name: SheetName; data?: string } | null = null;
+  let tabId = 0;
+  /** A tab being started: its view is open, its number not known yet. */
+  let starting: { req: string; kind: Kind; project: string } | null = null;
+  let wanted: number | null = null;
+  /** Counts the tab views opened: one that is only given its number is still the same view. */
+  let visit = 0;
+  const top = (): View => stack[stack.length - 1];
+  const looks = new Map<number, Look>();
+  const look = (): Look => {
+    let l = looks.get(tabId);
+    if (!l) looks.set(tabId, (l = { view: 'screen', keysOnly: false, more: false, direct: false, stick: true, armed: 0 }));
+    return l;
+  };
+  const push = (v: View): void => {
+    stack.push(v);
+    history.pushState({ kaava: 1 }, '');
+    draw(true);
+  };
+  const back = (): void => history.back();
+  addEventListener('popstate', () => {
+    if (sheet) {
+      sheet = null;
+      history.pushState({ kaava: 1 }, '');
+    } else if (stack.length > 1) {
+      const left = stack.pop()!;
+      if (left.v === 'tab') leave();
+    }
+    draw(true);
+  });
+  const leave = (): void => {
+    c.closeView();
+    tabId = 0;
+    starting = null;
+  };
+  const show = (name: SheetName, data?: string): void => {
+    sheet = { name, data };
+    drawSheet();
+  };
+  const shut = (): void => {
+    if (!sheet) return;
+    sheet = null;
+    drawSheet();
+  };
+
+  // ---- one line to say ----
+  let toastOff: ReturnType<typeof setTimeout> | null = null;
+  function say(words: string, act?: [string, () => void]): void {
+    if (toastOff) clearTimeout(toastOff);
+    toastAt.replaceChildren(h('div.toast', { role: 'status' }, h('span', null, words), act ? h('button', { type: 'button', onclick: () => (toastAt.replaceChildren(), act[1]()) }, act[0]) : null));
+    place();
+    toastOff = setTimeout(() => toastAt.replaceChildren(), act ? 9000 : 4200);
+  }
+  function place(): void {
+    const t = toastAt.firstElementChild as HTMLElement | null;
+    if (!t) return;
+    const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .hfoot')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
+    t.style.bottom = `${over ? app.getBoundingClientRect().bottom - over.getBoundingClientRect().top + 10 : 24}px`;
+  }
+  c.onSay = (w) => say(w, /^Sent: /.test(w) && c.needs().some((t) => t.id !== tabId) ? ['Next question', () => open(c.needs().find((t) => t.id !== tabId)!.id)] : undefined);
+
+  // ---- strips that say one true thing ----
+  function strip(): HTMLElement | null {
+    if (c.conn === 'live' || c.conn === 'off' || c.conn === 'old') return null;
+    if (c.conn === 'connecting') return h('div.strip.calm', { role: 'status' }, h('span', null, `Connecting to ${c.pcName}…`));
+    const since = c.asOf === null ? '' : ` since ${hhmm(c.asOf)}`;
+    return c.conn === 'asleep'
+      ? h('div.strip', { role: 'status' }, h('span', null, `PC asleep${since}. It can't be woken from here.`), h('button', { type: 'button', onclick: retry }, 'Try now'))
+      : h('div.strip', { role: 'status' }, h('span', null, `Can't reach the PC${since}. Trying again.`), h('button', { type: 'button', onclick: () => show('why') }, 'Why?'));
+  }
+  const retry = (): void => {
+    shut();
+    void link.start();
+  };
+
+  // ---- Home ----
+  function tabRow(t: Tab, sub: string, current = false): HTMLElement {
+    const when = t.since > 0 && (t.mark === 'need' || t.mark === 'work' || t.unseen) ? ago(t.since) : '';
+    return h('button.row', { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, mark(t.mark), h('span.t', null, h('span.n', null, t.name), h('span.d', null, sub)), h('span.w', null, when));
+  }
+  function home(): void {
+    let body = view.querySelector<HTMLElement>('.hbody');
+    if (!body) {
+      view.replaceChildren(
+        h('header.hhead', null, h('div.who', null, h('h1'), h('div.link')), h('button.ib', { type: 'button', 'aria-label': 'Settings', onclick: () => push({ v: 'settings' }) }, icon('gear'))),
+        h('div.off'),
+        (body = h('main.scroll.hbody')),
+        h('footer.hfoot'),
+      );
+    }
+    const q = (s: string): HTMLElement => view.querySelector<HTMLElement>(s)!;
+    q('h1').textContent = c.pcName;
+    fill(q('.link'), c.conn + c.asOf, () => [h('i'), c.conn === 'live' ? 'Live' : `${c.conn === 'connecting' ? 'Connecting' : c.conn === 'asleep' ? 'PC asleep' : 'Not connected'}${c.asOf === null ? '' : ` · showing ${hhmm(c.asOf)}`}`]);
+    q('.link').classList.toggle('bad', c.conn !== 'live');
+    fill(q('.off'), c.conn + c.asOf, () => [strip()]);
+    const projects = c.projects();
+    const needs = c.needs();
+    const fresh = c.tabs().filter((t) => t.unseen);
+    const key = JSON.stringify([projects, needs, fresh, c.live, Math.floor(Date.now() / 60_000)]);
+    body.classList.toggle('old', c.conn !== 'live');
+    fill(body, key, () => {
+      const out: HTMLElement[] = [];
+      if (needs.length > 0) out.push(h('h2.sec', null, 'Needs you'), h('div.asks', null, ...needs.map((t) => tabRow(t, `${t.project} · ${saying(t)}`))));
+      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished, not seen yet'), ...fresh.map((t) => tabRow(t, `${t.project} · ${saying(t)}`)));
+      for (const p of projects) {
+        const all = p.groups.flatMap((g) => g.tabs);
+        const n = (m: string): number => all.filter((t) => t.mark === m).length;
+        const words = [n('need') && `${n('need')} needs you`, n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ') || (all.length > 0 ? 'Idle' : 'No tabs');
+        out.push(
+          h(
+            'section.proj',
+            { 'aria-label': p.name },
+            h('div.phead', null, h('h2', null, p.name), h('span.pc', null, words), p.id && c.live ? h('button.ib', { type: 'button', 'aria-label': `New tab in ${p.name}`, onclick: () => show('new', p.id) }, icon('plus')) : null),
+            ...p.groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : p.groups.length > 1 ? h('h3.mis.none', null, 'No mission') : null, ...g.tabs.map((t) => tabRow(t, saying(t)))]),
+          ),
+        );
+      }
+      if (projects.length === 0) out.push(h('p.empty', null, c.conn === 'live' ? `No tabs open on ${c.pcName}.` : c.conn === 'connecting' ? 'Your tabs appear here once the PC answers.' : 'Nothing to show yet.'));
+      return out;
+    });
+    fill(q('.hfoot'), JSON.stringify([needs.map((t) => t.id), needs[0]?.name, c.live]), () => [
+      needs.length > 0 ? h('button.btn.need.grow', { type: 'button', onclick: () => open(c.needs()[0]?.id ?? needs[0].id) }, needs.length > 1 ? `Answer the first of ${needs.length}` : `Answer ${needs[0].name}`) : null,
+      h(`button.btn${needs.length > 0 ? '' : '.grow'}`, { type: 'button', disabled: !c.live, onclick: () => show('new') }, icon('plus'), 'New tab'),
+    ]);
+  }
+
+  // ---- a tab ----
+  function open(id: number): void {
+    const t = c.tab(id);
+    if (!t) return;
+    wanted = null;
+    if (tabId === id && top().v === 'tab') return;
+    tabId = id;
+    visit += 1;
+    starting = null;
+    const l = look();
+    Object.assign(l, { keysOnly: false, more: false, direct: false, stick: true, armed: Date.now() + 500 });
+    if (t.mark === 'done' && t.kind !== 'shell') l.view = 'read';
+    fitted = false;
+    c.view(id);
+    c.sawTab(id);
+    if (top().v === 'tab') draw(true);
+    else push({ v: 'tab' });
+    autoFit();
+  }
+  let fitted = false;
+  const land = (): boolean => app.classList.contains('land');
+  const q = <T extends HTMLElement>(s: string): T => view.querySelector<T>(s)!;
+  function cell(): number {
+    probe.style.font = `400 ${GRID[gridStep][0]}px/1 ${getComputedStyle(app).getPropertyValue('--mono')}`;
+    return probe.getBoundingClientRect().width / 20;
+  }
+  /** The grid this phone shows with its keyboard closed. */
+  function phoneSize(): [number, number] {
+    const mid = view.querySelector<HTMLElement>('.tmid');
+    const covered = fullH - app.clientHeight;
+    return [Math.max(20, Math.floor(((mid?.clientWidth ?? app.clientWidth) - 16) / cell())), Math.max(8, Math.floor(((mid?.clientHeight ?? app.clientHeight - 170) + Math.max(0, covered) - 16) / GRID[gridStep][1]))];
+  }
+  function fit(quiet = false): void {
+    fitted = true;
+    look().stick = true;
+    const [cols, rows] = phoneSize();
+    c.fit(tabId, cols, rows);
+    if (!quiet) say(`Fitted: ${cols} columns, on the PC too, until someone uses this tab there.`);
+  }
+  /** Once per visit, on Screen: when the setting says always, or nobody is at the PC. */
+  function autoFit(): void {
+    const id = tabId;
+    const ok = (): boolean => {
+      const t = c.tab(id);
+      return tabId === id && !fitted && top().v === 'tab' && look().view === 'screen' && !!t?.alive && t.mark !== 'need' && !c.screen?.phone;
+    };
+    if (!ok() || policy === 'pc') return;
+    if (policy === 'phone') fit(true);
+    else c.ifAway(() => ok() && fit(true));
+  }
+
+  let armedMenu: { key: string; menu: Menu } | null = null;
+  const rowEls = new Map<number, { row: Row; el: HTMLElement }>();
+  let drawnCell = 0;
+  let held = false;
+  let asked = false;
+
+  function tabView(): void {
+    const dock = h('div.dock');
+    const box = h('textarea', { rows: 1, id: 'say' }) as HTMLTextAreaElement;
+    const key = (k: Key | string, words: string, label: string, cls = ''): HTMLElement => h(`button${cls}`, { type: 'button', 'aria-label': label, 'data-key': k, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, h('span', null, words));
+    dock.append(
+      h('div.noteat'),
+      h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l]) => key(k, w, l, k === 'ctrl_c' ? '.stop' : ''))),
+      h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => send() }, h('span', null, icon('up')))),
+      h('div.more', null, ...MORE.map(([k, w, l]) => key(k, w, l)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
+    );
+    const head = h(
+      'header.thead',
+      null,
+      h('button.back', { type: 'button', onclick: back }, icon('back'), h('b')),
+      h('button.title', { type: 'button', onclick: () => Date.now() - swiped > 300 && show('tabs') }, h('span.n'), h('span.d')),
+      h('div.seg', { role: 'group', 'aria-label': 'Show' }, ...(['read', 'screen'] as const).map((v) => h('button', { type: 'button', 'data-seg': v, onclick: () => ((look().view = v), (look().stick = true), (look().keysOnly = v === 'screen' && c.tab(tabId)?.mark === 'need'), tabFill(true), autoFit()) }, h('span', null, v === 'read' ? 'Read' : 'Screen')))),
+      h('button.back.opt', { type: 'button', 'aria-label': 'Tab options', onclick: () => show('menu') }, icon('dots')),
+    );
+    view.replaceChildren(head, h('div.off'), h('div.tmid', null, h('div.term', { role: 'group', tabindex: 0, 'aria-label': 'Screen' }, h('div.grid', null, h('div.cur'))), h('div.read', { tabindex: 0 }), h('div.pills')), h('div.askat'), dock);
+    rowEls.clear();
+    box.value = c.drafts.get(tabId) ?? '';
+    box.addEventListener('input', (e) => typed(e as InputEvent));
+    box.addEventListener('compositionend', () => look().direct && typed(null));
+    box.addEventListener('focus', () => ((look().more = false), tabFill(), kb(true)));
+    box.addEventListener('blur', () => kb(false));
+    box.addEventListener('keydown', hardware);
+    const term = q('.term');
+    term.addEventListener('scroll', () => {
+      const l = look();
+      l.stick = term.scrollTop + term.clientHeight >= term.scrollHeight - 30;
+      const s = c.screen;
+      // The oldest row kept is in sight: ask for what is above it, once.
+      if (s && !l.stick && term.scrollTop < 60 && s.history < HISTORY_MOST && !s.alt && s.version > 0) c.view(s.id, HISTORY_MOST, true);
+      pills();
+    }, { passive: true });
+    // Swipe the title sideways for the next tab; never from the edge, which is the phone's own Back.
+    let x0: number | null = null;
+    head.addEventListener('pointerdown', (e) => (x0 = e.clientX > 30 && innerWidth - e.clientX > 30 ? e.clientX : null));
+    head.addEventListener('pointerup', (e) => {
+      const d = x0 === null ? 0 : e.clientX - x0;
+      x0 = null;
+      const all = c.tabs();
+      if (Math.abs(d) <= 60 || all.length < 2) return;
+      swiped = Date.now();
+      open(all[(all.findIndex((t) => t.id === tabId) + (d < 0 ? 1 : -1) + all.length) % all.length].id);
+    });
+    asked = false;
+    armedMenu = null;
+    tabFill(true);
+  }
+  let swiped = 0;
+
+  function tabFill(jump = false): void {
+    if (top().v !== 'tab' || !view.querySelector('.term')) return;
+    const t = c.tab(tabId);
+    const l = look();
+    if (!t && !starting) {
+      // It is gone (closed here or at the PC).
+      if (c.conn === 'live' && tabId !== 0) back();
+      return;
+    }
+    const kind = t?.kind ?? starting!.kind;
+    const need = t?.mark === 'need';
+    if (t && document.visibilityState === 'visible') c.sawTab(tabId);
+    const others = c.needs().filter((x) => x.id !== tabId).length;
+    fill(q('.back b'), String(others), () => [String(others)]);
+    q('.back b').hidden = others === 0;
+    q('.back').setAttribute('aria-label', `All tabs${others > 0 ? `. ${others} more need${others > 1 ? '' : 's'} you` : ''}`);
+    const name = t?.name ?? PROGRAM[kind];
+    const word = t ? stateWord(t) : 'Starting';
+    const project = t?.project ?? starting!.project;
+    fill(q('.title .n'), name, () => [name]);
+    fill(q('.title .d'), word + project + (t?.mark ?? ''), () => [mark(t?.mark ?? 'idle'), h('span', null, `${word} · ${project}`)]);
+    q('.title').setAttribute('aria-label', `${name}, ${project}, ${word}. Switch tab`);
+    fill(q('.off'), c.conn + c.asOf, () => [strip()]);
+    // A question shows what came before it as text, over its card.
+    const reading = need && !l.keysOnly ? true : l.view === 'read';
+    for (const b of view.querySelectorAll<HTMLElement>('[data-seg]')) b.setAttribute('aria-pressed', String((b.dataset.seg === 'read') === reading));
+    q('.term').hidden = reading;
+    q('.read').hidden = !reading;
+    q('.tmid').classList.toggle('stale', c.conn !== 'live');
+    card(t);
+    dockFill(t, kind, name);
+    if (reading) read(t);
+    else grid(jump);
+    pills();
+  }
+
+  /** Only rows that changed are touched, and none while text is selected in the screen. */
+  function grid(jump: boolean): void {
+    const s = c.screen;
+    const g = q('.grid');
+    const term = q('.term');
+    const sel = getSelection();
+    held = !jump && !!sel && !sel.isCollapsed && g.contains(sel.anchorNode);
+    if (held) return;
+    if (!s || s.version === 0) {
+      rowEls.clear();
+      g.replaceChildren(h('div.cur', { hidden: true }), h('p.wait', null, 'Loading the screen…'));
+      return;
+    }
+    const w = cell();
+    if (w !== drawnCell || g.querySelector('.wait')) {
+      rowEls.clear();
+      g.replaceChildren(h('div.cur'));
+      drawnCell = w;
+    }
+    g.style.width = `${Math.ceil(s.cols * w)}px`;
+    const order = [...s.lines.keys()].filter((at) => at < s.top + s.rows).sort((a, b) => a - b);
+    const keep = new Set(order);
+    const from = term.scrollHeight;
+    let gone = 0;
+    for (const [at, e] of rowEls) {
+      if (keep.has(at)) continue;
+      e.el.remove();
+      rowEls.delete(at);
+      gone += 1;
+    }
+    let after: Element = g.querySelector('.cur')!;
+    for (const at of order) {
+      const row = s.lines.get(at)!;
+      let e = rowEls.get(at);
+      if (!e || e.row !== row) {
+        const el = rowEl(row, w);
+        if (e) e.el.replaceWith(el);
+        rowEls.set(at, (e = { row, el }));
+      }
+      if (after.nextElementSibling !== e.el) after.after(e.el);
+      after = e.el;
+    }
+    const cur = g.querySelector<HTMLElement>('.cur')!;
+    cur.hidden = !s.cursor;
+    if (s.cursor) {
+      const lh = GRID[gridStep][1];
+      const y = order.length - s.rows + s.cursor[1];
+      Object.assign(cur.style, { width: `${w}px`, height: `${lh}px`, transform: `translate(${s.cursor[0] * w}px, ${y * lh}px)` });
+    }
+    if (jump || look().stick) term.scrollTop = term.scrollHeight;
+    // Rows added above while reading back: what was being read stays where it was.
+    else if (gone === 0 && s.history >= HISTORY_MOST && term.scrollTop < 60 && term.scrollHeight > from) term.scrollTop += term.scrollHeight - from;
+    if (jump) term.scrollLeft = 0;
+  }
+
+  const allRows = (): Row[] => (c.screen ? [...c.screen.lines.entries()].filter(([at]) => at < c.screen!.top + c.screen!.rows).sort((a, b) => a[0] - b[0]).map(([, r]) => r) : []);
+  function read(t: Tab | null): void {
+    const el = q('.read');
+    const s = c.screen;
+    const near = !el.dataset.k || el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+    const answer = c.answers.get(tabId);
+    const need = t?.mark === 'need' && !look().keysOnly;
+    const wrapped = (rows: Row[]): HTMLElement => h('div.rtext', null, ...hanging(joinRows(rows, s?.cols).trim()));
+    const m = need ? c.menu() : null;
+    const byAnswer = !need && t?.kind !== 'shell' && !!answer;
+    const key = byAnswer ? `a${answer.at}${answer.text.length}${t?.mark === 'work'}` : `s${s?.id}/${s?.version}/${need}/${m?.top}/${land()}/${t?.kind}`;
+    const at = el.scrollTop;
+    const drew = fill(el, key, () => {
+      if (byAnswer)
+        return [
+          h(
+            'div.in',
+            null,
+            h('div.rsrc', null, `${PROGRAM[t!.kind]}'s last answer${answer.at ? ` · ${hhmm(answer.at)}` : ''}${t!.mark === 'work' ? ' · working on the next one' : ''}`),
+            answer.prompt ? h('div.ruser', null, 'You: ', ...inlineText(answer.prompt)) : null,
+            answerEl(answer.text),
+            answer.cut ? h('p.rsrc', null, 'The rest is on the PC: it is too long to send whole.') : null,
+          ),
+        ];
+      if (!s || s.version === 0) return [h('div.in', null, h('div.rsrc', null, 'Loading the screen…'))];
+      const rows = allRows();
+      const above = rows.length - s.rows;
+      if (need) {
+        const before = rows.slice(Math.max(0, above - 40), m ? above + m.top : land() ? undefined : Math.max(0, rows.length - 18)).filter((r) => !/^\s*[─━═]{8,}\s*$/.test(rowText(r)));
+        const any = before.some((r) => rowText(r).trim() !== '');
+        return [
+          h(
+            'div.in',
+            null,
+            any ? h('div.rsrc', null, m || !land() ? 'Before the question' : 'The screen, wrapped') : null,
+            any ? wrapped(before) : null,
+            land() && m ? h('div.rq', null, h('div.rsrc', null, 'The question'), h('div.rtext', null, ...hanging(m.body))) : null,
+          ),
+        ];
+      }
+      return [h('div.in', null, h('div.rsrc', null, t?.kind === 'shell' ? "The screen's text, wrapped to this phone" : "No finished answer yet. This is the screen's text, wrapped to this phone."), wrapped(rows))];
+    });
+    if (!drew) return;
+    el.scrollTop = need || (!byAnswer && near) ? el.scrollHeight : byAnswer ? 0 : at;
+    const question = el.querySelector<HTMLElement>('.rq');
+    if (question) el.scrollTop = Math.min(el.scrollTop, question.offsetTop - el.offsetTop);
+  }
+
+  function pills(): void {
+    const s = c.screen;
+    const l = look();
+    const t = c.tab(tabId);
+    const on = !q('.term').hidden && !!s;
+    const wide = on && c.live && !!t?.alive && !s.phone && s.cols * cell() > q('.term').clientWidth + 8;
+    fill(q('.pills'), [on, held, wide, l.stick].join(), () =>
+      !on ? [] : [
+        held ? h('button.pill.l', { type: 'button', onclick: () => (getSelection()?.removeAllRanges(), tabFill()) }, 'Paused while you select') : wide ? h('button.pill.l', { type: 'button', onclick: () => fit() }, icon('fit'), 'Fit to phone') : null,
+        !held && !l.stick ? h('button.pill', { type: 'button', onclick: () => ((l.stick = true), q('.term').scrollTo({ top: 1e7 }), pills()) }, icon('down'), 'Latest') : null,
+      ],
+    );
+  }
+
+  function dockFill(t: Tab | null, kind: Kind, name: string): void {
+    const l = look();
+    const need = t?.mark === 'need';
+    const dead = !!t && !t.alive;
+    const ok = c.live && !!t && !dead;
+    const box = q<HTMLTextAreaElement>('#say');
+    q('.dock').hidden = need && !l.keysOnly;
+    q('.more').hidden = !l.more;
+    q('.side').setAttribute('aria-expanded', String(l.more));
+    q('.box').className = `box${kind === 'shell' ? ' cmd' : ''}${l.direct ? ' direct' : ''}`;
+    q('.dir').textContent = l.direct ? 'Stop typing directly' : 'Type directly';
+    q('.dir').setAttribute('aria-pressed', String(l.direct));
+    q('.keys').hidden = q('.comp').hidden = dead;
+    for (const b of view.querySelectorAll<HTMLButtonElement>('.keys button, .more button')) b.disabled = !ok;
+    // A shell's box is plain: no capitals, no corrections. An agent's is for prose.
+    const shell = kind === 'shell';
+    for (const [k, v] of Object.entries({ autocapitalize: shell ? 'off' : 'sentences', autocorrect: shell ? 'off' : 'on', autocomplete: 'off', spellcheck: String(!shell) })) if (box.getAttribute(k) !== v) box.setAttribute(k, v);
+    const to = l.direct ? `Keys go straight to ${name}` : `To ${name}`;
+    box.placeholder = to;
+    box.setAttribute('aria-label', to);
+    const sendB = q<HTMLButtonElement>('.send');
+    sendB.disabled = !ok || need || l.direct || !box.value.trim() || c.pending !== null;
+    sendB.setAttribute('aria-label', `Send to ${name}`);
+    const slow = c.pending?.tab === tabId ? Date.now() - c.pending.at : 0;
+    const act = (words: string, f: () => void): HTMLElement => h('button', { type: 'button', onclick: f }, words);
+    const [k, note]: [string, () => HTMLElement | null] = dead
+      ? ['dead' + c.live, () => h('div.endd', null, h('p', null, `Ended${t.exitCode === null ? '' : ` with code ${t.exitCode}`}. Its text stays until you close the tab.`), h('button.btn', { type: 'button', disabled: !c.live, onclick: () => show('close') }, 'Close tab…'))]
+      : c.unsure === tabId
+        ? ['unsure', () => h('div.note.warn', { role: 'alert' }, h('p', null, 'The connection dropped while this was being sent. It may have arrived. Check the screen before you send it again.'), act('OK', () => ((c.unsure = null), tabFill())))]
+        : c.conn !== 'live' && box.value.trim()
+          ? ['kept', () => h('div.note', null, h('p', null, 'Your text is kept here. It is never sent by itself.'))]
+          : need
+            ? ['need', () => h('div.note.warn', null, h('p', null, `${PROGRAM[kind]} is asking. Send is off, because Enter would pick the marked answer.`), act('Show', () => ((l.keysOnly = false), tabFill(true))))]
+            : slow > 400
+              ? [`slow${Math.floor(slow / 500)}`, () => h('div.note', null, h('p', null, `Sending… ${(slow / 1000).toFixed(1)} s`))]
+              : c.screen?.fast
+                ? ['fast', () => h('div.note', null, h('p', null, 'Printing fast. You see 2 pictures a second; the PC keeps every line.'))]
+                : l.direct
+                  ? ['direct', () => h('div.note', null, h('p', null, 'Each key goes at once. There is no Send and no undo.'))]
+                  : ['', () => null];
+    fill(q('.noteat'), k, () => [note()]);
+    grow(box);
+  }
+  function grow(box: HTMLTextAreaElement): void {
+    const k = box.value + box.clientWidth;
+    if (box.dataset.g === k) return;
+    box.dataset.g = k;
+    box.style.height = '0';
+    box.style.height = `${Math.min(132, Math.max(44, box.scrollHeight))}px`;
+  }
+
+  // ---- the question: the program's own words, read from its screen ----
+  function card(t: Tab | null): void {
+    const at = q('.askat');
+    const mid = q('.tmid');
+    const l = look();
+    if (t?.mark !== 'need' || l.keysOnly) {
+      at.replaceChildren();
+      mid.querySelector('.ask')?.remove();
+      mid.classList.remove('asking');
+      asked = false;
+      armedMenu = null;
+      return;
+    }
+    const m = c.menu();
+    const words = m ? m.body + m.choices.map((x) => x.text + x.sub).join('|') : 'none';
+    const text = m ? '' : joinRows(c.shown().slice(-18), c.screen?.cols).trim();
+    const key = [words, text, c.live, c.picking, ago(t.since), land(), l.armed > Date.now()].join('/');
+    const old = view.querySelector<HTMLElement>('.ask');
+    if (old?.dataset.k === key) return;
+    const moved = armedMenu !== null && m !== null && armedMenu.key !== words;
+    // Buttons count only half a second after they appear or change under the finger.
+    if (moved || !old) {
+      l.armed = Date.now() + 500;
+      setTimeout(tabFill, 520);
+    }
+    armedMenu = m ? { key: words, menu: m } : null;
+    const scrolled = old?.querySelector('.ab')?.scrollTop ?? 0;
+    const who = `${PROGRAM[t.kind]} is asking`;
+    const off = !c.live || c.picking !== null;
+    const btn = (k: Key, w: string, label: string, cls = ''): HTMLElement => h(`button.btn${cls}`, { type: 'button', disabled: off, 'aria-label': label, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, w);
+    const body = h('div.ab', { tabindex: 0 });
+    if (m) {
+      if (!land()) body.append(h('div.qt', null, ...hanging(m.body)));
+      body.append(h('div.cs', null, ...m.choices.map((x, i) => h(`button.ch${c.picking === i ? '.on' : ''}`, { type: 'button', disabled: off, onclick: () => Date.now() >= l.armed && c.pick(t.id, i, m) }, h('i', null, String(i + 1)), h('span', null, c.picking === i ? `Choosing: ${x.text}` : x.text, x.sub ? h('small', null, x.sub) : null)))));
+    } else if (!land()) body.append(h('div.qt', null, ...hanging(text)));
+    const fold = h('div.fold', { hidden: true }, 'More below');
+    const next = h(
+      'section.ask',
+      { 'aria-label': who },
+      h('div.ah', null, mark('need'), h('h2', null, who), h('span.w', null, ago(t.since) === 'now' ? 'just now' : ago(t.since))),
+      body,
+      fold,
+      h(
+        'div.af',
+        null,
+        m ? null : h('p', null, "Kaava can't tell these choices apart, so it shows no buttons for them. Move with the arrows, then Enter."),
+        m ? null : h('div.duo', null, btn('up', '↑', 'Up'), btn('down', '↓', 'Down'), btn('esc', 'Esc', 'Escape'), btn('enter', 'Enter', 'Enter', '.gold')),
+        h('button.plain', { type: 'button', onclick: () => ((l.keysOnly = true), (l.view = 'screen'), tabFill(true)) }, m ? 'Use the keys, or type an answer' : 'All the keys'),
+      ),
+    );
+    next.dataset.k = key;
+    if (land()) {
+      at.replaceChildren();
+      old?.remove();
+      mid.append(next);
+    } else {
+      mid.querySelector('.ask')?.remove();
+      at.replaceChildren(next);
+    }
+    mid.classList.add('asking');
+    const see = (): void => {
+      const below = body.scrollHeight - body.scrollTop - body.clientHeight > 12;
+      fold.hidden = !below;
+    };
+    body.scrollTop = m ? (moved ? 0 : scrolled) : body.scrollHeight;
+    body.addEventListener('scroll', see, { passive: true });
+    requestAnimationFrame(see);
+    if (moved && c.picking === null) say('The question changed. Read it again.');
+    if (!asked) live.textContent = `${who}. ${m ? m.body.slice(0, 200) : ''}`;
+    asked = true;
+  }
+
+  // ---- keys and typing ----
+  let lastCtrlC = 0;
+  function press(k: Key | string, el?: HTMLElement): void {
+    const t = c.tab(tabId);
+    if (!t || !c.live) return;
+    el?.classList.add('hit');
+    setTimeout(() => el?.classList.remove('hit'), 140);
+    look().stick = true;
+    if (k.length === 1) return c.type(tabId, k);
+    if (k === 'ctrl_c') {
+      // A second one soon after can make an agent exit.
+      if (t.kind !== 'shell' && Date.now() - lastCtrlC < 3000) return show('quit');
+      lastCtrlC = Date.now();
+      return c.key(tabId, 'ctrl_c', `Ctrl+C sent to ${t.name}`);
+    }
+    c.key(tabId, k as Key);
+  }
+  function typed(e: InputEvent | null): void {
+    const box = q<HTMLTextAreaElement>('#say');
+    // Direct: only finished text goes, so a keyboard that builds a syllable in steps isn't cut up.
+    if (look().direct) {
+      if (e?.isComposing) return;
+      const v = box.value;
+      box.value = '';
+      if (v) c.type(tabId, plain(v));
+      return;
+    }
+    // iOS turns " into curly quotes and -- into a dash, and a page can't switch that off. One typed
+    // character is put back at once; dictated and pasted text isn't touched while it goes in.
+    if (e?.inputType === 'insertText' && e.data && [...e.data].length === 1 && isSmart(e.data) && !e.isComposing) {
+      const at = box.selectionStart;
+      box.setRangeText(plain(e.data), at - e.data.length, at, 'end');
+    }
+    if (e?.inputType === 'insertFromPaste') pasted = true;
+    c.drafts.set(tabId, box.value);
+    if (c.unsure === tabId) c.unsure = null;
+    tabFill();
+  }
+  let pasted = false;
+  function send(enter = true, lines = false): void {
+    const box = q<HTMLTextAreaElement>('#say');
+    const l = look();
+    let text = box.value.replace(/\s+$/, '');
+    if (!text || Date.now() < l.armed) return;
+    if (enter && c.tab(tabId)?.mark === 'need') return;
+    if (!pasted) text = plain(text);
+    l.stick = true;
+    if (c.sendText(tabId, text, { enter, lines })) {
+      box.value = '';
+      pasted = false;
+      tabFill();
+    }
+  }
+  function direct(): void {
+    const l = look();
+    const box = q<HTMLTextAreaElement>('#say');
+    l.direct = !l.direct;
+    l.more = false;
+    box.value = l.direct ? '' : (c.drafts.get(tabId) ?? '');
+    tabFill();
+    box.focus({ preventScroll: true });
+  }
+  /** A real keyboard: Ctrl+Enter sends; while typing directly its keys go as keys. */
+  function hardware(e: KeyboardEvent): void {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return send();
+    const k = look().direct && !e.isComposing ? ({ Enter: 'enter', Backspace: 'backspace', Escape: 'esc', Tab: 'tab', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as Record<string, Key>)[e.key] : undefined;
+    if (k) {
+      e.preventDefault();
+      press(k);
+    }
+  }
+  c.onDraft = (id) => {
+    if (id !== tabId || top().v !== 'tab') return;
+    const box = view.querySelector<HTMLTextAreaElement>('#say');
+    if (box && !look().direct) box.value = c.drafts.get(id) ?? '';
+  };
+  c.onLines = (id) => id === tabId && show('lines');
+
+  // ---- sheets ----
+  function start(project: string, kind: Kind): void {
+    const p = c.projects().find((x) => x.id === project);
+    if (!p || !c.live) return;
+    shut();
+    tabId = 0;
+    visit += 1;
+    c.closeView();
+    looks.delete(0);
+    c.drafts.delete(0);
+    starting = { req: '', kind, project: p.name };
+    if (top().v !== 'tab') push({ v: 'tab' });
+    else draw(true);
+    const [cols, rows] = phoneSize();
+    starting.req = c.start(project, kind, cols, rows);
+    // Inside the tap: iOS opens the keyboard for nothing else.
+    q<HTMLTextAreaElement>('#say').focus({ preventScroll: true });
+  }
+  c.onStarted = (req, id) => {
+    if (starting?.req !== req) return;
+    starting = null;
+    const box = q<HTMLTextAreaElement>('#say');
+    c.drafts.set(id, box.value);
+    looks.set(id, { ...look(), view: 'screen', armed: 0 });
+    tabId = id;
+    fitted = true;
+    c.view(id);
+    tabFill(true);
+  };
+  c.onStartRefused = (req, why) => {
+    if (starting?.req !== req) return;
+    back();
+    say(refusalWords(why));
+  };
+  const field = (words: string): HTMLElement => h('div.fld', null, words);
+  const opts = (list: Array<[string, string]>, cur: string, f: (v: string) => void): HTMLElement => h('div.opts', { role: 'group' }, ...list.map(([v, w]) => h('button', { type: 'button', 'aria-pressed': String(v === cur), onclick: () => f(v) }, w)));
+  const sizes = (): HTMLElement => h('div.opts', null, h('button', { type: 'button', 'aria-label': 'Smaller text', onclick: () => step(-1) }, 'A−'), h('button.big', { type: 'button', 'aria-label': 'Larger text', onclick: () => step(1) }, 'A+'));
+  function step(by: number): void {
+    gridStep = Math.min(GRID.length - 1, Math.max(0, gridStep + by));
+    readStep = Math.min(READ.length - 1, Math.max(0, readStep + by));
+    put('grid', String(gridStep));
+    put('read', String(readStep));
+    textSizes();
+    if (top().v !== 'tab') return;
+    if (c.screen?.phone) fit(true);
+    tabFill(true);
+  }
+  const copy = (text: string): void => {
+    shut();
+    (navigator.clipboard?.writeText(text) ?? Promise.reject(new Error('none'))).then(
+      () => say('Copied.'),
+      () => say('Copying was refused. Press and hold the text instead.'),
+    );
+  };
+  const btn = (words: string, f: () => void, cls = '', disabled = false): HTMLElement => h(`button.btn${cls}`, { type: 'button', disabled, onclick: f }, words);
+  const SHEETS: Record<SheetName, (data?: string) => [string, HTMLElement[], string?]> = {
+    tabs: () => ['Tabs', [...[...c.needs(), ...c.tabs().filter((t) => t.mark !== 'need')].map((t) => tabRow(t, `${t.project} · ${saying(t)}`, t.id === tabId)), h('div.pad1', null, btn('New tab', () => show('new'), '.full1', !c.live))], 'flush'],
+    new: (p) => {
+      const projects = c.projects().filter((x) => x.id !== '');
+      const cur = p ?? projects.find((x) => x.name === c.tab(tabId)?.project)?.id ?? projects[0]?.id;
+      if (!cur) return ['New tab', [h('p', null, 'Open Kaava on the PC once, so this phone knows your projects.')]];
+      return [
+        'New tab',
+        [field('Project'), h('div.chips', null, ...projects.map((x) => h('button', { type: 'button', 'aria-pressed': String(x.id === cur), onclick: () => show('new', x.id) }, x.name))), field('Start'), h('div.kind', null, ...([['shell', 'Shell', "In this project's folder"], ['claude', 'Claude', 'Runs claude'], ['codex', 'Codex', 'Runs codex']] as Array<[Kind, string, string]>).map(([k, n, d]) => h('button.btn', { type: 'button', disabled: !c.live, onclick: () => start(cur, k) }, h('span', null, n, h('small', null, d)))))],
+      ];
+    },
+    menu: () => {
+      const t = c.tab(tabId);
+      const s = c.screen;
+      const a = c.answers.get(tabId);
+      return [
+        t?.name ?? 'Tab',
+        [
+          field('Size'),
+          opts([['phone', 'Phone size'], ['pc', "PC's size"]], s?.phone ? 'phone' : 'pc', (v) => {
+            shut();
+            if (v === 'phone') {
+              look().view = 'screen';
+              draw();
+              fit();
+            } else {
+              c.unfit(tabId);
+              say("Back to the PC's size.");
+            }
+          }),
+          field('Text size'),
+          sizes(),
+          field('Copy'),
+          h('div.duo', null, btn('Last answer', () => a && copy(a.text), '', !a), btn('Screen', () => copy(allRows().map(rowText).join('\n').trim()), '', !s)),
+          field('Tab'),
+          btn('Close tab…', () => show('close'), '.bad.full1', !c.live || !t),
+        ],
+      ];
+    },
+    close: () => {
+      const t = c.tab(tabId);
+      const name = t?.name ?? 'this tab';
+      return [
+        `Close ${name}?`,
+        [
+          h('p', null, !t?.alive ? 'It has already ended. Closing removes its text.' : t.mark === 'work' || t.mark === 'need' ? h('b', null, `${PROGRAM[t.kind]} is still running. `) : '', t?.alive ? 'Closing ends its program on the PC.' : '', t ? ` It is in ${t.project}.` : ''),
+          h('div.stack', null, btn(`Close ${name}`, () => (shut(), c.close(tabId)), '.bad', !c.live), btn('Keep it open', shut)),
+        ],
+      ];
+    },
+    quit: () => ['Send Ctrl+C again?', [h('p', null, `The first Ctrl+C was sent. A second one can make ${PROGRAM[c.tab(tabId)?.kind ?? 'shell']} exit.`), h('div.stack', null, btn('Send it again', () => (shut(), c.key(tabId, 'ctrl_c', 'Ctrl+C sent again')), '.bad'), btn("Don't send", shut))]],
+    lines: () => {
+      const n = (c.drafts.get(tabId) ?? '').split('\n').length;
+      return [`Run ${n} lines?`, [h('p', null, 'This program runs each line as it arrives.'), h('div.stack', null, btn(`Send ${n} lines`, () => (shut(), send(true, true)), '.gold'), btn("Don't send", shut))]];
+    },
+    link: (u = '') => {
+      const local = /^https?:\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(u);
+      return ['Open this link?', [h('p.url', null, u), local ? h('p', null, "This address is on the PC. It won't open on your phone.") : '', h('div.stack', null, local ? null : h('a.btn.gold', { href: u, target: '_blank', rel: 'noopener noreferrer', onclick: shut }, 'Open in the browser'), btn('Copy link', () => copy(u)))].filter((x): x is HTMLElement => x !== '')];
+    },
+    why: () => ["Can't reach the PC", [h('p', null, 'Check these in order.'), h('ol.ck', null, h('li', null, h('b', null, 'Tailscale is off on this phone.'), ' Open the Tailscale app and connect.'), h('li', null, h('b', null, 'The phone has no internet.')), h('li', null, h('b', null, 'The PC is asleep or off.'), " It can't be woken from here."), h('li', null, h('b', null, 'Kaava Remote was turned off on the PC.'))), h('p', null, 'If the PC is on, your tabs keep running there.'), h('div.stack', null, btn('Try now', retry, '.gold'))]],
+  };
+  function drawSheet(): void {
+    view.inert = sheet !== null;
+    if (!sheet) {
+      sheets.replaceChildren();
+      return;
+    }
+    const first = sheets.childElementCount === 0;
+    const [title, body, cls] = SHEETS[sheet.name](sheet.data);
+    const el = h(`div.sheet${first && smooth ? '.in' : ''}`, { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: -1 }, h('div.sh', null, h('h2', null, title), h('button.ib', { type: 'button', 'aria-label': 'Close this panel', onclick: shut }, icon('x'))), h(`div.sb${cls ? `.${cls}` : ''}`, null, ...body));
+    sheets.replaceChildren(h('div.shade', { onclick: shut }), el);
+    if (first) el.focus({ preventScroll: true });
+  }
+
+  // ---- Settings ----
+  let words = '';
+  function settings(): void {
+    const on = c.push?.on === true;
+    const row = (title: string, sub: string, state: boolean, f: () => void, disabled = false): HTMLElement => h('button.li', { type: 'button', role: 'switch', 'aria-checked': String(state), disabled, onclick: f }, h('span.t', null, title, h('small', null, sub)), h('span.sw'));
+    const key = JSON.stringify([policy, on, c.live, c.pinSet, words, gridStep, c.pcName]);
+    fill(view, key, () => [
+      h('header.thead', null, h('button.back', { type: 'button', 'aria-label': 'Back', onclick: back }, icon('back')), h('div.title', null, h('h1.n', null, 'Settings'))),
+      h(
+        'main.scroll.set',
+        null,
+        h('h2.sec', null, 'When I open a tab'),
+        h(
+          'div.in16',
+          null,
+          opts([['auto', 'Automatic'], ['pc', "PC's size"], ['phone', 'Phone size']], policy, (v) => ((policy = v as Policy), put('size', v), draw())),
+          h('p', null, { auto: `Fits a tab to this phone when nobody has used the PC for ${AWAY_MS / 60_000} minutes. Otherwise it keeps the PC's width.`, pc: "Keeps the PC's width. You can still fit one tab at a time.", phone: 'Always fits the tab to this phone, even while someone is at the PC. The PC shows it narrow too.' }[policy]),
+        ),
+        h('h2.sec', null, 'Text size'),
+        h('div.in16', null, sizes()),
+        alertsPossible(env)
+          ? row('Alerts', words || 'When a tab needs you, finishes or fails. They name the project, never a command.', on, () => void toggleAlerts(!on), !c.live || !c.push)
+          : h('div.li', null, h('span.t', null, 'Alerts', h('small', null, env.ios ? 'Only from the Home Screen: Share, then Add to Home Screen. Pair there.' : 'This browser has no notifications.'))),
+        row('Ask for a PIN', 'When this phone has been away for 5 minutes. The PC checks it. Five wrong tries lock this phone out until the PIN is removed on the PC.', c.pinSet, () => (c.pinSet ? c.setPin(null) : push({ v: 'pin', first: false })), !c.live),
+        h('div.li', null, h('span.t', null, c.pcName, h('small', null, 'Paired. Goes through your own Tailscale network.')), btn('Unpair…', unpair)),
+      ),
+    ]);
+  }
+  let sure = 0;
+  function unpair(): void {
+    if (Date.now() - sure < 4000) {
+      history.back();
+      void link.unpair();
+      return;
+    }
+    sure = Date.now();
+    say('Press Unpair again to unpair this phone.');
+  }
+  async function toggleAlerts(on: boolean): Promise<void> {
+    words = '';
+    words = (await (on ? alertsOn(c) : alertsOff(c))) ?? '';
+    draw();
+  }
+
+  // ---- the PIN: asked of a locked phone, or set ----
+  let pin = '';
+  let firstPin = '';
+  function pinPad(title: string, sub: string, done: (p: string) => void, skip?: () => void): void {
+    const dots = h('div.dots', { 'aria-hidden': 'true' }, ...Array.from({ length: 6 }, () => h('i')));
+    const show6 = (): void => [...dots.children].forEach((d, i) => d.classList.toggle('f', i < pin.length));
+    const tap = (d: string): void => {
+      pin = d === 'x' ? pin.slice(0, -1) : (pin + d).slice(0, 6);
+      show6();
+      if (pin.length < 6) return;
+      const p = pin;
+      pin = '';
+      setTimeout(() => (show6(), done(p)), 120);
+    };
+    fill(view, `pin${title}${sub}`, () => [
+      h('main.full.mid', null, h('h1', null, title), h('p', { role: 'status' }, sub), dots, h('div.pad', null, ...'123456789'.split('').map((d) => h('button', { type: 'button', onclick: () => tap(d) }, d)), h('span'), h('button', { type: 'button', onclick: () => tap('0') }, '0'), h('button', { type: 'button', 'aria-label': 'Delete', onclick: () => tap('x') }, '⌫')), h('div.sp'), skip ? btn('Not now', skip) : null),
+    ]);
+  }
+  function setPin(first: boolean): void {
+    const done = (): void => (first ? ((stack = [{ v: 'home' }]), draw(true)) : back());
+    if (!firstPin) return pinPad('Choose a PIN', 'Six digits. Whoever holds this phone unlocked can run commands on your PC; the PIN is asked after 5 minutes away.', (p) => ((firstPin = p), draw(true)), first ? done : undefined);
+    pinPad('The same PIN again', 'So it is the one you meant.', (p) => {
+      if (p === firstPin) {
+        c.setPin(p);
+        say('PIN set.');
+        firstPin = '';
+        done();
+      } else {
+        firstPin = '';
+        say("They weren't the same. Start again.");
+        draw(true);
+      }
+    });
+  }
+
+  // ---- drawing ----
+  const pairing = pairViews(view, link, c, env, () => {
+    stack = [{ v: 'pin', first: true }];
+    draw(true);
+  });
+  let shown = '';
+  function draw(fresh = false): void {
+    // Not paired, a phone away behind its PIN, or a PC with nothing to show: before everything else.
+    if (pairing.draw(fresh)) {
+      shown = 'pair';
+      return;
+    }
+    const v = top();
+    const whole = c.conn === 'off' || c.conn === 'old' ? 'word' : c.locked !== null ? 'locked' : v.v;
+    const key = whole + (whole === 'tab' ? visit : '');
+    if (key !== shown || (fresh && whole !== 'home')) {
+      if (key !== shown) {
+        view.replaceChildren();
+        delete view.dataset.k;
+        toastAt.replaceChildren();
+      }
+      const build = key !== shown;
+      shown = key;
+      if (whole === 'tab' && build) tabView();
+    }
+    if (whole === 'word') {
+      const [t, p] = c.conn === 'off' ? [`Kaava Remote is off on ${c.pcName}`, "Turn it on in Kaava's Settings on the PC, then open this again."] : ['Update Kaava on the PC', "This phone's app is newer than the Kaava running there."];
+      fill(view, t, () => [h('main.full.mid', null, h('h1', null, t), h('p', null, p), h('div.sp'), btn('Try again', () => location.reload(), '.gold'))]);
+    } else if (whole === 'locked') {
+      if (c.locked === 0) fill(view, 'out', () => [h('main.full.mid', null, h('h1', null, 'This phone is locked out'), h('p', null, "Too many wrong PINs. Remove the PIN in Kaava's Settings on the PC, then try again."), h('div.sp'), btn('Try again', () => location.reload(), '.gold'))]);
+      else pinPad('Enter your PIN', c.locked === 5 ? `To open ${c.pcName}.` : `Wrong PIN. ${c.locked} ${c.locked === 1 ? 'try' : 'tries'} left.`, (p) => c.unlock(p));
+    } else if (v.v === 'home') home();
+    else if (v.v === 'settings') settings();
+    else if (v.v === 'pin') setPin(v.first);
+    else tabFill(fresh);
+    if (sheet && ['tabs', 'menu', 'close'].includes(sheet.name) && whole !== 'tab') shut();
+    if (wanted !== null && c.live && c.tab(wanted)) open(wanted);
+    sizeUp();
+  }
+
+  // ---- the visible viewport: iOS shrinks it for the keyboard, and may shift it ----
+  const vv = window.visualViewport;
+  let fullH = innerHeight;
+  let lastW = innerWidth;
+  function sizeUp(): void {
+    const height = vv?.height ?? innerHeight;
+    app.style.setProperty('--vvh', `${height}px`);
+    app.style.setProperty('--vvt', `${vv?.offsetTop ?? 0}px`);
+    const turned = Math.abs(innerWidth - lastW) > 40;
+    if (height > fullH || turned) fullH = height;
+    lastW = innerWidth;
+    app.classList.toggle('kbopen', fullH - height > 120);
+    app.classList.toggle('short', height < 420);
+    const sideways = innerWidth > 560 && fullH < 520;
+    if (sideways !== land()) {
+      app.classList.toggle('land', sideways);
+      if (top().v === 'tab') tabFill(true);
+    }
+    // Turned while fitted: fitted again once the turn has settled.
+    if (turned && c.screen?.phone) setTimeout(() => top().v === 'tab' && c.screen?.phone && fit(true), 500);
+    if (top().v === 'tab' && look().stick) requestAnimationFrame(() => {
+      const t = view.querySelector('.term');
+      if (t) t.scrollTop = t.scrollHeight;
+      place();
+    });
+  }
+  /** A known iOS fault: after the keyboard closes the height can stay short. Asked again a little later. */
+  function kb(on: boolean): void {
+    sizeUp();
+    setTimeout(sizeUp, 350);
+    if (!on) setTimeout(() => (scrollTo(0, 0), sizeUp()), 600);
+  }
+  vv?.addEventListener('resize', sizeUp);
+  vv?.addEventListener('scroll', sizeUp);
+  addEventListener('resize', sizeUp);
+
+  /** The text size iOS gives its own text, against its usual 17 px: the controls follow it to 1.35. */
+  function textSizes(): void {
+    const v = parseFloat(getComputedStyle(dyn).fontSize) || 17;
+    const k = CSS.supports('font', '-apple-system-body') ? v / 17 : 1;
+    document.documentElement.style.fontSize = `${16 * Math.min(1.35, Math.max(0.9, k))}px`;
+    if (env.kept && env.kept.getItem('kaava.remote.read') === null) readStep = k > 1.7 ? 4 : k > 1.35 ? 3 : k > 1.12 ? 2 : 1;
+    app.style.setProperty('--fs', `${GRID[gridStep][0]}px`);
+    app.style.setProperty('--lh', `${GRID[gridStep][1]}px`);
+    app.style.setProperty('--rs', `${READ[readStep]}px`);
+  }
+
+  // A tap on a key or Send never closes the keyboard; a link shows its whole address first.
+  document.addEventListener('mousedown', (e) => (e.target as HTMLElement).closest('.keys, .more, .comp button') && e.preventDefault());
+  app.addEventListener('click', (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLElement>('[data-url]');
+    if (!a) return;
+    e.preventDefault();
+    show('link', a.dataset.url);
+  });
+  addEventListener('keydown', (e) => e.key === 'Escape' && shut());
+  document.addEventListener('selectionchange', () => held && getSelection()?.isCollapsed && tabFill());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') draw();
+  });
+
+  // One drawing a frame, however much comes in.
+  let due = false;
+  c.onChange = () => {
+    if (due) return;
+    due = true;
+    requestAnimationFrame(() => {
+      due = false;
+      draw();
+    });
+  };
+  link.state.subscribe(() => c.onChange());
+  setInterval(() => document.visibilityState === 'visible' && (c.pending !== null || top().v === 'home' || c.tab(tabId)?.mark === 'need') && c.onChange(), 1000);
+  textSizes();
+  draw(true);
+  return {
+    openWhenKnown: (id) => {
+      wanted = id;
+      c.onChange();
+    },
+  };
+}
