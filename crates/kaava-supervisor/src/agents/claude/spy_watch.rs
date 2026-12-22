@@ -960,6 +960,13 @@ impl SpyWatch {
         self.state.lock().unwrap().tracked.get(&id).and_then(|t| t.reader.spy.detail(child))
     }
 
+    /// Child `child`'s own transcript in tab `id`'s conversation, and that conversation.
+    pub fn child_file(&self, id: SessionId, child: &str) -> Option<(PathBuf, String)> {
+        let st = self.state.lock().unwrap();
+        let r = &st.tracked.get(&id)?.reader;
+        Some((r.tails.get(child)?.path().to_owned(), r.conversation.clone()))
+    }
+
     /// Files read so far, by every reader.
     pub fn reads(&self) -> u64 {
         let st = self.state.lock().unwrap();
@@ -1600,6 +1607,16 @@ impl SpyHub {
     pub fn removed(&self, id: SessionId) {
         self.last.lock().unwrap().remove(&id);
         self.raw.lock().unwrap().remove(&id);
+    }
+
+    /// See [`SpyWatch::child_file`].
+    pub fn child_file(&self, id: SessionId, child: &str) -> Option<(PathBuf, String)> {
+        self.watch.child_file(id, child)
+    }
+
+    /// Every tab's last state.
+    pub fn states(&self) -> Vec<(SessionId, Arc<SpyState>)> {
+        self.last.lock().unwrap().iter().map(|(id, s)| (*id, Arc::clone(s))).collect()
     }
 
     /// The answer to `spy_detail`.

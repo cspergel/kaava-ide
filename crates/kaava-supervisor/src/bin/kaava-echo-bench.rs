@@ -568,7 +568,7 @@ impl Bench {
                     // Repo watching (FEATURE_REPO).
                     ServerMsg::Repo { .. } => {}
                     // The bench sends no `request`.
-                    ServerMsg::Answer { .. } | ServerMsg::RemoteInputOk { .. } | ServerMsg::RemoteLog { .. } | ServerMsg::RemoteDid(_) | ServerMsg::RemoteInputRefused { .. } | ServerMsg::View(_) | ServerMsg::ViewRefused { .. } | ServerMsg::Sized { .. } | ServerMsg::SizeRefused { .. } | ServerMsg::PcUse { .. } | ServerMsg::Workspace(_) | ServerMsg::TabState { .. } | ServerMsg::LastAnswer { .. } | ServerMsg::RemoteStarted { .. } | ServerMsg::RemoteStartRefused { .. } | ServerMsg::RemoteClosed { .. } | ServerMsg::RemoteUnlocked { .. } | ServerMsg::RemoteLocked { .. } | ServerMsg::RemotePhones { .. } | ServerMsg::RemoteOff => {}
+                    ServerMsg::Answer { .. } | ServerMsg::RemoteInputOk { .. } | ServerMsg::Card(_) | ServerMsg::RemoteLog { .. } | ServerMsg::RemoteDid(_) | ServerMsg::RemoteInputRefused { .. } | ServerMsg::View(_) | ServerMsg::ViewRefused { .. } | ServerMsg::Sized { .. } | ServerMsg::SizeRefused { .. } | ServerMsg::PcUse { .. } | ServerMsg::Workspace(_) | ServerMsg::TabState { .. } | ServerMsg::LastAnswer { .. } | ServerMsg::RemoteStarted { .. } | ServerMsg::RemoteStartRefused { .. } | ServerMsg::RemoteClosed { .. } | ServerMsg::RemoteUnlocked { .. } | ServerMsg::RemoteLocked { .. } | ServerMsg::RemotePhones { .. } | ServerMsg::RemoteOff => {}
                     ServerMsg::Review { .. } | ServerMsg::Reviewed { .. } | ServerMsg::ReviewMark { .. } => {}
                     // The collision radar (FEATURE_COLLISIONS).
                     ServerMsg::Collision { .. } | ServerMsg::CollisionCleared { .. } | ServerMsg::TouchedFiles { .. } => {}

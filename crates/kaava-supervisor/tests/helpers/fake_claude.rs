@@ -44,6 +44,8 @@
 //!   (`status: "async_launched"`), then `agent-<agent>.meta.json` written to a `.tmp` and renamed
 //!   50 ms later (as Claude does), then the subagent's first record;
 //! - `subtool <agent> <name> <target…>`: a finished tool call in the subagent's transcript;
+//! - `subfail <agent> <name> <target…>`: the same, its result an error (`Exit code 101`);
+//! - `report <agent> <words…>`: the agent's own last word, a `SubagentHandback` call;
 //! - `finish <agent> [failed]`: the meta's `finished`, then, 50 ms later, the lead's
 //!   `<task-notification>` (status `completed` or `failed`);
 //! - `tool <name> <target…>` and `result [failed]`: a lead tool call, and the result of the last
@@ -287,6 +289,22 @@ fn main() {
                 t.sub(agent, &assistant(&id, &cwd, true, Some(agent), &tool_use(&tid, name, &tool_input(name, &target.join(" ")))));
                 t.sub(agent, &tool_result_rec(&id, &cwd, true, Some(agent), &tid, false, None));
                 println!("fake-claude subtool {agent} {seq}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["subfail", agent, name, target @ ..] => {
+                seq += 1;
+                let tid = format!("toolu_{agent}_{seq}");
+                t.sub(agent, &assistant(&id, &cwd, true, Some(agent), &tool_use(&tid, name, &tool_input(name, &target.join(" ")))));
+                t.sub(agent, &tool_result_rec(&id, &cwd, true, Some(agent), &tid, true, None).replace("[made-up output]", "Exit code 101\\n[made-up output]"));
+                println!("fake-claude subfail {agent} {seq}");
+                std::io::stdout().flush().unwrap();
+                continue;
+            }
+            ["report", agent, words @ ..] => {
+                seq += 1;
+                t.sub(agent, &assistant(&id, &cwd, true, Some(agent), &tool_use(&format!("toolu_{agent}_{seq}"), "SubagentHandback", &serde_json::json!({"message": words.join(" ")}))));
+                println!("fake-claude report {agent}");
                 std::io::stdout().flush().unwrap();
                 continue;
             }

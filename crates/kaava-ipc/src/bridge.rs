@@ -118,6 +118,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // an alert. What the desktop says of its workspace is its own to say.
         M::WatchMissions => Rule::Drive,
         M::Workspace(_) | M::RemoteLog { .. } => Rule::Refused,
+        // Result cards: reports and file names stay on the PC.
+        M::WatchCards => Rule::Refused,
         M::RemoteUnlock { .. } | M::RemotePin { .. } => Rule::Drive,
         // The bridge's own word: the relay passes no phone's on.
         M::RemoteDevice { .. } => Rule::Own,

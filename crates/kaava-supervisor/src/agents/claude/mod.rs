@@ -26,6 +26,7 @@ pub mod adapter;
 pub mod agent_files;
 pub mod brief;
 // Build and test runs in the transcript (the Spy plan, Task 11).
+pub mod cards;
 pub mod checks;
 // A project folder's conversations, for Kaava's own picker (the resume-ux lane).
 pub mod conversations;

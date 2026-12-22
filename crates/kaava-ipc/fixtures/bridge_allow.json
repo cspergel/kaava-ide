@@ -179,6 +179,7 @@
     { "rule": "own",      "json": {"type": "remote_device", "device": {"id": "ph-1", "name": "iPhone"}} },
     { "rule": "drive",    "json": {"type": "remote_unlock", "pin": "123456"} },
     { "rule": "drive",    "json": {"type": "remote_pin", "pin": "123456"} },
-    { "rule": "refused",  "json": {"type": "remote_log", "clear": true} }
+    { "rule": "refused",  "json": {"type": "remote_log", "clear": true} },
+    { "rule": "refused",  "json": {"type": "watch_cards"} }
   ]
 }

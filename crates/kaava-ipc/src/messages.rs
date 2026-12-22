@@ -426,6 +426,9 @@ pub enum ClientMsg {
     /// Optional ([`crate::missions::FEATURE_MISSIONS`]): session `session_id`'s open turn (or its
     /// next) starts a mission of its own ("New mission from here", or a pin).
     SplitMission { session_id: SessionId },
+    /// Optional ([`crate::cards::FEATURE_CARDS`]): every finished agent's result card
+    /// ([`ServerMsg::Card`] each), then each one made. The desktop's alone.
+    WatchCards,
     /// Optional ([`FEATURE_AGENT_LINK`]): whether session `session_id`'s conversation may be
     /// resumed. Answered by `resume_ready` or `resume_refused`.
     ResumeCheck { session_id: SessionId },
@@ -1764,6 +1767,9 @@ pub enum ServerMsg {
     Mission(crate::missions::MissionInfo),
     /// After [`ClientMsg::WatchMissions`]: mission `id` was merged into another or dropped.
     MissionGone { id: u32 },
+    /// After [`ClientMsg::WatchCards`]: agent `agent`'s card, new or made again (it went on and
+    /// finished again).
+    Card(Box<crate::cards::ResultCard>),
     /// The reply to [`ClientMsg::AskDetail`] (to the connection that asked only): `text` absent
     /// once the request closed.
     AskDetail {

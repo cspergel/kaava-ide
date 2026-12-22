@@ -2347,6 +2347,8 @@ pub struct LinkHub {
     me: Weak<LinkHub>,
     /// The Spy (its plan, Task 4): linked tabs' agents, read-only.
     spy: Arc<claude_agent::spy_watch::SpyHub>,
+    /// Finished agents' result cards (kaava-native's Step 3), read as the Spy says they ended.
+    cards: Arc<crate::card_hub::CardHub>,
     /// The collision radar (its plan): the files the Spy sees the agents edit.
     radar: Arc<crate::radar::Radar>,
     /// The build and test runs the Spy sees the agents make (its plan, Task 11), per worktree.
@@ -2514,12 +2516,18 @@ impl LinkHub {
                 }
             }));
             let told = Arc::downgrade(&runs);
+            let files = Arc::downgrade(&spy);
+            let cards = crate::card_hub::CardHub::new(Box::new(move |id, child| files.upgrade()?.child_file(id, child)));
+            let made = Arc::downgrade(&cards);
             spy.on_state(Arc::new(move |id, state| {
                 if let Some(r) = told.upgrade() {
                     r.spy(id, state);
                 }
+                if let Some(c) = made.upgrade() {
+                    c.spy(id, state);
+                }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -4328,6 +4336,15 @@ impl SessionManager {
 
     // ---- The Spy (the Spy plan, Task 4) ----
 
+    /// `watch_cards`: every finished agent's card, then each one made; those that ended before anyone
+    /// watched are read now.
+    pub fn watch_cards(&self, backlog: &Arc<Backlog>) {
+        self.links.cards.watch(backlog);
+        for (id, state) in self.links.spy.states() {
+            self.links.cards.spy(id, &state);
+        }
+    }
+
     /// Every linked tab's Spy state goes to `backlog` from now on ([`kaava_ipc::ServerMsg::Spy`]),
     /// after every one known now; `batched`: the states of one pass in one
     /// [`kaava_ipc::ServerMsg::Spies`].
@@ -5269,6 +5286,7 @@ impl SessionManager {
                     let removed = map.remove(&id);
                     self.watchers.forget(id);
                     self.links.spy.removed(id);
+                    self.links.cards.gone(id);
                     self.links.radar.removed(id);
                     self.links.hooks.ended(id);
                     self.links.remote.forget(id);
