@@ -626,10 +626,12 @@ If v1 must be cut: Read for agents can ship later, with the wrapped screen text 
 |---|---|
 | Typing with a check (10.3), the setting, the `Drive` rule (10.6), the bridge's part | **Built 2026-12-21**: `kaava-ipc/src/remote.rs`, `kaava-supervisor/src/remote.rs`, `SessionManager::remote_input`. Not yet: `wheel` items, the `locked` reason (PIN) |
 | Live view (10.2) | **Built 2026-12-21**: `view.rs`. Rows are numbered for good, so history arrives by scrolling past, and there is no `view_history`: to see further back the phone opens the view again with more `lines` (up to 1000) |
-| Size (10.4) | **Built 2026-12-21**: `size_take`, `size_release`, `sized` (in the tab's stream), `pc_use` (asked, not watched; idle time only, a locked PC is an idle one). The PC's side in kaava-native is to do |
+| Size (10.4) | **Built 2026-12-21**: `size_take`, `size_release`, `sized` (in the tab's stream), `pc_use` (asked, not watched; idle time only, a locked PC is an idle one). The PC's side is kaava-native's |
 | Last answer, names, missions, close, start, PIN, alert timing (10.5) | **Built 2026-12-21**: `desk.rs`. The desktop tells its names (`workspace`) instead of the phone reading its saved layout; each tab's state is the supervisor's own (`tab_state`), a Claude typed in a shell included. Alert words are unchanged ("shop · a tab needs you · Bash") |
 | The phone page | **Built 2026-12-21**: `apps/phone/src/remote/`, checked whole by `apps/phone/e2e/remote.mjs` (real supervisor, bridge and encryption; Chrome, so nothing about iOS). The old companion's views are left in `src/`, unused |
-| Kaava's Settings page, pairing in two steps, the bridge in the installer | to do (kaava-native) |
+| Reading a question (7.2) | **Checked on real ones 2026-12-21**: four screens of Claude Code 2.1.330 from the supervisor's recordings (`apps/phone/src/remote/recorded.json`). Two things the made-up ones hid were fixed: dashed lines round a command, and grey (not dimmed) words under a choice. Trusting a folder has no numbers, so it gets the keys. Codex's are still from its recorded words, not its bytes |
+| Kaava's panel, pairing in two steps, the bridge in the installer | **Built 2026-12-21** in kaava-native, branch `phone-remote` (`remote.rs`, `tabs/remote_mux.rs`, `remote_ui.rs`), checked whole by its `run-m4.ps1 -Script rem`. "Phone connected" is in the status line. Not built: Disconnect (Remove, or turn off), "Typed from phone" on a tab, the record of what a phone did, Send test, turning off by itself (the user wants none) |
+| On a real iPhone (15.4) | to do, with the user |
 
 As built, `remote_input` differs in two small ways: refusals also say `lines` (more than one line into a
 program without bracketed paste; sent again with `lines: true` after the user's yes) and `bad`; and keys

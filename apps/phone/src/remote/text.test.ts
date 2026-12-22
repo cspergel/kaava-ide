@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { inline, joinRows, markdown, plain, readMenu, rowText, type Row } from './text';
+import recorded from './recorded.json';
+import { inline, joinRows, markdown, plain, readMenu, rowText, type Row, type Run } from './text';
 
 const row = (text: string, o: { dim?: boolean; wrapped?: boolean } = {}): Row => {
   const col = Math.max(0, text.search(/\S/));
@@ -45,6 +46,34 @@ describe('a question on the screen', () => {
     const b = readMenu(rows(CODEX))!;
     expect(b.body).toBe('Would you like to run the following command?\n\n$ cargo publish --dry-run');
     expect(b.choices.map((c) => c.text)).toEqual(['Yes, proceed (y)', 'No, and tell Codex what to do differently (esc)']);
+  });
+
+  // Claude Code 2.1.330's own screens at 120 x 30 (kaava-supervisor's fixtures/claude-signals, cut where its
+  // README says, through the supervisor's engine): not what someone thought they look like.
+  const real = (name: keyof typeof recorded): Row[] =>
+    (recorded[name] as unknown as [number, number, string, Run['style']][][]).map((r) => ({ wrapped: false, runs: r.map(([col, cells, text, style]) => ({ col, cells, text, style })) }));
+
+  it('reads a real permission: the whole command, no drawn lines, each choice', () => {
+    const m = readMenu(real('shell'))!;
+    expect(m.body).toBe('PowerShell command\nPing localhost 15 times\n\nping -n 15 127.0.0.1\n\nThis command requires approval\n\nDo you want to proceed?');
+    expect(m.choices.map((c) => [c.text, c.sub])).toEqual([['Yes', ''], ['Yes, and don’t ask again for: ping -n 15 127.0.0.1', ''], ['No', '']]);
+    expect(m.at).toBe(0);
+  });
+
+  it('reads a real file to write, from its name down', () => {
+    const m = readMenu(real('write'))!;
+    expect(m.body).toBe('Create file\nhello.txt\n\n 1 hi\n\nDo you want to create hello.txt?');
+    expect(m.choices.map((c) => c.text)).toEqual(['Yes', 'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)', 'No']);
+  });
+
+  it('reads a real question with words under its choices', () => {
+    const m = readMenu(real('choice'))!;
+    expect(m.body).toBe(' [ ] Color\n\nRed or blue?');
+    expect(m.choices.map((c) => [c.text, c.sub])).toEqual([['Red', 'Pick red.'], ['Blue', 'Pick blue.'], ['Type something.', ''], ['Chat about this', '']]);
+  });
+
+  it('gives no buttons for real choices without numbers (trusting a folder): the keys instead', () => {
+    expect(readMenu(real('trust'))).toBeNull();
   });
 
   it('keeps dimmed words under a choice apart, and follows the mark', () => {

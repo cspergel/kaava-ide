@@ -31,6 +31,8 @@ export function rowText(r: Row): string {
 }
 
 const DRAWN = /[─━═]{8,}/;
+/** A dashed line around part of a question (Claude's, around a command or a file): it parts nothing. */
+const DASHED = /^\s*[╌╍┄┅┈┉]{8,}\s*$/;
 const BOX = /[─━│┌└├╭╰]/;
 const LIST = /^\s*([-•*●⎿$]|\d+[.)])\s/;
 
@@ -85,6 +87,12 @@ export interface Menu {
 }
 
 const CHOICE = /^(\s*)([❯›>▸➤●]?)(\s*)(\d{1,2})[.)]\s+(\S.*?)\s*$/;
+/** Whether row `b`, under a choice's row `a`, is words about it: dimmed, or another colour than its words. */
+function quieter(b: Row, a: Row): boolean {
+  const said = (r: Row): Run[] => r.runs.filter((x) => x.text.trim());
+  const [under, own] = [said(b), said(a).at(-1)];
+  return under.some((r) => (r.style[2] & DIM) !== 0) || (own !== undefined && under.length > 0 && under.every((r) => r.style[0] !== own.style[0]));
+}
 /** Checkbox rows (`[ ]`, `[x]`, `☐`, `☑`): several may be picked, so a tap would not answer. */
 const TICK = /^(\[[ xX✓✔*]\]|[☐☑☒◻◼◯◉])\s/;
 
@@ -93,7 +101,8 @@ const TICK = /^(\[[ xX✓✔*]\]|[☐☑☒◻◼◯◉])\s/;
  * (2 to 9), exactly one marked, nothing but a few lines after them, no checkboxes. Null means "show
  * the text and the keys", never a guess.
  */
-export function readMenu(rows: Row[]): Menu | null {
+export function readMenu(all: Row[]): Menu | null {
+  const rows = all.map((r) => (DASHED.test(rowText(r)) ? { runs: [], wrapped: false } : r));
   const strip = (s: string): string => s.replace(/^\s*[│┃|]/, (m) => ' '.repeat(m.length)).replace(/[│┃|]\s*$/, '');
   const text = rows.map((r) => strip(rowText(r)));
   let end = text.length - 1;
@@ -120,7 +129,7 @@ export function readMenu(rows: Row[]): Menu | null {
     for (let i = h.i + 1; i < to; i += 1) {
       const l = text[i];
       if (!l.trim() || l.search(/\S/) <= h.col) break;
-      if (rows[i].runs.some((r) => (r.style[2] & DIM) !== 0 && r.text.trim())) sub += (sub ? ' ' : '') + l.trim();
+      if (quieter(rows[i], rows[h.i])) sub += (sub ? ' ' : '') + l.trim();
       else words += rows[i - 1].wrapped ? l.trim() : ` ${l.trim()}`;
     }
     return { text: words, sub, row: h.i };

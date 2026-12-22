@@ -334,8 +334,13 @@ async function main() {
   check('the_pin_is_set', await until('Settings again', `[...document.querySelectorAll('[role=switch]')].some((e) => e.innerText.includes('PIN') && e.getAttribute('aria-checked') === 'true')`));
 
   // Switched off at the PC: the phone says so.
+  // As the PC's switch sends it: refused from now on, then the bridge stops.
   say({ type: 'set_setting', key: 'phone_remote', value: 'off' });
+  say({ type: 'set_setting', key: 'phone', value: 'off' });
   check('off_is_said', await until('the word', `document.body.innerText.includes('Kaava Remote is off on')`));
+  await wait(3000);
+  const word = await ev('return document.body.innerText');
+  check('off_stays_said', word.includes('Kaava Remote is off on'), word);
   await shot('16-off');
   check('no_errors_on_the_page', errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|WebSocket|ERR_CONNECTION/.test(e)).length === 0, errors.join('\n'));
   pc.close();

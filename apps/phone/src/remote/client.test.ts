@@ -251,6 +251,9 @@ describe('the connection', () => {
   it('says when Remote is off, the PC sleeps, or Kaava there is too old', () => {
     pc.say({ type: 'remote_off' });
     expect(c.conn).toBe('off');
+    c.dropped('lost');
+    expect(c.conn, 'off stays the reason when its connection ends').toBe('off');
+    c.attach(pc.transport());
     pc.say({ type: 'pc', state: 'asleep', at: 5 });
     expect(c.conn).toBe('asleep');
     c.dropped('lost');

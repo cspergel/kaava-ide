@@ -34,6 +34,8 @@ pub const MAX_RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(600);
 /// How long a stopped bridge has to exit after its stdin closes.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
+/// What was just sent to the phones reaches them in this time, before a bridge turned off is stopped.
+const LAST_WORDS: Duration = Duration::from_millis(250);
 /// `CREATE_NO_WINDOW`: a console program that must never flash a window (as git.rs).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The longest line the bridge may say (a device list is far shorter).
@@ -85,18 +87,20 @@ struct Inner {
 pub struct BridgeHost {
     config: Option<BridgeConfig>,
     inner: Arc<Mutex<Inner>>,
+    /// Held while a bridge runs: one at a time.
+    one: Arc<tokio::sync::Mutex<()>>,
     events: Option<mpsc::UnboundedSender<BridgeEvent>>,
 }
 
 impl BridgeHost {
     /// `None`: no bridge can be started (an in-process test server that doesn't ask for one).
     pub fn new(config: Option<BridgeConfig>) -> Self {
-        Self { config, inner: Arc::default(), events: None }
+        Self { config, inner: Arc::default(), one: Arc::default(), events: None }
     }
 
     /// As [`Self::new`], with what the bridge says sent to `events`.
     pub fn with_events(config: Option<BridgeConfig>, events: mpsc::UnboundedSender<BridgeEvent>) -> Self {
-        Self { config, inner: Arc::default(), events: Some(events) }
+        Self { config, inner: Arc::default(), one: Arc::default(), events: Some(events) }
     }
 
     /// Phone on or off. On starts the bridge (on the current tokio runtime) unless it runs; off
@@ -116,7 +120,7 @@ impl BridgeHost {
         inner.failed = None;
         let (tx, rx) = oneshot::channel();
         inner.stop = Some(tx);
-        tokio::spawn(run(config, Arc::clone(&self.inner), rx, self.events.clone()));
+        tokio::spawn(run(config, Arc::clone(&self.inner), Arc::clone(&self.one), rx, self.events.clone()));
     }
 
     /// One line to the running bridge; `false` if none runs.
@@ -191,7 +195,12 @@ async fn read_lines(stdout: tokio::process::ChildStdout, events: Option<mpsc::Un
 }
 
 /// Runs the bridge until `stop`, restarting a crash within the cap.
-async fn run(config: BridgeConfig, inner: Arc<Mutex<Inner>>, mut stop: oneshot::Receiver<()>, events: Option<mpsc::UnboundedSender<BridgeEvent>>) {
+async fn run(config: BridgeConfig, inner: Arc<Mutex<Inner>>, one: Arc<tokio::sync::Mutex<()>>, mut stop: oneshot::Receiver<()>, events: Option<mpsc::UnboundedSender<BridgeEvent>>) {
+    // Off, then on again at once: the old bridge has gone (and let go of its port) before the new one.
+    let _one = tokio::select! {
+        one = one.lock() => one,
+        _ = &mut stop => return,
+    };
     let tell = |e: BridgeEvent| {
         if let Some(ev) = &events {
             let _ = ev.send(e);
@@ -248,6 +257,8 @@ async fn run(config: BridgeConfig, inner: Arc<Mutex<Inner>>, mut stop: oneshot::
                 crashes.push_back(now);
             }
             _ = &mut stop => {
+                // What the phones were just told (`remote_off`) reaches them first.
+                tokio::time::sleep(LAST_WORDS).await;
                 close(&inner);
                 if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_err() {
                     let _ = child.kill().await;

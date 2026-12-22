@@ -70,6 +70,27 @@ async fn off_is_no_process_on_starts_one_with_its_fixed_argv_and_off_stops_it() 
     assert_eq!(starts(dir.path()).len(), 1);
 }
 
+/// The port a phone was paired with is the bridge's: the next one must find it free.
+#[tokio::test(flavor = "multi_thread")]
+async fn off_and_on_again_at_once_never_runs_two_bridges() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = host(dir.path());
+    h.set_on(true);
+    until("the bridge started", || h.pid().is_some()).await;
+    let first = h.pid().unwrap();
+    h.set_on(false);
+    h.set_on(true);
+    until("the second bridge started", || h.starts() == 2 && h.pid().is_some_and(|p| p != first)).await;
+    assert!(!alive(first), "the first still ran when the second started");
+    // On, then off before it could start: none is left.
+    h.set_on(false);
+    h.set_on(true);
+    h.set_on(false);
+    until("stopped", || h.pid().is_none()).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!((h.pid(), h.is_on(), h.starts()), (None, false, 2));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashing_bridge_is_restarted_three_times_then_phone_pauses_until_turned_on_again() {
     let dir = tempfile::tempdir().unwrap();

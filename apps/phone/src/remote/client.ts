@@ -191,7 +191,8 @@ export class Client {
     this.stopPong?.();
     this.stopPong = null;
     if (this.conn === 'live') this.asOf = this.clock.now();
-    if (this.conn !== 'old') this.conn = conn;
+    // Switched off at the PC stays the reason, until the PC answers again.
+    if (this.conn !== 'old' && !(this.conn === 'off' && conn === 'lost')) this.conn = conn;
     const p = this.pending;
     if (p) {
       this.pending = null;
