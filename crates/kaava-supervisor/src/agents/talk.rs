@@ -1,0 +1,322 @@
+//! A conversation as a phone shows it (Kaava Remote's Chat): what the user wrote, what the agent said,
+//! and one line for each tool call, from the agent's own transcript, read-only. Pure: records in,
+//! [`TalkItem`]s out. Thinking, tool output, side chains and records no rule here names are left out;
+//! a line that will not parse is skipped, never guessed at.
+
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+};
+
+use kaava_ipc::{TalkItem, TalkState};
+use serde_json::Value;
+
+use super::{clock, codex};
+
+/// The most of a command shown when its line is opened.
+pub const WHAT_CAP: usize = 2000;
+/// The most of one text.
+pub const TEXT_CAP: usize = 48 * 1024;
+/// The first look back; doubled until there is enough, up to [`MAX_BACK`].
+const FIRST_BACK: u64 = 1 << 20;
+pub const MAX_BACK: u64 = super::transcript::MAX_BACK;
+/// The most new bytes one answer reads: what is left comes with the next.
+const MAX_STEP: u64 = 8 << 20;
+
+/// Whose transcript it is.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Claude,
+    Codex,
+}
+
+/// What was read: `items` of the bytes `from..to` (`to` after a whole line), `more` before them.
+#[derive(Debug, PartialEq)]
+pub struct Read1 {
+    pub items: Vec<TalkItem>,
+    pub from: u64,
+    pub to: u64,
+    pub more: bool,
+}
+
+/// The transcript at `path` from byte `from` on, or, with none (or one that is no line's start in it),
+/// its last `most` items.
+pub fn read(path: &Path, kind: Kind, id: &str, from: Option<u64>, most: usize) -> io::Result<Read1> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if let Some(from) = from.filter(|at| *at <= len)
+        && starts_line(&mut f, from)?
+    {
+        let bytes = part(&mut f, from, len.min(from + MAX_STEP))?;
+        // A line longer than one step: read whole.
+        let bytes = if whole(&bytes) == 0 && len > from + MAX_STEP { part(&mut f, from, len)? } else { bytes };
+        let end = whole(&bytes);
+        return Ok(Read1 { items: items(&bytes[..end], kind, id), from, to: from + end as u64, more: false });
+    }
+    let mut back = FIRST_BACK;
+    loop {
+        let start = len.saturating_sub(back);
+        let bytes = part(&mut f, start, len)?;
+        let skip = if start == 0 { 0 } else { memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |i| i + 1) };
+        let end = whole(&bytes).max(skip);
+        let mut all = items(&bytes[skip..end], kind, id);
+        if start > 0 && back < MAX_BACK && all.len() < most {
+            back = (back * 4).min(MAX_BACK);
+            continue;
+        }
+        let drop = all.len().saturating_sub(most);
+        all.drain(..drop);
+        return Ok(Read1 { items: all, from: start + skip as u64, to: start + end as u64, more: drop > 0 || start > 0 });
+    }
+}
+
+fn starts_line(f: &mut File, at: u64) -> io::Result<bool> {
+    if at == 0 {
+        return Ok(true);
+    }
+    Ok(part(f, at - 1, at)? == b"\n")
+}
+
+fn part(f: &mut File, from: u64, to: u64) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(to.saturating_sub(from) as usize);
+    f.seek(SeekFrom::Start(from))?;
+    f.take(to.saturating_sub(from)).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Where the last whole line of `bytes` ends (a torn one is left for the next time).
+fn whole(bytes: &[u8]) -> usize {
+    memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)
+}
+
+fn items(bytes: &[u8], kind: Kind, id: &str) -> Vec<TalkItem> {
+    let mut out = Vec::new();
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        match kind {
+            Kind::Claude => claude(line, id, &mut out),
+            Kind::Codex => codex_line(line, &mut out),
+        }
+    }
+    out
+}
+
+fn has(line: &[u8], what: &[u8]) -> bool {
+    memchr::memmem::find(line, what).is_some()
+}
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+fn at_of(v: &Value) -> Option<u64> {
+    str_of(v, "timestamp").and_then(clock::parse)
+}
+fn words(t: &str) -> Option<String> {
+    let t = t.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let end = t.floor_char_boundary(TEXT_CAP);
+    Some(if end < t.len() { format!("{}…", &t[..end]) } else { t.to_owned() })
+}
+fn what(t: &str) -> String {
+    super::claude::brief::cap(t.trim(), WHAT_CAP)
+}
+
+fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
+    if !has(line, b"\"assistant\"") && !has(line, b"\"user\"") && !has(line, b"\"queued_command\"") {
+        return;
+    }
+    let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
+    if str_of(&r, "sessionId").is_some_and(|s| s != id) || r.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    let at = at_of(&r);
+    let blocks = r.get("message").and_then(|m| m.get("content")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    match str_of(&r, "type") {
+        Some("assistant") => {
+            for b in blocks {
+                match str_of(b, "type") {
+                    Some("text") => out.extend(str_of(b, "text").and_then(words).map(|text| TalkItem::Said { text, at })),
+                    Some("tool_use") => {
+                        let (Some(id), Some(tool)) = (str_of(b, "id"), str_of(b, "name")) else { continue };
+                        let i = b.get("input").unwrap_or(&Value::Null);
+                        let target = ["command", "file_path", "notebook_path", "pattern", "url", "query", "skill", "description", "prompt"].iter().find_map(|k| str_of(i, k));
+                        out.push(TalkItem::Did { id: id.into(), tool: tool.into(), what: target.map(what), about: str_of(i, "description").map(super::record::cap_line).filter(|d| !d.is_empty()), at });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some("user") => {
+            for b in blocks.iter().filter(|b| str_of(b, "type") == Some("tool_result")) {
+                if let Some(id) = str_of(b, "tool_use_id") {
+                    let state = if b.get("is_error").and_then(Value::as_bool) == Some(true) { TalkState::Failed } else { TalkState::Done };
+                    out.push(TalkItem::Ended { id: id.into(), state });
+                }
+            }
+            out.extend(super::claude::brief::prompt(&r).as_deref().and_then(words).map(|text| TalkItem::You { text, at }));
+        }
+        // Written while it worked: taken up in the middle of a turn, in a record of its own.
+        Some("attachment") => {
+            let a = &r["attachment"];
+            if str_of(a, "type") == Some("queued_command") && str_of(a, "commandMode") == Some("prompt") {
+                let text = match &a["prompt"] {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Array(parts) => Some(parts.iter().filter_map(|p| str_of(p, "text")).collect::<Vec<_>>().join("\n")),
+                    _ => None,
+                };
+                out.extend(text.and_then(|t| words(&super::record::unpaste(&t))).map(|text| TalkItem::You { text, at }));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
+    const NEEDLES: [&[u8]; 5] = [b"_message\"", b"Message\"", b"_call\"", b"_call_output\"", b"\"turn_aborted\""];
+    if !NEEDLES.iter().any(|n| has(line, n)) {
+        return;
+    }
+    let Ok(r) = serde_json::from_slice::<Value>(line) else { return };
+    let (at, p) = (at_of(&r), &r["payload"]);
+    let id = || str_of(p, "call_id").map(str::to_owned);
+    match (str_of(&r, "type"), str_of(p, "type")) {
+        // A "legacy" history has these two; a "paginated" one the items below, never both.
+        (Some("event_msg"), Some("user_message")) => out.extend(str_of(p, "message").and_then(words).map(|text| TalkItem::You { text, at })),
+        (Some("event_msg"), Some("agent_message")) => out.extend(str_of(p, "message").and_then(words).map(|text| TalkItem::Said { text, at })),
+        (Some("event_msg"), Some("item_completed")) => {
+            let item = &p["item"];
+            let text = || {
+                let parts = item["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                words(&parts.iter().filter_map(|c| str_of(c, "text")).collect::<Vec<_>>().join("\n"))
+            };
+            match str_of(item, "type") {
+                Some("UserMessage") => out.extend(text().map(|text| TalkItem::You { text, at })),
+                Some("AgentMessage") => out.extend(text().map(|text| TalkItem::Said { text, at })),
+                _ => {}
+            }
+        }
+        (Some("response_item"), Some("function_call" | "custom_tool_call" | "local_shell_call")) => {
+            let Some(id) = id() else { return };
+            let name = str_of(p, "name").unwrap_or("local_shell");
+            if name == "wait" {
+                return;
+            }
+            let input = str_of(p, "input").or_else(|| str_of(p, "arguments")).unwrap_or_default();
+            let files = codex::records::patch_files(&input.replace("\\n", "\n"));
+            let args: Value = serde_json::from_str(input).unwrap_or(Value::Null);
+            let argv = p["action"]["command"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "));
+            let (tool, target) = if !files.is_empty() {
+                ("apply_patch", Some(files.join("\n")))
+            } else if let Some(cmd) = codex::records::script_cmd(input).or_else(|| str_of(&args, "cmd").map(str::to_owned)).or(argv) {
+                ("exec_command", Some(cmd))
+            } else {
+                (name, None)
+            };
+            out.push(TalkItem::Did { id, tool: tool.into(), what: target.as_deref().map(what), about: None, at });
+        }
+        // Whether it failed is no field of these.
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => out.extend(id().map(|id| TalkItem::Ended { id, state: TalkState::Done })),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn file(lines: &[Value]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.jsonl");
+        std::fs::write(&p, lines.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+        (d, p)
+    }
+    fn says(items: &[TalkItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                TalkItem::You { text, .. } => format!("you {text}"),
+                TalkItem::Said { text, .. } => format!("said {text}"),
+                TalkItem::Did { id, tool, what, about, .. } => format!("did {id} {tool} {} [{}]", what.as_deref().unwrap_or("-"), about.as_deref().unwrap_or("-")),
+                TalkItem::Ended { id, state } => format!("ended {id} {state:?}"),
+            })
+            .collect()
+    }
+    fn said(t: &str) -> Value {
+        json!({ "type": "assistant", "sessionId": "s", "timestamp": "2026-12-22T10:00:00.000Z", "message": { "content": [{ "type": "text", "text": t }] } })
+    }
+
+    #[test]
+    fn a_claude_conversation_is_what_was_said_and_done() {
+        let (_d, p) = file(&[
+            json!({ "type": "user", "sessionId": "s", "message": { "content": "Fix it" } }),
+            json!({ "type": "user", "sessionId": "s", "isMeta": true, "message": { "content": "not the user's" } }),
+            json!({ "type": "assistant", "sessionId": "s", "message": { "content": [{ "type": "thinking", "thinking": "hidden" }, { "type": "text", "text": "Looking." }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "npm test\nexit", "description": "Run the tests" } }] } }),
+            json!({ "type": "assistant", "sessionId": "s", "isSidechain": true, "message": { "content": [{ "type": "text", "text": "a subagent's" }] } }),
+            json!({ "type": "user", "sessionId": "s", "toolUseResult": {}, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "secret output" }] } }),
+            json!({ "type": "attachment", "sessionId": "s", "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": "also this" } }),
+            json!({ "type": "attachment", "sessionId": "s", "attachment": { "type": "queued_command", "commandMode": "task-notification", "prompt": "<task-notification>x" } }),
+            json!({ "type": "assistant", "sessionId": "other", "message": { "content": [{ "type": "text", "text": "another conversation's" }] } }),
+            said("Done."),
+        ]);
+        let r = read(&p, Kind::Claude, "s", None, 100).unwrap();
+        assert_eq!(says(&r.items), ["you Fix it", "said Looking.", "did t1 Bash npm test\nexit [Run the tests]", "ended t1 Failed", "you also this", "said Done."]);
+        assert_eq!((r.from, r.to, r.more), (0, std::fs::metadata(&p).unwrap().len(), false));
+        assert!(matches!(r.items.last(), Some(TalkItem::Said { at: Some(_), .. })));
+    }
+
+    #[test]
+    fn what_is_new_comes_once_and_a_torn_line_waits() {
+        use std::io::Write;
+        let (_d, p) = file(&[said("one")]);
+        let a = read(&p, Kind::Claude, "s", None, 100).unwrap();
+        let same = read(&p, Kind::Claude, "s", Some(a.to), 100).unwrap();
+        assert_eq!((same.items.len(), same.from, same.to), (0, a.to, a.to));
+        let two = said("two").to_string();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(&two.as_bytes()[..20]).unwrap();
+        assert_eq!(read(&p, Kind::Claude, "s", Some(a.to), 100).unwrap().to, a.to, "a torn line is not passed over");
+        f.write_all(&two.as_bytes()[20..]).unwrap();
+        f.write_all(b"\n").unwrap();
+        assert_eq!(says(&read(&p, Kind::Claude, "s", Some(a.to), 100).unwrap().items), ["said two"]);
+        // A place that is no line's start, or past the end, is no place: the end of the conversation again.
+        for bad in [3, 1 << 40] {
+            let r = read(&p, Kind::Claude, "s", Some(bad), 100).unwrap();
+            assert_eq!((says(&r.items), r.from), (vec!["said one".to_owned(), "said two".to_owned()], 0));
+        }
+    }
+
+    #[test]
+    fn the_last_items_and_whether_there_are_more() {
+        let (_d, p) = file(&(0..10).map(|i| said(&i.to_string())).collect::<Vec<_>>());
+        let r = read(&p, Kind::Claude, "s", None, 3).unwrap();
+        assert_eq!((says(&r.items), r.more), (vec!["said 7".to_owned(), "said 8".to_owned(), "said 9".to_owned()], true));
+        assert!(!read(&p, Kind::Claude, "s", None, 10).unwrap().more);
+        // A record bigger than the first look back: it looks further.
+        let (_d, p) = file(&[said("before"), json!({ "type": "progress", "x": "y".repeat(FIRST_BACK as usize + 9) })]);
+        assert_eq!(says(&read(&p, Kind::Claude, "s", None, 3).unwrap().items), ["said before"]);
+    }
+
+    #[test]
+    fn real_codex_conversations_of_both_kinds() {
+        let of = |n: &str| says(&read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex").join(n), Kind::Codex, "", None, 100).unwrap().items);
+        let a = of("recorded-0.179-turns.rollout");
+        assert!(a[0].starts_with("you Run the shell command git log"), "{a:?}");
+        assert!(a[1].starts_with("said I\u{2019}ll check the latest commit"), "{a:?}");
+        assert!(a[2].contains(" exec_command git log --oneline -1\nGet-Content calc.py [-]"), "{a:?}");
+        assert_eq!(&a[a.len() - 2..], ["you Reply with just the word DONE.", "said DONE"]);
+        let b = of("legacy.rollout");
+        assert_eq!(b.iter().filter(|l| l.starts_with("said")).collect::<Vec<_>>(), ["said Fixed."], "once, not once a kind of record");
+        assert!(b.iter().any(|l| l == "ended call_exec_1 Done"), "{b:?}");
+        assert!(b.iter().any(|l| l == "did call_patch_1 apply_patch src/lib.rs\nnotes/lint.md [-]"), "{b:?}");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_says_so() {
+        let (_d, p) = file(&[said(&"é".repeat(TEXT_CAP))]);
+        let r = read(&p, Kind::Claude, "s", None, 3).unwrap();
+        let Some(TalkItem::Said { text, .. }) = r.items.first() else { panic!() };
+        assert!(text.ends_with('…') && text.len() <= TEXT_CAP + 3, "{}", text.len());
+    }
+}

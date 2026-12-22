@@ -24,6 +24,7 @@ pub mod link;
 // The neutral records and tailer, and a transcript's tail window (the adapters plan, Task A2).
 pub mod record;
 pub mod tail;
+pub mod talk;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};

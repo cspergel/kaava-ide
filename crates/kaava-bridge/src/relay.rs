@@ -137,7 +137,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
-        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
+        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
         // Who is connected: the desktop's to show.
         M::Card(_) | M::RemotePhones { .. } | M::RemoteLog { .. } | M::RemoteDid(_) => false,
         // Missions, asked for with `watch_missions`: only while Kaava Remote is on.
@@ -257,6 +257,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
 /// The features the phone is told of: the supervisor's that the bridge forwards something of.
 pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_PHONE_REMOTE,
+    kaava_ipc::FEATURE_PHONE_TALK,
     "signals",
     "persist",
     "agent_link",

@@ -205,6 +205,22 @@ fn expected(name: &str) -> ServerMsg {
         "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000 },
         "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000 },
         "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },
+        "talk" => ServerMsg::Talk {
+            session_id: 3,
+            talk: Some(Box::new(kaava_ipc::RemoteTalk {
+                conv: "c1".into(),
+                from: 0,
+                to: 900,
+                items: vec![
+                    kaava_ipc::TalkItem::You { text: "Fix it".into(), at: Some(1_797_812_131_000) },
+                    kaava_ipc::TalkItem::Did { id: "t1".into(), tool: "Bash".into(), what: Some("npm test".into()), about: Some("Run the tests".into()), at: None },
+                    kaava_ipc::TalkItem::Ended { id: "t1".into(), state: kaava_ipc::TalkState::Failed },
+                    kaava_ipc::TalkItem::Said { text: "One fails.".into(), at: None },
+                ],
+                more: true,
+            })),
+        },
+        "talk_none" => ServerMsg::Talk { session_id: 4, talk: None },
         "last_answer_none" => ServerMsg::LastAnswer { session_id: 4, answer: None },
         "remote_started" => ServerMsg::RemoteStarted { id: "s1".into(), project: "p1".into(), session: Box::new(info(3, "S03 · Shell", Program::Shell, true, None)) },
         "remote_start_refused" => ServerMsg::RemoteStartRefused { id: "s2".into(), reason: kaava_ipc::RemoteRefusal::NoProject },

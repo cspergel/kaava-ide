@@ -6,6 +6,7 @@
 // - an answer goes in two steps, arrows then Enter, each only if the PC still shows what was read;
 // - every Send says `not_asking`.
 import type { Transport } from '../bridge';
+import { item, type Item as TalkItem } from './talk';
 import { gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
@@ -18,6 +19,10 @@ export const AWAY_MS = 5 * 60_000;
 const PING_MS = 25_000;
 const PONG_MS = 10_000;
 const LIST_MS = 5_000;
+const TALK_MS = 1_500;
+/** The items a chat opens with, and the most kept. */
+export const TALK_FIRST = 80;
+const TALK_MOST = 600;
 const ANSWER_MS = 4_000;
 const REPLY_MS = 10_000;
 
@@ -82,6 +87,15 @@ export interface Answer {
   at: number | null;
   cut: boolean;
 }
+/** An agent tab's conversation as far as it is here. */
+export interface Chat {
+  conv: string;
+  /** Up to here (the PC's own place in it). */
+  to: number;
+  items: TalkItem[];
+  /** There is more before these. */
+  more: boolean;
+}
 export interface Pending {
   tab: number;
   id: string;
@@ -130,6 +144,10 @@ export class Client {
   screen: Screen | null = null;
   answers = new Map<number, Answer | null>();
   drafts = new Map<number, string>();
+  /** Agent tabs' conversations; null: the PC knows none. */
+  chats = new Map<number, Chat | null>();
+  /** What was sent from here and is not in the conversation yet. */
+  sent = new Map<number, Array<{ text: string; at: number }>>();
   /** The text being sent, and the one a drop left in doubt. */
   pending: Pending | null = null;
   unsure: number | null = null;
@@ -157,6 +175,12 @@ export class Client {
   private waits = new Map<string, (r: { ok: boolean; why?: Refusal }) => void>();
   private idle: Array<(ms: number) => void> = [];
   private n = 0;
+  /** The PC can tell a conversation. */
+  private talks = false;
+  private talkAsked: { id: number; at: number } | null = null;
+  private talkTick = 0;
+  /** How many items each tab's chat starts with. */
+  private talkMost = new Map<number, number>();
   private stops: Array<() => void> = [];
   private stopPong: (() => void) | null = null;
 
@@ -273,6 +297,13 @@ export class Client {
         }
         this.conn = m.pc === 'asleep' ? 'asleep' : 'live';
         this.locked = null;
+        this.talks = features.includes('phone_talk');
+        this.talkAsked = null;
+        this.every(TALK_MS, () => {
+          const t = this.screen && this.tab(this.screen.id);
+          this.talkTick += 1;
+          if (t && t.kind !== 'shell' && (t.mark === 'work' || this.sent.has(t.id) || this.talkTick % 4 === 0)) this.askTalk(t.id);
+        });
         this.every(PING_MS, () => {
           this.send({ type: 'ping' });
           this.stopPong ??= this.clock.after(() => this.link?.close(), PONG_MS);
@@ -323,6 +354,7 @@ export class Client {
       case 'tab_state':
         this.states.set(id, { agent: str(m.agent) ? m.agent : null, state: (m.state as AgentState | undefined) ?? null, since: num(m.since) ? m.since : this.clock.now() });
         if (this.screen?.id === id && m.state === 'done') this.askAnswer(id);
+        if (this.screen?.id === id) this.askTalk(id);
         if (!this.sessions.has(id)) this.send({ type: 'list' });
         break;
       case 'mission':
@@ -349,6 +381,9 @@ export class Client {
         this.answers.set(id, a && str(a.text) ? { text: a.text, prompt: str(a.prompt) ? a.prompt : null, at: num(a.at) ? a.at : null, cut: a.cut === true } : null);
         break;
       }
+      case 'talk':
+        this.takeTalk(id, m.talk as Obj | undefined);
+        break;
       case 'pc_use':
         this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
         return;
@@ -404,6 +439,9 @@ export class Client {
     this.drafts.delete(id);
     this.answers.delete(id);
     this.asked.delete(id);
+    this.chats.delete(id);
+    this.sent.delete(id);
+    this.talkMost.delete(id);
     delete this.seen[id];
     if (this.unsure === id) this.unsure = null;
     if (this.screen?.id === id) this.screen = null;
@@ -497,7 +535,10 @@ export class Client {
     if (!again || this.screen?.id !== id) this.screen = { id, cols: 0, rows: 0, top: 0, alt: false, mouse: false, fast: false, phone: false, cursor: null, lines: new Map(), version: 0, history };
     this.screen!.history = history;
     this.send({ type: 'view_open', session_id: id, lines: history });
-    if (this.tab(id)?.kind !== 'shell') this.askAnswer(id);
+    if (this.tab(id)?.kind !== 'shell') {
+      this.askAnswer(id);
+      this.askTalk(id);
+    }
   }
   closeView(): void {
     if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
@@ -505,6 +546,58 @@ export class Client {
   }
   askAnswer(id: number): void {
     this.send({ type: 'last_answer', session_id: id });
+  }
+
+  /** What is new in a tab's conversation, or its end. One question at a time, so nothing comes twice. */
+  askTalk(id: number, afresh = false): void {
+    if (!this.talks || !this.live) return;
+    const now = this.clock.now();
+    if (this.talkAsked && now - this.talkAsked.at < REPLY_MS && !(this.talkAsked.id !== id)) return;
+    this.talkAsked = { id, at: now };
+    const had = afresh ? null : this.chats.get(id);
+    this.send({ type: 'talk', session_id: id, ...(had ? { conv: had.conv, from: had.to } : {}), most: this.talkMost.get(id) ?? TALK_FIRST });
+  }
+  /** Shows more of what came before. */
+  earlier(id: number): void {
+    this.talkMost.set(id, TALK_MOST);
+    this.talkAsked = null;
+    this.askTalk(id, true);
+  }
+  /** Whether more of it can be asked for. */
+  canEarlier(id: number): boolean {
+    return this.live && this.chats.get(id)?.more === true && this.talkMost.get(id) !== TALK_MOST;
+  }
+  private takeTalk(id: number, t: Obj | undefined): void {
+    if (this.talkAsked?.id === id) this.talkAsked = null;
+    if (!t || !str(t.conv) || !num(t.to) || !Array.isArray(t.items)) {
+      this.chats.set(id, null);
+      return;
+    }
+    const items = t.items.flatMap((x) => item(x) ?? []);
+    const had = this.chats.get(id);
+    if (had && had.conv === t.conv && t.from === had.to) {
+      had.to = t.to;
+      if (items.length > 0) had.items = [...had.items, ...items];
+      const over = had.items.length - TALK_MOST * 2;
+      if (over > 0) Object.assign(had, { items: had.items.slice(over), more: true });
+    } else if (had && had.conv === t.conv && t.more !== true && t.from !== 0 && num(t.from) && t.from > 0) {
+      // An answer to a question asked before this chat was read afresh: its place is not here.
+      return;
+    } else this.chats.set(id, { conv: t.conv, to: t.to, items, more: t.more === true });
+    this.settle(id, items);
+  }
+  /** What was sent and is in the conversation now is no longer waiting to be. */
+  private settle(id: number, items: TalkItem[]): void {
+    let left = this.sent.get(id);
+    if (!left) return;
+    const flat = (s: string): string => s.replace(/\s+/g, ' ').trim();
+    for (const i of items) {
+      if (i.kind !== 'you') continue;
+      const at = left.findIndex((s) => flat(s.text) === flat(i.text) || (i.text.startsWith('/') && flat(s.text).startsWith(flat(i.text))));
+      if (at >= 0) left = left.filter((_, k) => k !== at);
+    }
+    if (left.length > 0) this.sent.set(id, left);
+    else this.sent.delete(id);
   }
 
   /** The screen's own rows (no history), a missing one empty. */
@@ -539,6 +632,10 @@ export class Client {
       if (this.pending?.id !== req) return;
       this.pending = null;
       if (r.ok) {
+        if (enter && this.talks && this.tab(id)?.kind !== 'shell') {
+          this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now() }]);
+          this.askTalk(id);
+        }
         if (!enter) this.onSay(`Typed into ${this.tab(id)?.name ?? 'the tab'}, without Enter.`);
         return;
       }

@@ -301,3 +301,66 @@ describe('the connection', () => {
     expect(fitted).toBe(1);
   });
 });
+
+describe('an agent tab\'s conversation', () => {
+  const talk = (o: object): void => pc.say({ type: 'talk', session_id: 1, talk: { conv: 'k', from: 0, to: 100, items: [{ kind: 'you', text: 'Fix it' }, { kind: 'said', text: 'Fixed.' }], more: true, ...o } });
+  const texts = (): string[] => (c.chats.get(1)?.items ?? []).map((i) => ('text' in i ? i.text : i.kind));
+  beforeEach(() => {
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk'] });
+    pc.sent = [];
+    c.view(1);
+  });
+
+  it('is asked for when the tab opens, then only what is new, one question at a time', () => {
+    expect(pc.take('talk')).toEqual([{ type: 'talk', session_id: 1, most: 80 }]);
+    pc.pass(3_000);
+    expect(pc.take('talk')).toEqual([]);
+    talk({ from: 40 });
+    pc.pass(1_500);
+    expect(pc.take('talk')).toEqual([{ type: 'talk', session_id: 1, conv: 'k', from: 100, most: 80 }]);
+    talk({ from: 100, to: 150, items: [{ kind: 'said', text: 'And more.' }], more: false });
+    expect(texts()).toEqual(['Fix it', 'Fixed.', 'And more.']);
+    expect(c.chats.get(1)).toMatchObject({ to: 150, more: true });
+  });
+
+  it('starts over with another conversation', () => {
+    talk({});
+    talk({ conv: 'new', from: 0, to: 9, items: [{ kind: 'you', text: 'Hello' }], more: false });
+    expect(texts()).toEqual(['Hello']);
+  });
+
+  it('asks for more of what came before, once', () => {
+    talk({});
+    pc.take('talk');
+    expect(c.canEarlier(1)).toBe(true);
+    c.earlier(1);
+    expect(pc.take('talk')).toEqual([{ type: 'talk', session_id: 1, most: 600 }]);
+    expect(c.canEarlier(1)).toBe(false);
+  });
+
+  it('shows what was sent until the conversation has it', () => {
+    talk({});
+    pc.say(view(1, 1, ['> ']));
+    pc.take('remote_input');
+    c.sendText(1, 'Add  a test');
+    const [m] = pc.take('remote_input');
+    expect(c.sent.get(1)).toBeUndefined();
+    pc.say({ type: 'remote_input_ok', id: m.id });
+    expect(c.sent.get(1)).toMatchObject([{ text: 'Add  a test' }]);
+    talk({ from: 100, to: 120, items: [{ kind: 'you', text: 'Add a test' }], more: false });
+    expect(c.sent.has(1)).toBe(false);
+  });
+
+  it('is never asked of a PC that cannot tell it, nor for a shell', () => {
+    pc.say(welcome);
+    pc.sent = [];
+    c.view(1);
+    pc.pass(10_000);
+    expect(pc.take('talk')).toEqual([]);
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk'] });
+    c.view(2);
+    pc.sent = [];
+    pc.pass(10_000);
+    expect(pc.take('talk')).toEqual([]);
+  });
+});

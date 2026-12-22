@@ -89,6 +89,23 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     let conv = linked(&mut c, a).await;
     assert!(c.output(a).contains(&format!("fake-codex ready {conv}")), "linked to its own session: {}", c.output(a));
 
+    // Its conversation as a phone's Chat shows it (Kaava Remote): nothing while Remote is off, then what
+    // was said, then nothing it already has.
+    let talk = |conv: Option<String>, from| ClientMsg::Talk { session_id: a, conv, from, most: 80 };
+    c.send(&talk(None, None)).await;
+    assert!(matches!(c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await, ServerMsg::Talk { talk: None, .. }), "Remote is off");
+    manager.set_phone_remote(true);
+    c.send(&talk(None, None)).await;
+    let ServerMsg::Talk { talk: Some(t), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };
+    assert_eq!(t.conv, conv);
+    assert!(t.items.iter().any(|i| matches!(i, kaava_ipc::TalkItem::You { text, .. } if text == "fix the lint")), "{:?}", t.items);
+    c.send(&talk(Some(conv.clone()), Some(t.to))).await;
+    let ServerMsg::Talk { talk: Some(n), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };
+    assert_eq!((n.from, n.items.len()), (t.to, 0), "only what is new");
+    c.send(&talk(Some("another".into()), Some(t.to))).await;
+    let ServerMsg::Talk { talk: Some(o), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };
+    assert_eq!(o.items, t.items, "another conversation's place is no place in this one");
+
     // Held while it runs.
     c.send(&ClientMsg::ResumeCheck { session_id: a }).await;
     let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;

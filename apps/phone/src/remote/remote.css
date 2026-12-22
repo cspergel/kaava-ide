@@ -307,3 +307,29 @@ a.btn{text-decoration:none}
 .full form{margin:0}
 .scan video{width:100%;border-radius:14px;background:#000}
 .act{min-height:48px;width:100%;border-radius:12px;background:var(--s3);border:1px solid var(--b2)}
+
+/* ---- the conversation ---- */
+.chat{display:flex;flex-direction:column;gap:16px}
+.bit{min-width:0}
+.bit.you{align-self:flex-end;max-width:86%}
+.bub{background:var(--s3);border-radius:18px 18px 5px 18px;padding:10px 14px;font-size:var(--rs);line-height:1.42;white-space:pre-wrap;overflow-wrap:anywhere}
+.you.long .bub{max-height:13.5em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 75%,transparent);mask-image:linear-gradient(#000 75%,transparent)}
+.wait-its-turn .bub{opacity:.72}.wait-its-turn .rsrc{margin:4px 4px 0;text-align:right}
+.said-by .rans>:last-child{margin-bottom:0}.said-by .rans>:first-child{margin-top:0}
+.bit.did{margin:-6px 0}
+.call{font-size:0.9375rem;color:var(--tx2)}
+.call summary,.cl{display:flex;align-items:center;gap:8px;min-height:44px;list-style:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.cl{cursor:default}
+.call summary::-webkit-details-marker{display:none}
+.cw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call[open]>summary .cw{white-space:normal}
+.call summary svg{color:var(--tx3);flex:none}
+.call[open]>summary svg{transform:rotate(90deg)}
+.cf{flex:none;color:var(--fail);font-weight:600}.co{flex:none;color:var(--work)}
+.calls{border-left:2px solid var(--b2);padding-left:13px;margin-left:2px}
+.call pre{margin:0 0 10px;padding:11px 13px;border-radius:11px;background:var(--canvas);border:1px solid var(--b2);font:max(14px,calc(var(--rs) - 3px))/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tx)}
+.bit.now{display:flex;align-items:center;gap:9px;font-size:0.9375rem;color:var(--work)}
+.bit.now span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.earlier{align-self:center;margin:0}
+.send.halt span{background:var(--s3);color:var(--tx)}
+@media (prefers-reduced-motion:no-preference){.bit.now .g{animation:turn 2.4s linear infinite}@keyframes turn{to{transform:rotate(1turn)}}}

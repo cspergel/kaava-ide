@@ -1199,6 +1199,16 @@ pub enum ClientMsg {
     WatchWorkspace,
     /// ([`crate::FEATURE_PHONE_REMOTE`]) An agent tab's last finished answer: [`ServerMsg::LastAnswer`].
     LastAnswer { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_TALK`]) An agent tab's conversation: what came after byte `from` of
+    /// conversation `conv`, or its last `most` items: [`ServerMsg::Talk`].
+    Talk {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conv: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+        most: u32,
+    },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A new tab in project `project` (its id), as wide as the phone:
     /// [`ServerMsg::RemoteStarted`] or [`ServerMsg::RemoteStartRefused`] with the same `id`.
     RemoteStart { id: String, project: String, kind: crate::RemoteKind, cols: u16, rows: u16 },
@@ -2175,6 +2185,12 @@ pub enum ServerMsg {
         session_id: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<Box<crate::RemoteAnswer>>,
+    },
+    /// ([`crate::FEATURE_PHONE_TALK`]) `talk` absent: no conversation is known.
+    Talk {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        talk: Option<Box<crate::RemoteTalk>>,
     },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone started a tab in project `project`: to that phone, and
     /// to the desktop, which makes it a tab.

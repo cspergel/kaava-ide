@@ -161,6 +161,60 @@ pub struct RemoteAnswer {
     pub cut: bool,
 }
 
+/// The feature: `talk` is understood.
+pub const FEATURE_PHONE_TALK: &str = "phone_talk";
+/// The most items one `talk` answer holds.
+pub const MAX_TALK: usize = 600;
+
+/// One thing in an agent's conversation, in its order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TalkItem {
+    /// The user's words.
+    You {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// The agent's words (Markdown).
+    Said {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// A tool call: `what` its command, files or subject, `about` its own words for it.
+    Did {
+        id: String,
+        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// Tool call `id` came back.
+    Ended { id: String, state: TalkState },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkState {
+    Done,
+    Failed,
+}
+
+/// Part of conversation `conv`: its bytes `from..to`. The phone's own `from` back: what is new since;
+/// another: start over with these. `more`: there is more before them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTalk {
+    pub conv: String,
+    pub from: u64,
+    pub to: u64,
+    pub items: Vec<TalkItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
 /// `remote_input`: `items` typed in order into session `session_id`, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteInput {

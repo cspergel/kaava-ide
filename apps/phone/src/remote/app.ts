@@ -1,11 +1,12 @@
 // Kaava Remote's views (docs/design/phone-remote/DESIGN.md; the prototype beside it): Home, a tab
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
-import { AWAY_MS, HISTORY_MOST, refusalWords, type Client, type Key, type Kind, type Tab } from './client';
+import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Tab } from './client';
 import { answerEl, codeEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
+import { bits, callMore, callWords, sumWords, type Bit, type Call } from './talk';
 import type { Link } from '../channel/run';
 
 export interface Env {
@@ -21,6 +22,8 @@ type Policy = 'auto' | 'pc' | 'phone';
 /** How a tab is shown; kept while the app runs. */
 interface Look {
   view: 'read' | 'screen';
+  /** The user picked the view: it is theirs until the app is opened again. */
+  chosen: boolean;
   /** The question card put away for the keys. */
   keysOnly: boolean;
   more: boolean;
@@ -75,7 +78,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const looks = new Map<number, Look>();
   const look = (): Look => {
     let l = looks.get(tabId);
-    if (!l) looks.set(tabId, (l = { view: 'screen', keysOnly: false, more: false, direct: false, stick: true, armed: 0 }));
+    if (!l) looks.set(tabId, (l = { view: 'screen', chosen: false, keysOnly: false, more: false, direct: false, stick: true, armed: 0 }));
     return l;
   };
   const push = (v: View): void => {
@@ -222,7 +225,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     starting = null;
     const l = look();
     Object.assign(l, { keysOnly: false, more: false, direct: false, stick: true, armed: Date.now() + 500 });
-    if (t.mark === 'done' && t.kind !== 'shell') l.view = 'read';
+    if (t.kind !== 'shell' && !l.chosen) l.view = 'read';
     fitted = false;
     c.view(id);
     c.sawTab(id);
@@ -275,7 +278,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     dock.append(
       h('div.noteat'),
       h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l, only]) => key(k, w, l, `${k === 'ctrl_c' ? '.stop' : w.length === 1 ? '.arrow' : ''}${only ? `.for-${only === 'shell' ? 'shell' : 'agent'}` : ''}`))),
-      h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => send() }, h('span', null, icon('up')))),
+      h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => (stopping() ? c.key(tabId, 'esc', `Asked ${c.tab(tabId)!.name} to stop`) : send()) }, h('span', null, icon('up')))),
       h('div.more', null, ...MORE.map(([k, w, l]) => key(k, w, l)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
     );
     const head = h(
@@ -283,7 +286,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       null,
       h('button.back', { type: 'button', onclick: back }, icon('back'), h('b')),
       h('button.title', { type: 'button', onclick: () => Date.now() - swiped > 300 && show('tabs') }, h('span.n'), h('span.d')),
-      h('div.seg', { role: 'group', 'aria-label': 'Show' }, ...(['read', 'screen'] as const).map((v) => h('button', { type: 'button', 'data-seg': v, onclick: () => ((look().view = v), (look().stick = true), (look().keysOnly = v === 'screen' && c.tab(tabId)?.mark === 'need'), tabFill(true), autoFit()) }, h('span', null, v === 'read' ? 'Read' : 'Screen')))),
+      h('div.seg', { role: 'group', 'aria-label': 'Show' }, ...(['read', 'screen'] as const).map((v) => h('button', { type: 'button', 'data-seg': v, onclick: () => ((look().view = v), (look().chosen = true), (look().stick = true), (look().keysOnly = v === 'screen' && c.tab(tabId)?.mark === 'need'), tabFill(true), autoFit()) }, h('span', null, v === 'read' ? 'Read' : 'Screen')))),
       h('button.back.opt', { type: 'button', 'aria-label': 'Tab options', onclick: () => show('menu') }, icon('dots')),
     );
     view.replaceChildren(head, h('div.off'), h('div.tmid', null, h('div.term', { role: 'group', tabindex: 0, 'aria-label': 'Screen' }, h('div.grid', null, h('div.cur'))), h('div.read', { tabindex: 0 }), h('div.pills')), h('div.askat'), dock);
@@ -303,6 +306,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (s && !l.stick && term.scrollTop < 60 && s.history < HISTORY_MOST && !s.alt && s.version > 0) c.view(s.id, HISTORY_MOST, true);
       pills();
     }, { passive: true });
+    q('.read').addEventListener('scroll', () => pills(), { passive: true });
     // Swipe the title sideways for the next tab; never from the edge, which is the phone's own Back.
     let x0: number | null = null;
     head.addEventListener('pointerdown', (e) => (x0 = e.clientX > 30 && innerWidth - e.clientX > 30 ? e.clientX : null));
@@ -343,6 +347,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.title .d'), word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${word} · ${project}`), spot(t?.color ?? null)]);
     q('.title').setAttribute('aria-label', `${name}, ${project}, ${word}. Switch tab`);
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
+    // A conversation just begun in a tab started from here: from now on it is a chat.
+    if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';
+    for (const b of view.querySelectorAll<HTMLElement>('[data-seg]')) {
+      const label = b.dataset.seg === 'screen' ? 'Terminal' : kind === 'shell' ? 'Text' : 'Chat';
+      if (b.firstElementChild!.textContent !== label) b.firstElementChild!.textContent = label;
+    }
     // A question shows what came before it as text, over its card.
     const reading = need && !l.keysOnly ? true : l.view === 'read';
     for (const b of view.querySelectorAll<HTMLElement>('[data-seg]')) b.setAttribute('aria-pressed', String((b.dataset.seg === 'read') === reading));
@@ -418,7 +428,11 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const near = !el.dataset.k || el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
     const answer = c.answers.get(tabId);
     const need = t?.mark === 'need' && !look().keysOnly;
-    el.classList.toggle('over', need && !land());
+    const chat = need && land() ? null : chatOf();
+    el.classList.toggle('over', need && !land() && !chat);
+    el.classList.toggle('chatting', !!chat);
+    if (chat) return chatFill(el, t!);
+    drawnChat = null;
     const wrapped = (rows: Row[]): HTMLElement => h('div.rtext', null, ...hanging(joinRows(rows, s?.cols).trim()));
     const m = need ? c.menu() : null;
     const byAnswer = !need && t?.kind !== 'shell' && !!answer;
@@ -460,14 +474,104 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     if (question) el.scrollTop = Math.min(el.scrollTop, question.offsetTop - el.offsetTop);
   }
 
+  // ---- the conversation ----
+  /** The tab's chat, once there is something in it. */
+  const chatOf = (): Chat | null => {
+    const x = tabId > 0 ? c.chats.get(tabId) : null;
+    return x && (x.items.length > 0 || c.sent.has(tabId)) ? x : null;
+  };
+  /** Send is Stop: it works, and nothing is written. */
+  const stopping = (): boolean => {
+    const t = c.tab(tabId);
+    return c.live && t?.mark === 'work' && look().view === 'read' && !look().direct && c.pending === null && !q<HTMLTextAreaElement>('#say').value.trim();
+  };
+  /** The calls and messages opened by hand. */
+  const opened = new Set<string>();
+  let drawnChat: { tab: number; conv: string; parts: Array<{ key: string; el: HTMLElement }> } | null = null;
+  const fold = (key: string, el: HTMLElement): HTMLElement => {
+    const d = el as HTMLDetailsElement;
+    d.open = opened.has(key);
+    d.addEventListener('toggle', () => (d.open ? opened.add(key) : opened.delete(key)));
+    return d;
+  };
+  const asking = (): boolean => c.tab(tabId)?.mark === 'need';
+  const callEl = (x: Call): HTMLElement => {
+    const more = callMore(x);
+    const line = [h('span.cw', null, callWords(x)), x.state === 'failed' ? h('span.cf', null, 'failed') : x.state === 'open' ? h('span.co', null, asking() ? 'waiting for you' : 'running') : null];
+    return more ? fold(x.id, h('details.call', null, h('summary', null, ...line, icon('fold')), h('pre', { tabindex: 0 }, more))) : h('div.call', null, h('div.cl', null, ...line));
+  };
+  const bitEl = (b: Bit, key: string): HTMLElement => {
+    if (b.kind === 'said') return h('div.bit.said-by', null, answerEl(b.text));
+    if (b.kind === 'you') {
+      const long = b.text.length > 700 || b.text.split('\n').length > 12;
+      const el = h(`div.bit.you${long && !opened.has(key) ? '.long' : ''}`, null, h('div.bub', null, h('span.sr', null, 'You: '), ...inlineText(b.text)));
+      if (long && !opened.has(key)) el.append(h('button.plain', { type: 'button', onclick: () => (opened.add(key), el.classList.remove('long'), el.lastElementChild!.remove()) }, 'Show all'));
+      return el;
+    }
+    if (b.calls.length === 1) return h('div.bit.did', null, callEl(b.calls[0]));
+    const failed = b.calls.filter((x) => x.state === 'failed').length;
+    return h('div.bit.did', null, fold(`g${b.calls[0].id}`, h('details.call.many', null, h('summary', null, h('span.cw', null, sumWords(b.calls)), failed > 0 ? h('span.cf', null, `${failed} failed`) : null, icon('fold')), h('div.calls', null, ...b.calls.map(callEl)))));
+  };
+  /** Only what changed is drawn again: what is open, selected or being read stays. */
+  function chatFill(el: HTMLElement, t: Tab): void {
+    const chat = c.chats.get(tabId)!;
+    const fresh = !drawnChat || drawnChat.tab !== tabId || drawnChat.conv !== chat.conv || !el.querySelector('.chat');
+    if (fresh) {
+      delete el.dataset.k;
+      el.replaceChildren(h('div.in.chat', { role: 'log', 'aria-label': `Conversation with ${PROGRAM[t.kind]}` }));
+      drawnChat = { tab: tabId, conv: chat.conv, parts: [] };
+    }
+    const near = el.scrollTop + el.clientHeight >= el.scrollHeight - 60;
+    const list = el.querySelector<HTMLElement>('.chat')!;
+    const want: Array<{ key: string; make: () => HTMLElement }> = [];
+    if (chat.more) want.push({ key: `more${c.canEarlier(tabId)}`, make: () => (c.canEarlier(tabId) ? h('button.plain.earlier', { type: 'button', onclick: () => c.earlier(tabId) }, 'Show earlier') : h('p.rsrc.earlier', null, 'The rest is on the PC.')) });
+    const all = bits(chat.items);
+    all.forEach((b, i) => {
+      const key = b.kind === 'did' ? `d${b.calls.map((x) => x.id + x.state).join()}${asking() && b.calls.some((x) => x.state === 'open')}` : `${b.kind}${b.at ?? i}/${b.text.length}/${b.text.slice(0, 40)}`;
+      want.push({ key, make: () => bitEl(b, key) });
+    });
+    // Sent, but not taken up: it is waiting its turn, or was no message (a menu's answer).
+    const waiting = (c.sent.get(tabId) ?? []).filter((s) => t.mark === 'work' || Date.now() - s.at < 10_000);
+    for (const s of waiting) want.push({ key: `w${s.at}`, make: () => h('div.bit.you.wait-its-turn', null, h('div.bub', null, s.text), h('p.rsrc', null, t.mark === 'work' ? 'Sent. It reads this when it can.' : 'Sent')) });
+    if (t.mark === 'work') {
+      const end = all[all.length - 1];
+      const now = end?.kind === 'did' ? end.calls.filter((x) => x.state === 'open').pop() : undefined;
+      const words = `Working${t.since > 0 && ago(t.since) !== 'now' ? ` · ${ago(t.since)}` : ''}${now ? ` · ${callWords(now)}` : ''}`;
+      want.push({ key: `now${words}`, make: () => h('div.bit.now', null, mark('work'), h('span', null, words)) });
+    }
+    const parts = drawnChat!.parts;
+    let same = 0;
+    while (same < parts.length && same < want.length && parts[same].key === want[same].key) same += 1;
+    // More was put before: what is being read keeps its place.
+    const fromEnd = el.scrollHeight - el.scrollTop;
+    const grewAbove = !fresh && same === 0 && parts.length > 0 && !near;
+    if (same < parts.length || same < want.length) {
+      for (const p of parts.splice(same)) p.el.remove();
+      for (const w of want.slice(same)) {
+        const x = w.make();
+        parts.push({ key: w.key, el: x });
+        list.append(x);
+      }
+    }
+    if (fresh) {
+      el.scrollTop = el.scrollHeight;
+      // A long last answer is read from its start.
+      const end = [...list.querySelectorAll<HTMLElement>('.said-by')].pop();
+      if (t.mark !== 'work' && end && end === list.lastElementChild && end.offsetHeight > el.clientHeight - 40) el.scrollTop = end.offsetTop - el.offsetTop - 12;
+    } else if (near) el.scrollTop = el.scrollHeight;
+    else if (grewAbove) el.scrollTop = el.scrollHeight - fromEnd;
+  }
+
   function pills(): void {
     const s = c.screen;
     const l = look();
     const t = c.tab(tabId);
     const on = !q('.term').hidden && !!s;
     const wide = on && c.live && !!t?.alive && !s.phone && s.cols * cell() > q('.term').clientWidth + 8;
-    fill(q('.pills'), [on, held, wide, l.stick].join(), () =>
-      !on ? [] : [
+    const r = q('.read');
+    const back = !r.hidden && r.classList.contains('chatting') && r.scrollTop + r.clientHeight < r.scrollHeight - 200;
+    fill(q('.pills'), [on, held, wide, l.stick, back].join(), () =>
+      !on ? [back ? h('button.pill', { type: 'button', onclick: () => r.scrollTo({ top: 1e7, behavior: smooth ? 'smooth' : 'auto' }) }, icon('down'), 'Latest') : null] : [
         held ? h('button.pill.l', { type: 'button', onclick: () => (getSelection()?.removeAllRanges(), tabFill()) }, 'Paused while you select') : wide ? h('button.pill.l', { type: 'button', onclick: () => fit() }, icon('fit'), 'Fit to phone') : null,
         !held && !l.stick ? h('button.pill', { type: 'button', onclick: () => ((l.stick = true), q('.term').scrollTo({ top: 1e7 }), pills()) }, icon('down'), 'Latest') : null,
       ],
@@ -499,8 +603,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     box.placeholder = to;
     box.setAttribute('aria-label', to);
     const sendB = q<HTMLButtonElement>('.send');
-    sendB.disabled = !ok || need || l.direct || !box.value.trim() || c.pending !== null;
-    sendB.setAttribute('aria-label', `Send to ${name}`);
+    const stop = stopping();
+    sendB.disabled = !stop && (!ok || need || l.direct || !box.value.trim() || c.pending !== null);
+    sendB.setAttribute('aria-label', stop ? `Stop ${PROGRAM[kind]}` : `Send to ${name}`);
+    if (sendB.classList.contains('halt') !== stop) {
+      sendB.classList.toggle('halt', stop);
+      sendB.firstElementChild!.replaceChildren(icon(stop ? 'stop' : 'up'));
+    }
     const slow = c.pending?.tab === tabId ? Date.now() - c.pending.at : 0;
     const act = (words: string, f: () => void): HTMLElement => h('button', { type: 'button', onclick: f }, words);
     const [k, note]: [string, () => HTMLElement | null] = dead
@@ -758,7 +867,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
           opts([['phone', 'Phone size'], ['pc', "PC's size"]], s?.phone ? 'phone' : 'pc', (v) => {
             shut();
             if (v === 'phone') {
-              look().view = 'screen';
+              Object.assign(look(), { view: 'screen', chosen: true });
               draw();
               fit();
             } else {

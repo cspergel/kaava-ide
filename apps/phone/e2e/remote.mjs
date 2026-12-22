@@ -51,6 +51,13 @@ Start-Sleep -Seconds 600
 
 const env = { ...process.env, KAAVA_STATE_DIR: state, KAAVA_TEST: '1' };
 for (const k of ['KAAVA_HOOK_PORT', 'KAAVA_HOOK_TOKEN', 'KAAVA_SESSION_ID']) delete env[k];
+// Codex's stand-in (no real Codex runs), with a scratch home: its conversation is a real rollout file.
+const codexHome = path.join(dir, 'codex');
+fs.mkdirSync(codexHome);
+env.KAAVA_CODEX_PATH = path.join(dir, 'codex.exe');
+env.KAAVA_CODEX_HOME = codexHome;
+fs.copyFileSync(path.join(bin, 'kaava-test-fake-codex.exe'), env.KAAVA_CODEX_PATH);
+fs.writeFileSync(`${env.KAAVA_CODEX_PATH}.codex-home`, codexHome);
 const exe = path.join(bin, 'kaava-supervisor.exe');
 const sup = spawn(exe, ['run'], { env, stdio: 'ignore' });
 let chrome = null;
@@ -178,7 +185,14 @@ async function main() {
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await c('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
   const shows = (t) => `document.querySelector('.grid')?.innerText.replace(/\\u00a0/g, ' ').includes(${JSON.stringify(t)})`;
-  const row = (name) => tap('.proj .row', name);
+  /** A tab's row in its project, the project opened first when it is folded (nothing goes on in it). */
+  const row = async (name) => {
+    if (!(await ev(`return [...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes(${JSON.stringify(name)}))`))) {
+      await tap('.phead', 'shop');
+      taps -= 1;
+    }
+    return tap('.proj .row', name);
+  };
 
   // First run: an iPhone's Safari is told to install first; it may go on without alerts.
   check('safari_is_told_to_install_first', await until('the install step', `document.body.innerText.includes('Put Kaava on your Home Screen first')`));
@@ -216,7 +230,7 @@ async function main() {
   await shot('05-question');
   await wait(600);
   await tap('.ch', "don't ask again");
-  await until('the answer', shows('picked'), 8000);
+  await until('the answer', `document.querySelector('.read').innerText.includes('picked')`, 8000);
   check('a_answered_with_the_choice_tapped', fs.existsSync(path.join(work, 'picked.txt')) && fs.readFileSync(path.join(work, 'picked.txt'), 'utf8').trim() === 'npm install zod@4 --save-exact=2', fs.existsSync(path.join(work, 'picked.txt')) ? fs.readFileSync(path.join(work, 'picked.txt'), 'utf8') : 'nothing picked');
   check('a_two_taps', taps === 2, String(taps));
   await shot('06-answered');
@@ -280,6 +294,38 @@ async function main() {
   await tap('.btn.bad', 'Close');
   check('closed_and_back_home', await until('Home', `document.querySelector('.hbody')`));
   await hear((m) => m.type === 'remote_closed');
+
+  // (g) An agent's tab opened from its project is its conversation, live: what was said, what it did.
+  say({ type: 'spawn_agent', agent: 'codex', cwd: work, cols: 120, rows: 30 });
+  const agentTab = (await hear((m) => m.type === 'spawned')).session.session_id;
+  const tabsNow = (l) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: l.map(([session_id, name]) => ({ session_id, name })) }] });
+  tabsNow([...names, [agentTab, 'Lint fixes']]);
+  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Lint fixes'))`);
+  await wait(1500);
+  say({ type: 'input', session_id: agentTab, data: 'prompt fix the lint\r' });
+  await row('Lint fixes');
+  check('g_an_agents_tab_opens_as_a_chat', await until('the chat', `document.querySelector('.bit.you')?.innerText.includes('fix the lint') && !document.querySelector('.grid')?.offsetParent`));
+  const rollout = fs.readdirSync(codexHome, { recursive: true }).map(String).find((f) => f.endsWith('.jsonl'));
+  const add = (type, payload) => fs.appendFileSync(path.join(codexHome, rollout), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);
+  add('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cargo clippy\ncargo test' }), call_id: 'c1' });
+  add('response_item', { type: 'function_call_output', call_id: 'c1', output: 'the output stays on the PC' });
+  add('event_msg', { type: 'agent_message', message: 'Two warnings are **gone**.' });
+  check('g_what_it_did_and_said_comes_by_itself', await until('the answer', `document.querySelector('.bit.did')?.innerText.includes('cargo clippy') && document.querySelector('.said-by strong, .said-by b')?.innerText === 'gone'`));
+  await tap('.call summary');
+  check('g_the_whole_command_is_one_tap_away', (await text('.call pre')).includes('cargo test') && !(await text()).includes('stays on the PC'));
+  await tap('#say');
+  await type('prompt and the docs');
+  await wait(500);
+  await tap('.send');
+  check('g_what_you_send_joins_the_chat', await until('the message', `[...document.querySelectorAll('.bit.you')].some((e) => e.innerText.includes('and the docs'))`));
+  await shot('11b-chat');
+  await tap('[data-seg=screen]');
+  check('g_the_terminal_is_one_tap_away', await until('its screen', shows('fake-codex prompt')));
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  say({ type: 'kill', session_id: agentTab });
+  tabsNow(names);
+  await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Lint fixes'))`);
 
   // (f) The connection drops mid-typing: the text stays, nothing is sent by itself, then Send works.
   await row('dev server');

@@ -658,6 +658,14 @@ A look at other phone apps for coding agents (store pages and docs, none used by
 - Tabs of no mission come first, so "No mission" is not needed. The + beside each project is gone: the round one asks for the project.
 - A question: what would be run or written has a box of its own (`partsOf`). Claude draws two dashed lines around exactly that; with none, a `$ ` or indented paragraph is taken. Only the look depends on it: every word is kept, and what the PC checks before an answer is unchanged. A file's `+` and `-` lines are green and red. The words before it stand next to the card, in the reading face.
 
+### 2026-12-22, third round: Chat ("the way we do remote control from the claude app is nicer")
+
+- **An agent's tab is its conversation**, from wherever it is opened; the terminal is one tap away, and picking it is remembered for that tab. A shell keeps its screen first. The two buttons say Chat (a shell: Text) and Terminal.
+- **What is in it:** the user's messages (right, in a bubble), the agent's words (Markdown), and between two things it said one line for all it did ("Ran 2 commands, edited clock.ts", "1 failed"). A tap opens the calls, another a call's whole command or path. Never thinking, tool output, or a subagent's own conversation.
+- **At its end while it works:** "Working", how long, and what it runs now. Send is Stop (Esc) while it works and the box is empty. A message sent shows at once, dimmer, until the agent takes it up.
+- **A question** keeps its card, now over the conversation; the call it is about says "waiting for you".
+- **How:** `talk` (feature `phone_talk`, rule Drive): the supervisor reads the agent's own transcript (`agents/talk.rs`), read-only, secrets masked, from a byte place, so what is already on the phone is never sent again. The phone asks every 1.5 s while the agent works, every 6 s otherwise, only for the open tab. It opens on the last 80 items; "Show earlier" asks for 600. A PC without the feature keeps the page's old Read view.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

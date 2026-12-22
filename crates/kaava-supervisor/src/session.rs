@@ -4055,6 +4055,19 @@ impl SessionManager {
         }
     }
 
+    /// `v` with every secret known here masked, as [`Self::masked_brief`]; `None` rather than unmasked.
+    fn masked<V: serde::Serialize + serde::de::DeserializeOwned>(&self, id: SessionId, v: V) -> Option<V> {
+        let own = match self.tab_profile(id) {
+            Ok(Some(p)) => crate::profiles::keys_of(self.store.as_ref(), &p),
+            _ => Vec::new(),
+        };
+        let plain = serde_json::to_vec(&v).ok()?;
+        match crate::state::redact::global().scrub_with(&plain, &own) {
+            std::borrow::Cow::Borrowed(_) => Some(v),
+            std::borrow::Cow::Owned(masked) => serde_json::from_slice(&masked).ok(),
+        }
+    }
+
     /// Whether session `id`'s conversation may be resumed (Task 11): `resume_ready` or
     /// `resume_refused`. Reads Claude's folder; waits for nothing else.
     pub fn resume_check(&self, id: SessionId) -> kaava_ipc::ServerMsg {
@@ -4753,6 +4766,25 @@ impl SessionManager {
     }
 
     // ---- Kaava Remote (docs/design/phone-remote; crate::remote) ----
+
+    /// An agent tab's conversation, from its own transcript, secrets masked (blocking): what came after
+    /// byte `from` if `conv` is still its conversation, else its last `most` items.
+    pub fn talk(&self, id: SessionId, conv: Option<&str>, from: Option<u64>, most: u32) -> Option<kaava_ipc::RemoteTalk> {
+        use crate::agents::{codex, talk};
+        let codex_home = self.links.codex_homes.lock().unwrap().get(&id).cloned();
+        let (now, link_cwd, start) = self.resume_facts(id);
+        let now = now?;
+        let (path, kind) = if let Some(home) = codex_home {
+            (codex::rollout::find(&home, &now)?, talk::Kind::Codex)
+        } else {
+            let claude = crate::agents::for_program(Program::Claude)?;
+            (claude.transcript(&claude.home(None)?, &now, link_cwd.as_deref().or(start.as_deref()))?, talk::Kind::Claude)
+        };
+        let from = from.filter(|_| conv == Some(now.as_str()));
+        let r = talk::read(&path, kind, &now, from, (most as usize).clamp(1, kaava_ipc::MAX_TALK)).ok()?;
+        let items = if r.items.is_empty() { r.items } else { self.masked(id, r.items)? };
+        Some(kaava_ipc::RemoteTalk { conv: now, from: r.from, to: r.to, items, more: r.more })
+    }
 
     /// An agent tab's last finished answer, from its own transcript, secrets masked as a brief's are
     /// (blocking). `None`: a shell, a tab not linked yet, or nothing answered.

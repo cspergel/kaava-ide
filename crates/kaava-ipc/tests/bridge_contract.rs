@@ -187,9 +187,10 @@ fn variant(m: &ClientMsg) -> usize {
         M::Workspace(_) => 170, M::WatchWorkspace => 171, M::LastAnswer { .. } => 172, M::RemoteStart { .. } => 173, M::RemoteClose { .. } => 174,
         M::RemoteDevice { .. } => 175, M::RemoteUnlock { .. } => 176, M::RemotePin { .. } => 177, M::RemoteLog { .. } => 178,
         M::WatchCards => 179,
+        M::Talk { .. } => 180,
     }
 }
-const VARIANTS: usize = 180;
+const VARIANTS: usize = 181;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {
@@ -228,7 +229,7 @@ fn the_allow_list_holds_every_variant_and_only_the_plans_subset_is_allowed() {
     // Web Push (Task 10): the phone's own subscription, and nothing else is the role's own.
     assert_eq!(named(Rule::Own), ["phone_push", "remote_device"].map(String::from).into_iter().collect());
     // Kaava Remote (docs/design/phone-remote, section 10.6): its own messages, never plain `input`.
-    assert_eq!(named(Rule::Drive), ["remote_input", "view_open", "view_ack", "view_close", "size_take", "size_release", "pc_use", "watch_workspace", "last_answer", "remote_start", "remote_close", "watch_missions", "remote_unlock", "remote_pin"].map(String::from).into_iter().collect());
+    assert_eq!(named(Rule::Drive), ["remote_input", "view_open", "view_ack", "view_close", "size_take", "size_release", "pc_use", "watch_workspace", "last_answer", "talk", "remote_start", "remote_close", "watch_missions", "remote_unlock", "remote_pin"].map(String::from).into_iter().collect());
     for refused in ["hello", "attach", "input", "resize", "focus", "pause", "resume", "spawn", "spawn_isolated", "resume_agent", "resume_check", "reopen", "isolate", "kill", "shutdown", "send_held", "collision_dismiss", "set_setting", "save_layout", "clear_saved", "isolate", "push_key", "secret_set", "project_model_set", "claude_setting_preview", "claude_setting_write", "conversations", "resume_in", "phone_devices", "pair_start", "pair_confirm", "pair_cancel", "phone_revoke", "phone_unpair_all", "phone_serve", "phone_push_test", "agent_files", "agent_files_preview", "agent_files_write", "os_notify_status", "os_notify_shortcut", "cos_folder", "set_cos_folder", "watch_cos", "unwatch_cos", "questions_reply", "offer_dismiss", "spawn_facts", "watch_agent_teams", "unwatch_agent_teams", "watch_spy_batched", "inbox_stage", "inbox_remove", "image_read", "capture_allow", "capture", "capture_hand", "shell_suggestions", "acp_sessions", "acp_start", "acp_watch", "acp_unwatch", "acp_prompt", "acp_cancel", "acp_close", "acp_set_mode", "acp_authenticate", "acp_answer", "acp_resume", "acp_list", "project_create", "plan_find", "request", "workspace", "rename_mission", "merge_missions", "split_mission"] {
         assert!(named(Rule::Refused).contains(refused), "{refused}");
     }
