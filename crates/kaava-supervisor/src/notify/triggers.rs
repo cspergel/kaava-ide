@@ -28,11 +28,15 @@ use crate::agents::Phase;
 
 /// B2.4: Needs you is sent once it has waited this long.
 pub const NEEDS_YOU_AFTER: Duration = Duration::from_secs(60);
+/// The same while nobody is at the PC to see it (Kaava Remote; the user, 2026-12-21).
+pub const NEEDS_YOU_AWAY: Duration = Duration::from_secs(5);
+/// The PC unused for this long: nobody is at it.
+pub const AWAY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Default)]
 struct Track {
     phase: Option<Phase>,
-    /// The current Needs you's number (each new one is another), and when it started (Unix ms).
+    /// The current Needs you's number (each new one is another), and when it is due (Unix ms).
     needs: Option<(u64, u64)>,
     killed: bool,
 }
@@ -50,24 +54,28 @@ pub struct Step {
 pub struct Feed {
     tracks: HashMap<SessionId, Track>,
     seq: u64,
+    /// Nobody is at the PC: [`NEEDS_YOU_AWAY`] is the wait.
+    pub away: bool,
 }
 
 impl Feed {
     /// Tab `id`'s phase as it stands, taken in without raising anything (a feed that starts while
     /// tabs are already working or waiting).
     pub fn seed(&mut self, id: SessionId, phase: Option<Phase>, now: u64) -> Step {
+        let due = self.wait_from(now);
         let t = self.tracks.entry(id).or_default();
         t.phase = phase;
         if phase == Some(Phase::NeedsYou) {
             self.seq += 1;
-            t.needs = Some((self.seq, now));
-            return Step { fire: None, arm: Some((self.seq, now + NEEDS_YOU_AFTER.as_millis() as u64)) };
+            t.needs = Some((self.seq, due));
+            return Step { fire: None, arm: Some((self.seq, due)) };
         }
         Step::default()
     }
 
     /// Tab `id`'s settled phase is `phase` at `now`.
     pub fn phase(&mut self, id: SessionId, phase: Option<Phase>, now: u64) -> Step {
+        let due = self.wait_from(now);
         let t = self.tracks.entry(id).or_default();
         let was = t.phase;
         if was == phase || t.killed {
@@ -77,8 +85,8 @@ impl Feed {
         let mut step = Step::default();
         if phase == Some(Phase::NeedsYou) {
             self.seq += 1;
-            t.needs = Some((self.seq, now));
-            step.arm = Some((self.seq, now + NEEDS_YOU_AFTER.as_millis() as u64));
+            t.needs = Some((self.seq, due));
+            step.arm = Some((self.seq, due));
         } else {
             t.needs = None;
         }
@@ -89,16 +97,20 @@ impl Feed {
     }
 
     /// The wait numbered `seq` for tab `id` is up at `now`: Needs you, if it is still that wait and
-    /// it has lasted [`NEEDS_YOU_AFTER`]. Once only.
+    /// it has lasted its time. Once only.
     pub fn due(&mut self, id: SessionId, seq: u64, now: u64) -> Option<TriggerKind> {
         let t = self.tracks.get_mut(&id)?;
         match t.needs {
-            Some((s, since)) if s == seq && !t.killed && now.saturating_sub(since) >= NEEDS_YOU_AFTER.as_millis() as u64 => {
+            Some((s, due)) if s == seq && !t.killed && now >= due => {
                 t.needs = None;
                 Some(TriggerKind::NeedsYou)
             }
             _ => None,
         }
+    }
+
+    fn wait_from(&self, now: u64) -> u64 {
+        now + if self.away { NEEDS_YOU_AWAY } else { NEEDS_YOU_AFTER }.as_millis() as u64
     }
 
     /// Kaava is ending tab `id` (a Kill, a close, a stop): its exit raises nothing.
@@ -142,6 +154,8 @@ struct Inner {
     timers: Option<tokio::runtime::Handle>,
     /// The 60 s waits armed: aborted when the last sink goes, so off leaves no timer.
     waits: Vec<tokio::task::AbortHandle>,
+    /// Says how long the PC has been unused, while someone away may be told (else: at the PC).
+    idle: Option<fn() -> Duration>,
 }
 
 /// The feed and its sinks, for the session manager: told each settled change, exit and kill.
@@ -153,7 +167,12 @@ pub struct TriggerHub {
 
 impl TriggerHub {
     pub fn new() -> Arc<Self> {
-        Arc::new_cyclic(|me| TriggerHub { active: AtomicBool::new(false), inner: Mutex::new(Inner { feed: Feed::default(), sinks: Vec::new(), next: 1, timers: None, waits: Vec::new() }), me: me.clone() })
+        Arc::new_cyclic(|me| TriggerHub { active: AtomicBool::new(false), inner: Mutex::new(Inner { feed: Feed::default(), sinks: Vec::new(), next: 1, timers: None, waits: Vec::new(), idle: None }), me: me.clone() })
+    }
+
+    /// From now on a Needs you is told sooner while `idle` says nobody is at the PC (`None`: never).
+    pub fn set_idle(&self, idle: Option<fn() -> Duration>) {
+        self.lock().idle = idle;
     }
 
     /// Whether any sink listens (the one check made while nobody does).
@@ -242,6 +261,7 @@ impl TriggerHub {
             return;
         }
         let mut g = self.lock();
+        g.feed.away = phase == Some(Phase::NeedsYou) && g.idle.is_some_and(|idle| idle() >= AWAY);
         let step = g.feed.phase(id, phase, now);
         self.arm(&mut g, id, step, now);
         if let Some(kind) = step.fire {
@@ -472,6 +492,25 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         let kinds: Vec<_> = got.lock().unwrap().iter().map(|t| (t.session_id, t.kind)).collect();
         assert_eq!(kinds, vec![(9, TriggerKind::NeedsYou)]);
+    }
+
+    /// Nobody at the PC for five minutes: 5 s, not 60. Somebody there a moment ago: 60 as ever.
+    #[tokio::test(start_paused = true)]
+    async fn needs_you_is_told_sooner_while_nobody_is_at_the_pc() {
+        let hub = TriggerHub::new();
+        let (got, _t) = collect(&hub);
+        hub.set_idle(Some(|| AWAY));
+        hub.phase(1, Some(NeedsYou), crate::agents::clock::now_ms());
+        tokio::time::sleep(NEEDS_YOU_AWAY - Duration::from_millis(5)).await;
+        assert!(got.lock().unwrap().is_empty());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(got.lock().unwrap().len(), 1);
+        hub.set_idle(Some(|| AWAY - Duration::from_millis(1)));
+        hub.phase(2, Some(NeedsYou), crate::agents::clock::now_ms());
+        tokio::time::sleep(NEEDS_YOU_AWAY * 2).await;
+        assert_eq!(got.lock().unwrap().len(), 1, "somebody is at the PC");
+        tokio::time::sleep(NEEDS_YOU_AFTER).await;
+        assert_eq!(got.lock().unwrap().len(), 2);
     }
 
     /// N5: a wait armed when the last sink goes is aborted: off leaves no timer.

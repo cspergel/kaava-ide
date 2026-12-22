@@ -10,6 +10,11 @@
 //! - **Size:** one holder at a time, the PC or one phone (`size_take`, `size_release`, `sized`).
 //!   While a phone holds it, the PC's `resize` is kept as its wish. It goes back when the PC is used
 //!   (it says `size_release`), [`SIZE_GRACE`] after the phone has gone, or with the setting off.
+//! - **Finding a tab** ([`RemoteWorkspace`]): the desktop tells the supervisor its projects and its
+//!   tabs' names (`workspace`); phones that `watch_workspace` are told them without the folders. The
+//!   phone starts a tab by a project's id, never a path or a command.
+//! - **The PIN**, if the user set one: a phone away for [`PIN_AFTER`] is told `remote_locked` until it
+//!   says `remote_unlock`; the supervisor answers it nothing else, reads included.
 //! - **Once only:** an `id` already written in the last minute is answered `ok` and not written
 //!   again. Nothing is kept to send later.
 
@@ -81,6 +86,67 @@ pub struct RemoteRow {
     /// The terminal wrapped it: its text goes on in the next row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrapped: bool,
+}
+
+/// A phone not heard from for this long is asked for the PIN again.
+pub const PIN_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// Wrong PINs in a row before a phone is locked out, until the PIN is removed on the PC.
+pub const PIN_TRIES: u8 = 5;
+/// The PIN's digits.
+pub const PIN_DIGITS: usize = 6;
+/// The most tabs phones may start in an hour, together.
+pub const MAX_REMOTE_STARTS: usize = 20;
+/// The most of an answer sent, in bytes.
+pub const MAX_ANSWER: usize = 64 * 1024;
+
+/// The desktop's projects, in its order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorkspace {
+    pub projects: Vec<RemoteProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProject {
+    /// The desktop's own, opaque to everyone else.
+    pub id: String,
+    pub name: String,
+    /// Where a tab started in it opens. The supervisor's alone: no phone is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The colour the user gave it, by its word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub tabs: Vec<RemoteTab>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTab {
+    pub session_id: SessionId,
+    pub name: String,
+}
+
+/// What a phone may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteKind {
+    Shell,
+    Claude,
+    Codex,
+}
+
+/// An agent's last finished answer, as it wrote it (Markdown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAnswer {
+    pub text: String,
+    /// What it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Longer than [`MAX_ANSWER`]: its start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// `remote_input`: `items` typed in order into session `session_id`, all or none.
@@ -178,4 +244,10 @@ pub enum RemoteRefusal {
     Lines,
     /// An empty, too long or malformed message, or a control character in a text.
     Bad,
+    /// No such project on the desktop now.
+    NoProject,
+    /// [`MAX_REMOTE_STARTS`] in the last hour.
+    Limit,
+    /// The PC could not start it.
+    Failed,
 }

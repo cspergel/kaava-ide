@@ -193,6 +193,23 @@ fn expected(name: &str) -> ServerMsg {
         "sized" => ServerMsg::Sized { session_id: 3, cols: 49, rows: 36, phone: true },
         "sized_back" => ServerMsg::Sized { session_id: 3, cols: 148, rows: 42, phone: false },
         "size_refused" => ServerMsg::SizeRefused { session_id: 3, reason: kaava_ipc::RemoteRefusal::Asking },
+        "workspace" => {
+            use kaava_ipc::{RemoteProject, RemoteTab, RemoteWorkspace};
+            ServerMsg::Workspace(RemoteWorkspace {
+                projects: vec![
+                    RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: Some("teal".into()), tabs: vec![RemoteTab { session_id: 3, name: "Checkout form".into() }] },
+                    RemoteProject { id: "other".into(), name: "Other".into(), folder: None, color: None, tabs: vec![] },
+                ],
+            })
+        }
+        "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },
+        "last_answer_none" => ServerMsg::LastAnswer { session_id: 4, answer: None },
+        "remote_started" => ServerMsg::RemoteStarted { id: "s1".into(), project: "p1".into(), session: Box::new(info(3, "S03 · Shell", Program::Shell, true, None)) },
+        "remote_start_refused" => ServerMsg::RemoteStartRefused { id: "s2".into(), reason: kaava_ipc::RemoteRefusal::NoProject },
+        "remote_unlocked" => ServerMsg::RemoteUnlocked { pin: true },
+        "remote_locked" => ServerMsg::RemoteLocked { tries: 5 },
+        "remote_phones" => ServerMsg::RemotePhones { names: vec!["iPhone".into()] },
+        "remote_closed" => ServerMsg::RemoteClosed { session_id: 3 },
         "pc_use" => ServerMsg::PcUse { idle_ms: 300_000 },
         "view_refused" => ServerMsg::ViewRefused { session_id: 9, reason: kaava_ipc::RemoteRefusal::NoSession },
         other => panic!("fixture entry {other:?} has no expected value"),

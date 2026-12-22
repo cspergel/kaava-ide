@@ -105,7 +105,7 @@ impl Hub {
     }
 }
 
-fn add(list: &Mutex<Vec<Weak<Backlog>>>, backlog: &Arc<Backlog>) {
+pub(crate) fn add(list: &Mutex<Vec<Weak<Backlog>>>, backlog: &Arc<Backlog>) {
     let mut l = list.lock().unwrap();
     l.retain(|w| w.strong_count() > 0);
     if !l.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(backlog))) {
@@ -113,7 +113,7 @@ fn add(list: &Mutex<Vec<Weak<Backlog>>>, backlog: &Arc<Backlog>) {
     }
 }
 
-fn live(list: &Mutex<Vec<Weak<Backlog>>>) -> Vec<Arc<Backlog>> {
+pub(crate) fn live(list: &Mutex<Vec<Weak<Backlog>>>) -> Vec<Arc<Backlog>> {
     list.lock().unwrap().iter().filter_map(Weak::upgrade).collect()
 }
 

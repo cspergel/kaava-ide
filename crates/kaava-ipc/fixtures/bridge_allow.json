@@ -29,7 +29,7 @@
     { "rule": "refused",  "json": {"type": "ask_detail", "session_id": 3, "ask": 4} },
     { "rule": "refused",  "json": {"type": "hooks_status"} },
     { "rule": "refused",  "json": {"type": "hooks_test"} },
-    { "rule": "refused",  "json": {"type": "watch_missions"} },
+    { "rule": "drive",  "json": {"type": "watch_missions"} },
     { "rule": "refused",  "json": {"type": "rename_mission", "id": 2, "title": "Mine"} },
     { "rule": "refused",  "json": {"type": "merge_missions", "from": 2, "into": 1} },
     { "rule": "refused",  "json": {"type": "split_mission", "session_id": 3} },
@@ -170,6 +170,14 @@
     { "rule": "drive",    "json": {"type": "view_close", "session_id": 3} },
     { "rule": "drive",    "json": {"type": "size_take", "session_id": 3, "cols": 49, "rows": 36} },
     { "rule": "drive",    "json": {"type": "size_release", "session_id": 3} },
-    { "rule": "drive",    "json": {"type": "pc_use"} }
+    { "rule": "drive",    "json": {"type": "pc_use"} },
+    { "rule": "refused",  "json": {"type": "workspace", "projects": [{"id": "p1", "name": "shop", "folder": "C:\\work\\shop", "tabs": [{"session_id": 3, "name": "Checkout form"}]}]} },
+    { "rule": "drive",    "json": {"type": "watch_workspace"} },
+    { "rule": "drive",    "json": {"type": "last_answer", "session_id": 3} },
+    { "rule": "drive",    "json": {"type": "remote_start", "id": "s1", "project": "p1", "kind": "shell", "cols": 49, "rows": 36} },
+    { "rule": "drive",    "json": {"type": "remote_close", "session_id": 3} },
+    { "rule": "own",      "json": {"type": "remote_device", "device": {"id": "ph-1", "name": "iPhone"}} },
+    { "rule": "drive",    "json": {"type": "remote_unlock", "pin": "123456"} },
+    { "rule": "drive",    "json": {"type": "remote_pin", "pin": "123456"} }
   ]
 }

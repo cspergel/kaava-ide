@@ -1187,6 +1187,32 @@ pub enum ClientMsg {
     SizeRelease { session_id: SessionId },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) How long nobody has used the PC: [`ServerMsg::PcUse`].
     PcUse,
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) From the desktop: its projects and its tabs' names now, all of
+    /// them, at the start and whenever they change. It also makes this connection one that is told
+    /// of tabs a phone starts and closes.
+    Workspace(crate::RemoteWorkspace),
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The desktop's [`ServerMsg::Workspace`], now and on change.
+    WatchWorkspace,
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) An agent tab's last finished answer: [`ServerMsg::LastAnswer`].
+    LastAnswer { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) A new tab in project `project` (its id), as wide as the phone:
+    /// [`ServerMsg::RemoteStarted`] or [`ServerMsg::RemoteStartRefused`] with the same `id`.
+    RemoteStart { id: String, project: String, kind: crate::RemoteKind, cols: u16, rows: u16 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Ends session `session_id` if it runs, and removes it:
+    /// [`ServerMsg::RemoteClosed`].
+    RemoteClose { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) From the bridge itself, first: the paired device this
+    /// connection is, as its channel proved it. Answered [`ServerMsg::RemoteUnlocked`] or
+    /// [`ServerMsg::RemoteLocked`].
+    RemoteDevice { device: crate::PhoneDevice },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The PIN, on a locked phone.
+    RemoteUnlock { pin: String },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Sets the PIN ([`crate::PIN_DIGITS`] digits), or removes it: from an
+    /// unlocked phone, or the desktop (which also lets every locked-out phone in again).
+    RemotePin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<String>,
+    },
 }
 
 /// In [`ServerMsg::Welcome`]'s `features`: the supervisor understands [`ClientMsg::Focus`].
@@ -2118,4 +2144,25 @@ pub enum ServerMsg {
     SizeRefused { session_id: SessionId, reason: crate::RemoteRefusal },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Milliseconds since anyone used the PC's keyboard or mouse.
     PcUse { idle_ms: u64 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The desktop's projects and tab names, without folders.
+    Workspace(crate::RemoteWorkspace),
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) `answer` absent: none is known.
+    LastAnswer {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<Box<crate::RemoteAnswer>>,
+    },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone started a tab in project `project`: to that phone, and
+    /// to the desktop, which makes it a tab.
+    RemoteStarted { id: String, project: String, session: Box<SessionInfo> },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) Nothing was started, and why.
+    RemoteStartRefused { id: String, reason: crate::RemoteRefusal },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone closed the tab: it is gone from the supervisor.
+    RemoteClosed { session_id: SessionId },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone may go on; `pin`: a PIN is set.
+    RemoteUnlocked { pin: bool },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) The PIN is needed: `tries` left (0: locked out).
+    RemoteLocked { tries: u8 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: the phones connected now, by name.
+    RemotePhones { names: Vec<String> },
 }

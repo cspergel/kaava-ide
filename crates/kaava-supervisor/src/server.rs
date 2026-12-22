@@ -335,6 +335,8 @@ struct Shared {
     phone_push: Option<Arc<crate::phone_push::Hub>>,
     /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
     starts: crate::phone_start::Hub,
+    /// Kaava Remote: the desktop's projects and names, for phones (desk.rs).
+    desk: crate::desk::Desk,
     /// The Windows notification (notify/toast.rs; the review cards plan, Task 9): on Windows with
     /// `state.db`. Off (no sink, no notifier) unless the `os_notify` setting is on.
     toasts: Option<Arc<crate::notify::toast::Toasts>>,
@@ -636,6 +638,7 @@ pub async fn serve_with(
         features.push(kaava_ipc::FEATURE_PHONE_SERVE.into());
     }
     let phone_on = manager.store().is_some_and(|store| store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on")));
+    let kept_pin = manager.store().and_then(|store| store.exec(records::phone_pin).ok().flatten());
     // Kaava Remote: off unless the user turned it on.
     manager.set_phone_remote(manager.store().is_some_and(|store| store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get(kaava_ipc::PHONE_REMOTE_SETTING).is_some_and(|v| v == "on"))));
     // The hook feed (M8): its intake listens while `agent_hooks` is on (or KAAVA_HOOKS=1, a test's
@@ -689,7 +692,9 @@ pub async fn serve_with(
         cos.use_mockups(Arc::clone(m));
         features.push(kaava_ipc::FEATURE_MOCKUPS.into());
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), toasts, acp: std::sync::OnceLock::new() });
+    let desk = crate::desk::Desk::default();
+    desk.pin.lock().unwrap().load(kept_pin);
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), desk, toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -781,7 +786,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false, in_order: InOrder::default() };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false, in_order: InOrder::default(), device: None, let_in: false };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -804,6 +809,8 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                         };
                         match m {
                             Ok(ClientMsg::Request { .. }) => Err(anyhow!("a request inside a request")),
+                            // Kaava Remote's PIN: a locked phone is answered nothing else.
+                            Ok(m) if conn.locked(&m) => Ok(()),
                             Ok(m) => {
                                 spawn = spawns(&m);
                                 conn.in_order.req = req.filter(|_| spawn);
@@ -844,6 +851,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     }
     conn.shared.manager.peek_forget(conn.peek_key());
     conn.shared.manager.view_close(conn.peek_key(), None);
+    conn.shared.desk.phone(conn.peek_key(), None);
     // Push channels and the trigger feed: this connection's watches go with it.
     if let Some(p) = &conn.shared.push {
         p.forget(&conn.backlog);
@@ -927,6 +935,9 @@ struct Conn {
     reads_acp: bool,
     /// Its spawns' answers, in the order the spawns came ([`InOrder`]).
     in_order: InOrder,
+    /// Kaava Remote: the paired phone this is (the bridge says), and whether it is past the PIN.
+    device: Option<kaava_ipc::PhoneDevice>,
+    let_in: bool,
 }
 
 /// The answers to a connection's spawns (`spawn`, `spawn_agent`, `spawn_isolated`, `resume_in`,
@@ -1024,6 +1035,25 @@ impl Overrun {
 }
 
 impl Conn {
+    /// Whether Kaava Remote's PIN holds back `m`: a phone not past it is told so, and nothing is done
+    /// or answered but its saying it. Also notes that a phone past it is there.
+    fn locked(&self, m: &ClientMsg) -> bool {
+        let Some(d) = self.device.as_ref().filter(|_| self.shared.manager.phone_remote()) else {
+            // The bridge says who the phone is first; a phone that got ahead of it is held back too.
+            return self.role.is_some() && !matches!(m, ClientMsg::RemoteDevice { .. }) && self.shared.manager.phone_remote() && self.shared.desk.pin.lock().unwrap().is_set();
+        };
+        let mut pin = self.shared.desk.pin.lock().unwrap();
+        if self.let_in {
+            pin.heard(&d.id, std::time::Instant::now());
+            return false;
+        }
+        if !pin.is_set() || matches!(m, ClientMsg::RemoteUnlock { .. } | ClientMsg::RemoteDevice { .. }) {
+            return false;
+        }
+        self.backlog.send(ServerMsg::RemoteLocked { tries: pin.tries(&d.id) });
+        true
+    }
+
     /// The connection's role's allow-list (the phone companion plan, §2.9; gate PH8): nothing for
     /// an ordinary client. For the bridge, [`kaava_ipc::bridge::rule`] (an exhaustive match: a new
     /// variant is refused until it is listed), then the role's own rules on what it may send: the
@@ -1034,6 +1064,8 @@ impl Conn {
         use kaava_ipc::{NOT_ALLOWED_FOR_ROLE as NO, Rule};
         let Some(kaava_ipc::Role::Bridge) = self.role else { return Ok(()) };
         let why = match (kaava_ipc::bridge::rule(msg), msg) {
+            // Missions' titles: only while Kaava Remote is on.
+            (Rule::Drive, ClientMsg::WatchMissions) if !self.shared.manager.phone_remote() => "off",
             (Rule::Refused, _) => return Err(anyhow!(NO)),
             (_, ClientMsg::LoadState { client }) if client != kaava_ipc::BRIDGE_STATE_CLIENT => "desktop",
             (_, ClientMsg::ReviewApprove { seen_to: None, .. }) => "seen_to",
@@ -1993,6 +2025,61 @@ impl Conn {
                     Err(reason) => ServerMsg::SizeRefused { session_id, reason },
                 });
             }
+            ClientMsg::RemoteDevice { device } => {
+                anyhow::ensure!(self.role == Some(kaava_ipc::Role::Bridge), "a phone comes through the bridge only");
+                let pin = self.shared.desk.pin.lock().unwrap();
+                self.let_in = pin.lets_in(&device.id, std::time::Instant::now());
+                let answer = if self.let_in { ServerMsg::RemoteUnlocked { pin: pin.is_set() } } else { ServerMsg::RemoteLocked { tries: pin.tries(&device.id) } };
+                drop(pin);
+                if manager.phone_remote() {
+                    self.backlog.send(answer);
+                    self.shared.desk.phone(self.peek_key(), Some(&device.name));
+                }
+                self.device = Some(device);
+            }
+            ClientMsg::RemoteUnlock { pin } => {
+                let Some(device) = &self.device else { bail!("no phone here") };
+                // The hash is slow on purpose: off the other connections' way, on this one's.
+                let mut p = self.shared.desk.pin.lock().unwrap();
+                self.let_in = tokio::task::block_in_place(|| p.unlock(&device.id, &pin, std::time::Instant::now()));
+                self.backlog.send(if self.let_in { ServerMsg::RemoteUnlocked { pin: p.is_set() } } else { ServerMsg::RemoteLocked { tries: p.tries(&device.id) } });
+            }
+            ClientMsg::RemotePin { pin } => {
+                anyhow::ensure!(self.role.is_none() || manager.phone_remote(), "Kaava Remote is off");
+                let mut p = self.shared.desk.pin.lock().unwrap();
+                let kept = tokio::task::block_in_place(|| p.set(pin.as_deref())).map_err(|_| anyhow!("a PIN is {} digits", kaava_ipc::PIN_DIGITS))?;
+                if let Some(d) = &self.device {
+                    p.heard(&d.id, std::time::Instant::now());
+                }
+                self.backlog.send(ServerMsg::RemoteUnlocked { pin: p.is_set() });
+                self.store()?.submit(move |db| log_failure("the phone's PIN", records::set_phone_pin(db, kept)));
+            }
+            ClientMsg::Workspace(w) => self.shared.desk.tell(w, &self.backlog),
+            ClientMsg::WatchWorkspace => {
+                if manager.phone_remote() {
+                    self.shared.desk.watch(&self.backlog);
+                }
+            }
+            ClientMsg::LastAnswer { session_id } => {
+                let on = manager.phone_remote();
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || {
+                    let answer = if on { manager.last_answer(session_id).map(Box::new) } else { None };
+                    backlog.send(ServerMsg::LastAnswer { session_id, answer });
+                });
+            }
+            ClientMsg::RemoteStart { id, project, kind, cols, rows } => self.remote_start(id, project, kind, cols, rows)?,
+            ClientMsg::RemoteClose { session_id } => {
+                if manager.phone_remote() {
+                    let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
+                    tokio::task::spawn_blocking(move || {
+                        shared.manager.close(session_id, std::time::Duration::from_secs(5));
+                        let m = ServerMsg::RemoteClosed { session_id };
+                        shared.desk.tell_desktops(&m);
+                        backlog.send(m);
+                    });
+                }
+            }
             ClientMsg::SizeRelease { session_id } => manager.size_release(session_id),
             ClientMsg::PcUse => {
                 if manager.phone_remote() {
@@ -2270,6 +2357,54 @@ impl Conn {
                 shared.starts.tell_desktops(&reply, &backlog);
             }
             backlog.send(reply);
+        });
+        Ok(())
+    }
+
+    /// `remote_start` (Kaava Remote): a tab in one of the desktop's projects, by its id: the program a
+    /// desktop's new tab runs, in the folder the desktop said, and no argument.
+    fn remote_start(&self, id: String, project: String, kind: kaava_ipc::RemoteKind, cols: u16, rows: u16) -> Result<()> {
+        use kaava_ipc::{Program, RemoteKind, RemoteRefusal as No};
+        let folder = if self.shared.manager.phone_remote() { self.shared.desk.start_in(&project, std::time::Instant::now()) } else { Err(No::Off) };
+        let folder = match folder {
+            Ok(folder) => folder,
+            Err(reason) => {
+                self.backlog.send(ServerMsg::RemoteStartRefused { id, reason });
+                return Ok(());
+            }
+        };
+        let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+        let (shared, backlog) = (Arc::clone(&self.shared), Arc::clone(&self.backlog));
+        tokio::task::spawn_blocking(move || {
+            let m = &shared.manager;
+            let (least_cols, least_rows) = kaava_ipc::MIN_PHONE_SIZE;
+            let (cols, rows) = (cols.max(least_cols), rows.max(least_rows));
+            let start = || {
+                let chosen = m.choose_profile(None, folder.as_deref())?;
+                if kind == RemoteKind::Codex {
+                    let codex = crate::agents::adapter("codex").ok_or_else(|| anyhow!("no Codex"))?;
+                    let (spec, keys) = programs::agent_spec_profiled(codex, folder.clone(), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow!(e))?;
+                    return m.spawn_agent(codex, spec, crate::profiles::Launch::new(chosen.as_ref(), keys));
+                }
+                let program = if kind == RemoteKind::Claude { Program::Claude } else { Program::Shell };
+                let model = if program == Program::Claude { m.project_model_vars(folder.as_deref()) } else { Vec::new() };
+                let (mut spec, keys) = programs::spawn_spec_profiled(program, folder.clone(), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow!(e))?;
+                crate::project_model::apply(&mut spec, &model);
+                m.spawn_with(program, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
+            };
+            let started = start();
+            drop(guard);
+            backlog.send(match started {
+                Ok(session) => {
+                    let m = ServerMsg::RemoteStarted { id, project, session: Box::new(session) };
+                    shared.desk.tell_desktops(&m);
+                    m
+                }
+                Err(e) => {
+                    eprintln!("a tab asked for by the phone did not start: {e:#}");
+                    ServerMsg::RemoteStartRefused { id, reason: No::Failed }
+                }
+            });
         });
         Ok(())
     }

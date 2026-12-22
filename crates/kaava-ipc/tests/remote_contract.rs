@@ -37,6 +37,6 @@ fn an_unknown_key_or_item_is_refused() {
 #[test]
 fn every_refusal_has_its_word() {
     use RemoteRefusal as R;
-    let words: Vec<_> = [R::Off, R::NoSession, R::Ended, R::Asking, R::Changed, R::Lines, R::Bad].iter().map(|r| serde_json::to_value(r).unwrap()).collect();
-    assert_eq!(words, ["off", "no_session", "ended", "asking", "changed", "lines", "bad"]);
+    let words: Vec<_> = [R::Off, R::NoSession, R::Ended, R::Asking, R::Changed, R::Lines, R::Bad, R::NoProject, R::Limit, R::Failed].iter().map(|r| serde_json::to_value(r).unwrap()).collect();
+    assert_eq!(words, ["off", "no_session", "ended", "asking", "changed", "lines", "bad", "no_project", "limit", "failed"]);
 }

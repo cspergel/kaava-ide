@@ -137,9 +137,13 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
-        // Missions (Step 2) are the PC's sidebar's; an `answer` only ever answers the PC's own
-        // `request` (the bridge never sends one).
-        M::Mission(_) | M::MissionGone { .. } | M::Answer { .. } => false,
+        M::Workspace(_) | M::LastAnswer { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } => true,
+        // Who is connected: the desktop's to show.
+        M::RemotePhones { .. } => false,
+        // Missions, asked for with `watch_missions`: only while Kaava Remote is on.
+        M::Mission(_) | M::MissionGone { .. } => true,
+        // An `answer` only ever answers the PC's own `request` (the bridge never sends one).
+        M::Answer { .. } => false,
         // The welcome is the bridge's own (`welcome_phone`); the rest is the PC's alone.
         M::Welcome { .. }
         | M::Attached { .. }
@@ -819,6 +823,8 @@ mod tests {
         assert_eq!(r.from_phone(m, false), not_allowed(), "the handshake isn't done");
         assert_eq!(r.from_phone(m, true), FromPhone::Supervisor(vec![msg.clone()]));
         assert_eq!(r.from_phone(&act("a1", BasedKind::State, 0, msg), true), act_refused("a1", ActRefusal::NotAllowed));
+        // Who the phone is, only the bridge says.
+        assert_eq!(r.from_phone(r#"{"type":"remote_device","device":{"id":"someone-else","name":"Not me"}}"#, true), not_allowed());
         r.connected = false;
         assert!(matches!(r.from_phone(m, true), FromPhone::Phone(_)), "not kept for later");
         for back in [ServerMsg::RemoteInputOk { id: "r1".into() }, ServerMsg::RemoteInputRefused { id: "r1".into(), reason: kaava_ipc::RemoteRefusal::Changed }] {

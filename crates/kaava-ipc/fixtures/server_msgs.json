@@ -83,5 +83,14 @@
   { "name": "sized", "json": { "type": "sized", "session_id": 3, "cols": 49, "rows": 36, "phone": true } },
   { "name": "sized_back", "json": { "type": "sized", "session_id": 3, "cols": 148, "rows": 42 } },
   { "name": "size_refused", "json": { "type": "size_refused", "session_id": 3, "reason": "asking" } },
-  { "name": "pc_use", "json": { "type": "pc_use", "idle_ms": 300000 } }
+  { "name": "pc_use", "json": { "type": "pc_use", "idle_ms": 300000 } },
+  { "name": "workspace", "json": { "type": "workspace", "projects": [{ "id": "p1", "name": "shop", "color": "teal", "tabs": [{ "session_id": 3, "name": "Checkout form" }] }, { "id": "other", "name": "Other", "tabs": [] }] } },
+  { "name": "last_answer", "json": { "type": "last_answer", "session_id": 3, "answer": { "text": "**Two** tests are flaky.", "prompt": "Which tests are flaky?", "at": 1797812131000 } } },
+  { "name": "last_answer_none", "json": { "type": "last_answer", "session_id": 4 } },
+  { "name": "remote_started", "json": { "type": "remote_started", "id": "s1", "project": "p1", "session": { "session_id": 3, "title": "S03 · Shell", "program": "shell", "alive": true, "exit_code": null } } },
+  { "name": "remote_start_refused", "json": { "type": "remote_start_refused", "id": "s2", "reason": "no_project" } },
+  { "name": "remote_closed", "json": { "type": "remote_closed", "session_id": 3 } },
+  { "name": "remote_unlocked", "json": { "type": "remote_unlocked", "pin": true } },
+  { "name": "remote_locked", "json": { "type": "remote_locked", "tries": 5 } },
+  { "name": "remote_phones", "json": { "type": "remote_phones", "names": ["iPhone"] } }
 ]

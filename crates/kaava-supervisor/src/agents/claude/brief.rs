@@ -157,6 +157,34 @@ pub fn build(w: &Window, id: &str) -> Brief {
     b
 }
 
+/// The last answer conversation `id` finished (its text blocks), what it answers, and when: Kaava
+/// Remote's Read. An answer still being written counts only if there is no finished one.
+pub fn answer(w: &Window, id: &str) -> Option<(String, Option<String>, Option<String>)> {
+    let mut found: Option<(String, Option<String>, bool)> = None;
+    for line in w.records().rev() {
+        let Ok(r) = serde_json::from_slice::<Value>(line) else { continue };
+        if !ours(&r, id) || r.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        match r.get("type").and_then(Value::as_str) {
+            Some("assistant") if !found.as_ref().is_some_and(|f| f.2) => {
+                let done = r.get("message").and_then(|m| text(m, "stop_reason")).is_some_and(|s| s == "end_turn");
+                let words: Vec<String> = blocks(&r).iter().filter(|c| c.get("type").and_then(Value::as_str) == Some("text")).filter_map(|c| text(c, "text")).filter(|t| !t.trim().is_empty()).collect();
+                if !words.is_empty() && (done || found.is_none()) {
+                    found = Some((words.join("\n\n"), text(&r, "timestamp"), done));
+                }
+            }
+            Some("user") if found.as_ref().is_some_and(|f| f.2) => {
+                if let Some(p) = prompt(&r) {
+                    return found.map(|(t, at, _)| (t, Some(p), at));
+                }
+            }
+            _ => {}
+        }
+    }
+    found.map(|(t, at, _)| (t, None, at))
+}
+
 /// A record of conversation `id` (records with no session id, like `file-history-delta`, count).
 fn ours(r: &Value, id: &str) -> bool {
     r.get("sessionId").and_then(Value::as_str).is_none_or(|s| s == id)
@@ -249,6 +277,32 @@ mod tests {
         // The review card's Asked: a paste is its text (E2E run 4's shape).
         let pasted = "\n\n<pasted_content id=\"46be\">\nFix the lint\nand the tests\n</pasted_content id=\"46be\">\n";
         assert_eq!(prompt(&rec(pasted)).as_deref(), Some("Fix the lint\nand the tests"));
+    }
+
+    /// Kaava Remote's Read: the last finished answer whole (not capped as the brief's), with the
+    /// prompt it answers; words said between tool calls, a subagent's and another conversation's
+    /// are none; while nothing has finished yet, the latest words, with no prompt named.
+    #[test]
+    fn the_last_finished_answer_is_the_turns_last_words() {
+        let user = |t: &str| serde_json::json!({"type": "user", "sessionId": "s", "message": {"role": "user", "content": t}});
+        let said = |t: &str, stop: Option<&str>, at: &str| serde_json::json!({"type": "assistant", "sessionId": "s", "timestamp": at, "message": {"stop_reason": stop, "content": [{"type": "text", "text": t}]}});
+        let tool = serde_json::json!({"type": "assistant", "sessionId": "s", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}});
+        let result = serde_json::json!({"type": "user", "sessionId": "s", "toolUseResult": {}, "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}});
+        let mut side = said("a subagent's", Some("end_turn"), "t9");
+        side["isSidechain"] = true.into();
+        let mut other = said("another's", Some("end_turn"), "t9");
+        other["sessionId"] = "x".into();
+        let read = |r: &[&Value]| answer(&window(&r.iter().map(|v| format!("{v}\n")).collect::<String>()), "s");
+        let long = "word ".repeat(400);
+        let (first, looking, done) = (user("Which tests are flaky?"), said("I will look.", Some("tool_use"), "t1"), said(&long, Some("end_turn"), "t2"));
+        let turn = [&first, &looking, &tool, &result, &done, &side, &other];
+        assert_eq!(read(&turn), Some((long.clone(), Some("Which tests are flaky?".into()), Some("t2".into()))));
+        // The next turn is under way: still the finished one.
+        let (next, busy) = (user("Fix them"), said("Fixing.", Some("tool_use"), "t3"));
+        let more: Vec<&Value> = turn.into_iter().chain([&next, &busy]).collect();
+        assert_eq!(read(&more), Some((long, Some("Which tests are flaky?".into()), Some("t2".into()))));
+        assert_eq!(read(&[&first, &looking]), Some(("I will look.".into(), None, Some("t1".into()))));
+        assert_eq!(read(&[&first, &tool]), None);
     }
 
     /// A sidechain's tool calls and results are a subagent's: never the tab's call in flight.

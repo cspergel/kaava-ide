@@ -548,6 +548,25 @@ pub fn session_worktrees(db: &mut Db, keep: impl Fn(&str) -> bool) -> Result<BTr
     Ok(kept)
 }
 
+/// Kaava Remote's PIN, as its salted hash (`desk::Pin`). Never a client's setting: off the
+/// allow-list, and not in [`load_state`]'s.
+const PHONE_PIN: &str = "phone_pin";
+
+pub fn phone_pin(db: &mut Db) -> Result<Option<String>> {
+    own_setting(db, PHONE_PIN)
+}
+
+/// Keeps the PIN's hash, or (`None`) forgets it.
+pub fn set_phone_pin(db: &mut Db, hash: Option<String>) -> Result<()> {
+    match hash {
+        Some(h) => put_own_setting(db, PHONE_PIN, h),
+        None => {
+            db.conn().execute("DELETE FROM settings WHERE key = ?1", [PHONE_PIN])?;
+            Ok(())
+        }
+    }
+}
+
 /// The supervisor's own record of the desktop's bundle identifier (the review cards plan, Task 9):
 /// its toasts' AppUserModelID, for the toasts shown while no desktop is connected. Never a
 /// client's setting (off the allow-list); set only from `os_notify_status`, checked.
@@ -615,7 +634,7 @@ pub fn load_state(db: &mut Db, client: &str) -> Result<SavedState> {
     let layout: Option<String> = c.query_row("SELECT json FROM layouts WHERE client = ?1 AND project_path = ''", [client], |r| r.get(0)).optional()?;
     let layout = layout.and_then(|j| serde_json::from_str(&j).ok());
     let settings = {
-        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start', 'quit_note', 'os_notify') ORDER BY key")?;
+        let mut stmt = c.prepare("SELECT key, value FROM settings WHERE key IN ('theme', 'ambient', 'terminal_colours', 'recent_folders', 'tour_seen', 'phone', 'phone_start', 'quit_note', 'os_notify', 'agent_hooks', 'mission_titles', 'phone_remote') ORDER BY key")?;
         stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<BTreeMap<_, _>>>()?
     };
     Ok(SavedState { restore_mode, retention_days, window, tabs, layout, settings })
@@ -653,6 +672,19 @@ mod tests {
 
     fn tab(uuid: &str, position: u32) -> TabRecord {
         TabRecord { position, session_key: uuid.into(), project: None }
+    }
+
+    /// Every setting a client may set is read back (the two with fields of their own aside): one left
+    /// out of the query would be forgotten at each start (three were, until 2026-12-21).
+    #[test]
+    fn every_setting_kept_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _) = open(dir.path());
+        for key in SETTINGS.iter().filter(|k| !matches!(**k, "restore_mode" | "retention_days")) {
+            let value = ["on", "due", "[]", "x"].into_iter().find(|v| check_setting(key, v).is_ok()).unwrap_or_else(|| panic!("no value for {key}"));
+            set_setting(&mut db, key, value).unwrap();
+            assert_eq!(load_state(&mut db, "native").unwrap().settings.get(*key).map(String::as_str), Some(value), "{key}");
+        }
     }
 
     #[test]

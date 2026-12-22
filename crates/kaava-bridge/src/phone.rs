@@ -66,7 +66,11 @@ where
                         // The paired device, as the channel proved it (a start from the phone names it).
                         relay.device = channel.device();
                         let features = match crate::supervisor::connect(&cfg.state_dir).await {
-                            Ok((s, f)) => {
+                            Ok((mut s, f)) => {
+                                // Kaava Remote: who this is comes first, so a PIN is asked before anything.
+                                if let Some(device) = relay.device.clone().filter(|_| f.iter().any(|x| x == kaava_ipc::FEATURE_PHONE_REMOTE)) {
+                                    s.send(Message::Text(serde_json::to_string(&kaava_ipc::ClientMsg::RemoteDevice { device })?.into())).await?;
+                                }
                                 sup = Some(s);
                                 relay.connected = true;
                                 Some(f)

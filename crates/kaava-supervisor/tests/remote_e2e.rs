@@ -6,7 +6,7 @@ mod common;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use common::{Client, Frame};
+use common::{Client, Frame, guard};
 use kaava_ipc::{ClientMsg, Program, RemoteGuard, RemoteInput, RemoteItem, RemoteKey, RemoteRefusal, RemoteView, Role, ServerMsg, SessionId};
 use kaava_supervisor::{
     server::{ServerConfig, serve_with},
@@ -124,7 +124,7 @@ impl Phone {
         self.expect("answer to the typing", |m| matches!(m, ServerMsg::RemoteInputOk { id: i } if i == id)).await;
     }
     fn width(&self) -> (u16, bool) {
-        self.view.as_ref().map(|v| (v.cols, v.phone)).unwrap()
+        self.view.as_ref().map_or((0, false), |v| (v.cols, v.phone))
     }
 }
 
@@ -222,4 +222,146 @@ async fn the_phone_borrows_a_tabs_size_and_the_pc_always_gets_it_back() {
     p.expect("the least size", |m| matches!(m, ServerMsg::Sized { cols: 20, rows: 5, phone: true, .. })).await;
     pc.manager.set_phone_remote(false);
     told(&mut pc, 120, false).await;
+}
+
+/// The desktop says its projects and names; a phone is told them without the folders, starts a shell
+/// in one (in its folder, at the phone's size) and closes it. The desktop hears of both. A project
+/// nobody named starts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
+    use kaava_ipc::{RemoteKind, RemoteProject, RemoteTab, RemoteWorkspace};
+    let mut pc = pc().await;
+    let folder = pc._dir.path().join("work").to_string_lossy().into_owned();
+    let shop = |name: &str| RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(folder.clone()), color: None, tabs: vec![RemoteTab { session_id: pc.tab, name: name.into() }] }] };
+    let (first, renamed) = (shop("Checkout"), shop("Checkout form"));
+    pc.c.send(&ClientMsg::Workspace(first)).await;
+    pc.c.send(&ClientMsg::List).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&ClientMsg::WatchWorkspace).await;
+    let named = |want: &'static str| move |m: &ServerMsg| matches!(m, ServerMsg::Workspace(w) if w.projects[0].tabs[0].name == want && w.projects[0].folder.is_none());
+    p.expect("the names, no folder", named("Checkout")).await;
+    pc.c.send(&ClientMsg::Workspace(renamed)).await;
+    p.expect("the new name", named("Checkout form")).await;
+
+    let start = |id: &str, project: &str| ClientMsg::RemoteStart { id: id.into(), project: project.into(), kind: RemoteKind::Shell, cols: 49, rows: 30 };
+    p.c.send(&start("s1", "nowhere")).await;
+    p.expect("a refusal", |m| matches!(m, ServerMsg::RemoteStartRefused { id, reason: RemoteRefusal::NoProject } if id == "s1")).await;
+    p.c.send(&start("s2", "p1")).await;
+    let ServerMsg::RemoteStarted { session, .. } = p.expect("the new tab", |m| matches!(m, ServerMsg::RemoteStarted { id, .. } if id == "s2")).await else { unreachable!() };
+    let new = session.session_id;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemoteStarted { project, session, .. } if project == "p1" && session.session_id == new)).await;
+    p.tab = new;
+    p.open().await;
+    p.sees("its folder", |p| p.width().0 == 49 && p.rows.values().cloned().collect::<String>().contains(r"\work>")).await;
+
+    p.c.send(&ClientMsg::RemoteClose { session_id: new }).await;
+    p.expect("its end", |m| matches!(m, ServerMsg::RemoteClosed { session_id } if *session_id == new)).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemoteClosed { session_id } if *session_id == new)).await;
+    pc.c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = pc.c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    assert_eq!(sessions.iter().map(|s| s.session_id).collect::<Vec<_>>(), [pc.tab], "gone from the list");
+}
+
+/// With a PIN set, a phone is answered nothing but that it is locked, reads included, until it says
+/// the PIN; back within five minutes it is not asked. The desktop is told which phones are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_phone_sees_and_types_nothing() {
+    use kaava_ipc::{PhoneDevice, RemoteWorkspace};
+    let mut pc = pc().await;
+    pc.c.send(&ClientMsg::Workspace(RemoteWorkspace::default())).await;
+    let device = |id: &str| ClientMsg::RemoteDevice { device: PhoneDevice { id: id.into(), name: "iPhone".into() } };
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&device("a")).await;
+    p.expect("let in, no PIN", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names } if *names == ["iPhone"])).await;
+    p.c.send(&ClientMsg::RemotePin { pin: Some("481516".into()) }).await;
+    p.expect("the PIN set", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+    drop(p);
+    pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names } if names.is_empty())).await;
+    // The same phone, back at once: not asked.
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&device("a")).await;
+    p.expect("let in again", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+
+    // Another phone: locked, whatever it sends, even before it has said who it is.
+    let mut q = Phone::new(&pc).await;
+    let typing = ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "q".into(), items: vec![RemoteItem::Text { text: "never".into() }], guard: RemoteGuard::default() });
+    q.c.send(&ClientMsg::List).await;
+    q.c.send(&typing).await;
+    q.c.send(&device("b")).await;
+    q.expect("the first word: locked", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
+    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
+        q.c.send(&m).await;
+        q.expect("locked still", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
+    }
+    q.c.send(&ClientMsg::RemoteUnlock { pin: "000000".into() }).await;
+    q.expect("a try less", |m| matches!(m, ServerMsg::RemoteLocked { tries: 4 })).await;
+    q.c.send(&ClientMsg::RemoteUnlock { pin: "481516".into() }).await;
+    q.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+    q.open().await;
+    q.sees("the prompt", |p| p.rows.values().any(|r| r.starts_with("now>"))).await;
+    assert!(!q.rows.values().any(|r| r.contains("never")), "typed while locked: {:?}", q.rows);
+}
+
+/// The switch and the PIN outlast the supervisor (a real one, killed and run again on the same state);
+/// the desktop is never told the PIN's hash, no client can set it as a setting, and the desktop can
+/// take it away.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_and_the_pin_are_kept_across_a_restart() {
+    use kaava_ipc::{Endpoint, PhoneDevice, endpoint};
+    async fn run(state: &std::path::Path) -> (std::process::Child, Endpoint) {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kaava-supervisor"))
+            .arg("run")
+            .env("KAAVA_STATE_DIR", state)
+            .env("KAAVA_TEST", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        guard::started(state, child.id());
+        let until = Instant::now() + T;
+        loop {
+            if let Some(e) = endpoint::read_live(state)
+                && e.pid == child.id()
+            {
+                return (child, e);
+            }
+            assert!(child.try_wait().unwrap().is_none() && Instant::now() < until, "the supervisor did not start");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    async fn phone(e: &Endpoint) -> ServerMsg {
+        let mut c = Client::connect_raw(e.port).await;
+        c.send(&ClientMsg::Hello { token: e.token.clone(), role: Some(Role::Bridge) }).await;
+        c.next().await;
+        c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
+        c.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { .. } | ServerMsg::RemoteLocked { .. })).await
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let _stop = guard::StopOnDrop(dir.path().to_path_buf());
+    let (mut first, e) = run(dir.path()).await;
+    let mut pc = Client::connect(e.port, &e.token).await;
+    pc.send(&ClientMsg::SetSetting { key: "phone_remote".into(), value: "on".into() }).await;
+    pc.send(&ClientMsg::RemotePin { pin: Some("481516".into()) }).await;
+    pc.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+    // Answered by the state thread, after what was written before it.
+    pc.send(&ClientMsg::LoadState { client: "native".into() }).await;
+    let ServerMsg::State { settings, .. } = pc.expect(|m| matches!(m, ServerMsg::State { .. })).await else { unreachable!() };
+    assert!(settings.contains_key("phone_remote") && !settings.contains_key("phone_pin"), "{:?}", settings.keys());
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    let (mut second, e) = run(dir.path()).await;
+    assert!(matches!(phone(&e).await, ServerMsg::RemoteLocked { tries: 5 }), "the PIN was forgotten");
+    let mut pc = Client::connect(e.port, &e.token).await;
+    pc.send(&ClientMsg::SetSetting { key: "phone_pin".into(), value: "x$y".into() }).await;
+    assert!(pc.expect_error().await.contains("unknown setting"));
+    pc.send(&ClientMsg::RemotePin { pin: None }).await;
+    pc.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
+    assert!(matches!(phone(&e).await, ServerMsg::RemoteUnlocked { pin: false }));
+    second.kill().unwrap();
+    second.wait().unwrap();
 }

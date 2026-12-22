@@ -4706,9 +4706,45 @@ impl SessionManager {
 
     // ---- Kaava Remote (docs/design/phone-remote; crate::remote) ----
 
+    /// An agent tab's last finished answer, from its own transcript, secrets masked as a brief's are
+    /// (blocking). `None`: a shell, a tab not linked yet, or nothing answered.
+    pub fn last_answer(&self, id: SessionId) -> Option<kaava_ipc::RemoteAnswer> {
+        use crate::agents::{claude::brief, codex, transcript};
+        let codex_home = self.links.codex_homes.lock().unwrap().get(&id).cloned();
+        let (conv, link_cwd, start) = self.resume_facts(id);
+        let conv = conv?;
+        let (text, prompt, at) = if let Some(home) = codex_home {
+            let w = transcript::tail(&codex::rollout::find(&home, &conv)?, transcript::MAX_BACK).ok()?;
+            codex::records::answer(w.records())?
+        } else {
+            let claude = crate::agents::for_program(Program::Claude)?;
+            let path = claude.transcript(&claude.home(None)?, &conv, link_cwd.as_deref().or(start.as_deref()))?;
+            brief::answer(&transcript::tail(&path, transcript::MAX_BACK).ok()?, &conv)?
+        };
+        let b = self.masked_brief(id, kaava_ipc::Brief { last_prompt: prompt.map(|p| brief::cap(&p, brief::TEXT_CAP)), last_reply: Some(text), ..Default::default() });
+        let mut text = b.last_reply?;
+        let cut = text.len() > kaava_ipc::MAX_ANSWER;
+        text.truncate(text.floor_char_boundary(kaava_ipc::MAX_ANSWER));
+        Some(kaava_ipc::RemoteAnswer { text, prompt: b.last_prompt, at: at.and_then(|t| crate::agents::clock::parse(&t)), cut })
+    }
+
+    /// Ends session `id` and removes it, waiting up to `wait` for its end (blocking).
+    pub fn close(&self, id: SessionId, wait: Duration) {
+        let until = Instant::now() + wait;
+        let _ = self.kill(id);
+        while self.sessions.lock().unwrap().get(&id).is_some_and(|s| s.info.alive) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.sessions.lock().unwrap().contains_key(&id) {
+            let _ = self.kill(id);
+        }
+    }
+
     /// The user's switch: off, the server refuses every one of its messages, and every view ends.
     pub fn set_phone_remote(&self, on: bool) {
         self.phone_remote.store(on, Ordering::SeqCst);
+        // Someone away is told of a question sooner.
+        self.links.triggers.set_idle(on.then_some(crate::remote::pc_idle as fn() -> Duration));
         if !on {
             let held: Vec<SessionId> = {
                 let mut map = self.sessions.lock().unwrap();

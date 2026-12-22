@@ -100,6 +100,42 @@ struct ExecArgs {
     cmd: Option<String>,
 }
 
+/// The last answer a rollout's lines finished (`task_complete`), what it answers, and when: Kaava
+/// Remote's Read.
+pub fn answer<'a>(lines: impl DoubleEndedIterator<Item = &'a [u8]>) -> Option<(String, Option<String>, Option<String>)> {
+    let has = |line: &[u8], what: &[u8]| memchr::memmem::find(line, what).is_some();
+    let mut found: Option<(String, Option<String>)> = None;
+    for line in lines.rev() {
+        if found.is_none() {
+            if !has(line, b"\"task_complete\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            if v["type"] == "event_msg"
+                && v["payload"]["type"] == "task_complete"
+                && let Some(t) = v["payload"]["last_agent_message"].as_str().filter(|t| !t.trim().is_empty())
+            {
+                found = Some((t.to_owned(), v["timestamp"].as_str().map(str::to_owned)));
+            }
+            continue;
+        }
+        if !EVENT_NEEDLES.iter().any(|n| has(line, n)) {
+            continue;
+        }
+        let Ok(l) = serde_json::from_slice::<Line>(line) else { continue };
+        let Some(p) = l.payload.filter(|_| l.kind == "event_msg") else { continue };
+        let words = match p.kind.as_deref() {
+            Some("user_message") => p.message,
+            Some("item_completed") => p.item.filter(|i| i.kind == "UserMessage").map(|i| i.content.into_iter().filter(|c| c.kind == "text").filter_map(|c| c.text).collect::<Vec<_>>().join("\n")),
+            _ => None,
+        };
+        if let Some(w) = words.filter(|w| !w.trim().is_empty()) {
+            return found.map(|(t, at)| (t, Some(w), at));
+        }
+    }
+    found.map(|(t, at)| (t, None, at))
+}
+
 /// A rollout's reading: what its lines carry from one to the next (the session's folder).
 #[derive(Debug, Default)]
 pub struct CodexRecords {
@@ -234,6 +270,20 @@ impl RecordParser for CodexRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kaava Remote's Read, on the real recording (Codex 0.179) and the older shape.
+    #[test]
+    fn the_last_finished_answer_and_what_it_answers() {
+        let read = |f: &str| {
+            let raw = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex").join(f)).unwrap();
+            answer(raw.split(|b| *b == b'\n').filter(|l| !l.is_empty()))
+        };
+        let (text, prompt, at) = read("recorded-0.179-turns.rollout").unwrap();
+        assert_eq!(text, "DONE");
+        assert!(prompt.is_some_and(|p| p.contains("DONE")), "the prompt it answers");
+        assert!(at.and_then(|t| crate::agents::clock::parse(&t)).is_some());
+        assert_eq!(read("legacy.rollout").map(|a| a.0).as_deref(), Some("Fixed."));
+    }
 
     #[test]
     fn a_patch_names_each_file_it_adds_updates_deletes_or_moves_to() {
