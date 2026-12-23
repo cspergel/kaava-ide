@@ -607,6 +607,10 @@ export class Client {
     const had = this.shells.get(id);
     this.send({ type: 'shell_commands', session_id: id, ...(had ? { run: had.run, after: had.rev } : {}), most: SHELL_MOST });
   }
+  /** The PC has yet to say whether shell `id` tells of its commands. */
+  shellUnsaid(id: number): boolean {
+    return this.canShell && this.tab(id)?.kind === 'shell' && !this.shells.has(id);
+  }
   private shellSoon(): void {
     if (this.shellWaits || !this.canShell) return;
     this.shellWaits = true;

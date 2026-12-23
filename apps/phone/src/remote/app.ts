@@ -261,12 +261,17 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     c.fit(tabId, cols, rows);
     if (!quiet) say(`Fitted: ${cols} columns, on the PC too, until someone uses this tab there.`);
   }
-  /** Once per visit, on Screen: when the setting says always, or nobody is at the PC. */
+  /** A shell that may turn out to be cards: whether to fit it is settled once the PC has said. */
+  let fitWaits = false;
+  /** Once per visit, on Screen: when the setting says always, or nobody is at the PC. Never for a shell
+   *  seen as cards: they need no fitting, and what a narrow shell prints is cut for good. */
   function autoFit(): void {
     const id = tabId;
+    fitWaits = c.shellUnsaid(id);
+    if (fitWaits) return;
     const ok = (): boolean => {
       const t = c.tab(id);
-      return tabId === id && !fitted && top().v === 'tab' && look().view === 'screen' && c.fits(tabId) && !!t?.alive && t.mark !== 'need' && !c.screen?.phone;
+      return tabId === id && !fitted && top().v === 'tab' && look().view === 'screen' && (look().chosen || !c.shells.get(id)) && c.fits(tabId) && !!t?.alive && t.mark !== 'need' && !c.screen?.phone;
     };
     if (!ok() || policy === 'pc') return;
     if (policy === 'phone') fit(true);
@@ -431,6 +436,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     q('.term').hidden = reading;
     q('.read').hidden = !reading;
     q('.tmid').classList.toggle('stale', c.conn !== 'live');
+    if (fitWaits && !c.shellUnsaid(tabId)) autoFit();
     card(t);
     dockFill(t, kind, name);
     if (reading) read(t);

@@ -388,6 +388,32 @@ async function main() {
   check('closed_and_back_home', await until('Home', `document.querySelector('.hbody')`));
   await hear((m) => m.type === 'remote_closed');
 
+  // A PC's shell seen as cards is never narrowed, even when tabs always fit the phone; its terminal is.
+  const setSize = async (words) => {
+    await tap('.hhead .ib');
+    await tap('.opts button', words);
+    await tap('.back');
+    await until('Home', `document.querySelector('.hbody')`);
+  };
+  await setSize('Phone size');
+  const hooked = await shell(`. ([scriptblock]::Create([IO.File]::ReadAllText('${path.join(bin, 'kaava-shell-integration.ps1')}')))`);
+  say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: [...names, [hooked, 'hooked']].map(([session_id, name]) => ({ session_id, name })) }] });
+  // The PC is told of a tab's size in that tab's stream.
+  say({ type: 'attach', session_id: hooked });
+  await wait(1500);
+  heard.length = 0;
+  await row('hooked');
+  await until('its cards', `document.querySelector('.cmds')?.offsetParent`);
+  await wait(2000);
+  const width = () => heard.filter((m) => m.type === 'sized' && m.session_id === hooked && m.phone).map((m) => m.cols).join();
+  check('h_a_shell_seen_as_cards_keeps_the_pcs_width', width() === '', width());
+  await tap('.swap');
+  check('h_its_terminal_fits_when_asked_for', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`) && width() !== '', width());
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  await setSize('Automatic');
+  say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }] });
+
   // (g) An agent's tab opened from its project is its conversation, live: what was said, what it did.
   say({ type: 'spawn_agent', agent: 'codex', cwd: work, cols: 120, rows: 30 });
   const agentTab = (await hear((m) => m.type === 'spawned')).session.session_id;
