@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { bits, callMore, callWords, item, sumWords, type Call, type Item } from './talk';
+import { bits, callMore, callWords, item, step, sumWords, type Call, type Item } from './talk';
 
 const did = (id: string, tool: string, what?: string, about?: string): Item => ({ kind: 'did', id, tool, what, about });
 const call = (tool: string, what = '', about = ''): Call => ({ id: 'x', tool, what, about, state: 'done' });
@@ -30,4 +30,23 @@ it('takes nothing without its shape', () => {
 it('keeps a note between two steps, apart from the answers', () => {
   const b = bits([did('a', 'Bash', 'x'), item({ kind: 'noted', text: 'Next, the tests.', at: 7 })!, did('b', 'Bash', 'y')]);
   expect(b.map((x) => (x.kind === 'did' ? x.calls.map((c) => c.state) : [x.kind, x.text, x.at]))).toEqual([['done'], ['noted', 'Next, the tests.', 7], ['open']]);
+});
+
+it('shows a Codex command once: what really ran, in place of the script that ran it', () => {
+  const end = (id: string, state: 'done' | 'failed' = 'done'): Item => ({ kind: 'ended', id, state });
+  const ids = (i: Item[]): string[] => bits(i).flatMap((b) => (b.kind === 'did' ? b.calls.map((c) => `${c.id} ${c.state}`) : [b.kind]));
+  expect(ids([did('a', 'exec_command', 'ls'), did('exec-1', 'exec_command', 'ls'), end('exec-1', 'failed'), end('a')])).toEqual(['exec-1 failed']);
+  expect(ids([did('a', 'exec_command', 'ls'), end('a'), did('b', 'exec_command', 'ls'), did('exec-1', 'exec_command', 'ls'), end('exec-1')])).toEqual(['b open', 'exec-1 done']);
+  expect(ids([did('a', 'exec'), did('exec-1', 'exec_command', 'git log'), end('exec-1'), end('a'), did('b', 'exec')])).toEqual(['exec-1 done', 'b open']);
+  expect(ids([did('a', 'apply_patch', 'src/a.rs\nb.md'), did('exec-1', 'apply_patch', 'C:\\w\\b.md\nC:\\w\\src\\a.rs'), end('exec-1')])).toEqual(['exec-1 done']);
+  // A script that ran nothing of its own (it waited, or typed into a command) says nothing once over.
+  expect(ids([did('exec-1', 'exec_command', 'ls'), end('exec-1'), did('b', 'exec'), end('b')])).toEqual(['exec-1 done']);
+  // An older Codex tells it once: nothing is dropped.
+  expect(ids([did('a', 'exec_command', 'ls'), end('a'), did('b', 'exec'), end('b')])).toEqual(['a done', 'b done']);
+  expect([call('exec'), call('web__run')].map(callWords)).toEqual(['A command', 'Looked up something']);
+});
+
+it('takes what a call printed only in its shape', () => {
+  expect(step({ output: 'x', cut: true, changes: [{ path: 'a', diff: '+b' }, { path: 3 }, null] })).toEqual({ output: 'x', cut: true, changes: [{ path: 'a', diff: '+b', cut: false }] });
+  expect([step(null), step({})]).toEqual([null, { output: '', cut: false, changes: [] }]);
 });

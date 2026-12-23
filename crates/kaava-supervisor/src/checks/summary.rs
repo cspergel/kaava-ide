@@ -201,7 +201,7 @@ fn dotnet(l: &str) -> Option<Line> {
 }
 
 /// `text` without its ANSI escape sequences (colours around the counts).
-fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('\u{1b}') {
         return std::borrow::Cow::Borrowed(text);
     }

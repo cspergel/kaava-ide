@@ -4825,6 +4825,29 @@ impl SessionManager {
     /// An agent tab's conversation, from its own transcript, secrets masked (blocking): what came after
     /// byte `from` if `conv` is still its conversation, else its last `most` items.
     pub fn talk(&self, id: SessionId, conv: Option<&str>, from: Option<u64>, most: u32) -> Option<kaava_ipc::RemoteTalk> {
+        use crate::agents::talk;
+        let (now, path, kind) = self.talk_file(id)?;
+        let from = from.filter(|_| conv == Some(now.as_str()));
+        let r = talk::read(&path, kind, &now, from, (most as usize).clamp(1, kaava_ipc::MAX_TALK)).ok()?;
+        let items = if r.items.is_empty() { r.items } else { self.masked(id, r.items)? };
+        Some(kaava_ipc::RemoteTalk { conv: now, from: r.from, to: r.to, items, more: r.more })
+    }
+
+    /// What tool call `step` of `conv` printed and changed, secrets masked (blocking). Masked before it
+    /// is cut to size, so no secret is cut in two and missed.
+    pub fn talk_step(&self, id: SessionId, conv: &str, step: &str) -> Option<kaava_ipc::RemoteStep> {
+        use crate::agents::step;
+        let (now, path, kind) = self.talk_file(id)?;
+        if now != conv {
+            return None;
+        }
+        let found = step::find(&path, kind, &now, step).ok()??;
+        let masked = self.masked(id, found.step)?;
+        Some(step::sized(masked, found.keep_end))
+    }
+
+    /// Tab `id`'s conversation, its transcript, and whose it is.
+    fn talk_file(&self, id: SessionId) -> Option<(String, std::path::PathBuf, crate::agents::talk::Kind)> {
         use crate::agents::{codex, talk};
         let codex_home = self.links.codex_homes.lock().unwrap().get(&id).cloned();
         let (now, link_cwd, start) = self.resume_facts(id);
@@ -4835,10 +4858,7 @@ impl SessionManager {
             let claude = crate::agents::for_program(Program::Claude)?;
             (claude.transcript(&claude.home(None)?, &now, link_cwd.as_deref().or(start.as_deref()))?, talk::Kind::Claude)
         };
-        let from = from.filter(|_| conv == Some(now.as_str()));
-        let r = talk::read(&path, kind, &now, from, (most as usize).clamp(1, kaava_ipc::MAX_TALK)).ok()?;
-        let items = if r.items.is_empty() { r.items } else { self.masked(id, r.items)? };
-        Some(kaava_ipc::RemoteTalk { conv: now, from: r.from, to: r.to, items, more: r.more })
+        Some((now, path, kind))
     }
 
     /// An agent tab's last finished answer, from its own transcript, secrets masked as a brief's are

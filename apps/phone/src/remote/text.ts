@@ -210,6 +210,7 @@ export type Inline = { kind: 'text' | 'code' | 'bold'; text: string } | { kind: 
 export type Block =
   | { kind: 'heading' | 'p'; inline: Inline[] }
   | { kind: 'ul' | 'ol'; items: Inline[][] }
+  | { kind: 'table'; head: Inline[][]; rows: Inline[][][] }
   | { kind: 'pre'; text: string };
 
 export function inline(t: string): Inline[] {
@@ -231,14 +232,23 @@ export function inline(t: string): Inline[] {
 /** An answer's first words, without its Markdown: one line for a list of tabs. */
 export function gist(md: string): string {
   for (const b of markdown(md.slice(0, 2000))) {
-    if (b.kind === 'pre' || b.kind === 'heading') continue;
+    if (b.kind === 'pre' || b.kind === 'heading' || b.kind === 'table') continue;
     const t = ('items' in b ? b.items[0] : b.inline).map((i) => i.text).join('').trim();
     if (t) return t.length > 160 ? `${t.slice(0, 159)}…` : t;
   }
   return '';
 }
 
-/** An answer's blocks: headings, paragraphs, lists, code; a table is kept as its own text. */
+/** A table row's cells: a `|` in code or after a backslash is no border. */
+function cells(l: string): Inline[][] {
+  const out = [''];
+  for (const m of l.trim().replace(/^\||(?<!\\)\|$/g, '').matchAll(/`[^`]*`|\\\||\||[^`|\\]+|./g)) {
+    if (m[0] === '|') out.push('');
+    else out[out.length - 1] += m[0].replace(/\\\|/g, '|');
+  }
+  return out.map((c) => inline(c.trim()));
+}
+/** An answer's blocks: headings, paragraphs, lists, tables, code. */
 export function markdown(src: string): Block[] {
   const out: Block[] = [];
   const lines = src.replace(/\r\n?/g, '\n').split('\n');
@@ -260,9 +270,14 @@ export function markdown(src: string): Block[] {
     if (/^\s*\|.*\|\s*$/.test(l)) {
       flush();
       const table: string[] = [];
-      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i += 1) if (!/^[\s|:-]+$/.test(lines[i])) table.push(lines[i].trim());
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i += 1) table.push(lines[i].trim());
       i -= 1;
-      out.push({ kind: 'pre', text: table.join('\n') });
+      const ruled = table.length > 1 && /^[\s|:-]*-[\s|:-]*$/.test(table[1]);
+      if (!ruled) out.push({ kind: 'pre', text: table.join('\n') });
+      else {
+        const head = cells(table[0]);
+        out.push({ kind: 'table', head, rows: table.slice(2).map((r) => cells(r)).map((r) => head.map((_, k) => r[k] ?? [])) });
+      }
       continue;
     }
     const head = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(l);

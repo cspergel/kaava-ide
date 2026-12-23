@@ -135,11 +135,18 @@ describe('rows as text', () => {
 describe('an answer', () => {
   it('has headings, lists, code and paragraphs', () => {
     const b = markdown('I ran it.\nTwice.\n\n## What fails\n\n- `cart.test.ts`: 6 of 40\n- the other\n  one\n\n1. first\n2. second\n\n```ts\nconst a = 1;\n\nb();\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n---\nDone.');
-    expect(b.map((x) => x.kind)).toEqual(['p', 'heading', 'ul', 'ol', 'pre', 'pre', 'p']);
+    expect(b.map((x) => x.kind)).toEqual(['p', 'heading', 'ul', 'ol', 'pre', 'table', 'p']);
     expect(b[0]).toEqual({ kind: 'p', inline: [{ kind: 'text', text: 'I ran it. Twice.' }] });
     expect(b[2]).toEqual({ kind: 'ul', items: [[{ kind: 'code', text: 'cart.test.ts' }, { kind: 'text', text: ': 6 of 40' }], [{ kind: 'text', text: 'the other' }, { kind: 'text', text: ' one' }]] });
     expect(b[4]).toEqual({ kind: 'pre', text: 'const a = 1;\n\nb();' });
-    expect(b[5]).toEqual({ kind: 'pre', text: '| a | b |\n| 1 | 2 |' });
+    const t = (text: string): object[] => [{ kind: 'text', text }];
+    expect(b[5]).toEqual({ kind: 'table', head: [t('a'), t('b')], rows: [[t('1'), t('2')]] });
+  });
+
+  it('has tables whose cells may hold a border, and leaves what is no table alone', () => {
+    const [t] = markdown('| Command | Does |\n|:--|--:|\n| `a | b` | x \\| y |\n| short |');
+    expect(t).toEqual({ kind: 'table', head: [[{ kind: 'text', text: 'Command' }], [{ kind: 'text', text: 'Does' }]], rows: [[[{ kind: 'code', text: 'a | b' }], [{ kind: 'text', text: 'x | y' }]], [[{ kind: 'text', text: 'short' }], []]] });
+    expect(markdown('| no | rule |\n| 1 | 2 |')).toEqual([{ kind: 'pre', text: '| no | rule |\n| 1 | 2 |' }]);
   });
 
   it('makes links of web addresses only', () => {

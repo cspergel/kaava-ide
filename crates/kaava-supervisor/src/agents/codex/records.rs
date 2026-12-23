@@ -172,6 +172,51 @@ pub fn script_cmd(script: &str) -> Option<String> {
     None
 }
 
+/// The tool a script names (`tools.web__run(…)`), but for the one that types into a running command.
+pub fn script_tool(script: &str) -> Option<&str> {
+    let rest = &script[script.find("tools.")? + "tools.".len()..];
+    let name = &rest[..rest.find('(')?];
+    (name != "write_stdin" && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(name)
+}
+
+/// The patch in a call's input, as text: the input itself, a string in its JSON arguments, or a
+/// string of a script, its escapes undone (but for a `String.raw` one, which has none).
+pub fn patch_text(input: &str) -> Option<String> {
+    const BEGIN: &str = "*** Begin Patch";
+    const END: &str = "*** End Patch";
+    fn inside(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::String(s) => s.contains(BEGIN).then(|| s.clone()),
+            serde_json::Value::Array(a) => a.iter().find_map(inside),
+            serde_json::Value::Object(o) => o.values().find_map(inside),
+            _ => None,
+        }
+    }
+    let from_json = serde_json::from_str::<serde_json::Value>(input).ok().and_then(|v| inside(&v));
+    let text = from_json.as_deref().unwrap_or(input);
+    let at = text.find(BEGIN)?;
+    let part = &text[at..text[at..].find(END).map_or(text.len(), |e| at + e)];
+    let before = text[..at].trim_end();
+    let quoted = before.ends_with(['"', '\'', '`']) && !before.ends_with("String.raw`");
+    if from_json.is_some() || !quoted {
+        return Some(part.to_owned());
+    }
+    let mut out = String::with_capacity(part.len());
+    let mut chars = part.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') | None => {}
+                Some(other) => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// A script's `\n` escapes made line ends (a patch passed as a string literal).
 fn unescape(script: &str) -> String {
     script.replace("\\n", "\n")

@@ -678,6 +678,16 @@ The user, on their iPhone: the terminal does not scroll, only the chat; make the
 - **Codex is never fitted to the phone:** narrowing one garbled it (the user, 2026-12-22). `Client.fits`: no automatic size, no "Fit to phone". One started from the phone still begins at the phone's size.
 - **"Paired, Connecting to the PC…":** has "Try again", and says to check Tailscale when the PC does not answer. A connection that does not open is given up after 8 s, not 15. Why the user's hung is not known: reopening the page helped.
 
+### 2026-12-22, fifth round: inside a step (`phone-steps`)
+
+The user agreed to all four; plain shells as blocks come after they have used these.
+
+- **A step opens to what it printed or changed** (`talk_step`, feature `phone_steps`; `agents/step.rs`). Asked for when opened, never sent with the conversation, so a chat stays light. This changes the rule that tool output stays on the PC: it goes to a paired phone, for one call, on a tap. Secrets are masked before the text is cut (a cut secret would be missed), then at most 8 KB of output (a command's end, anything else's start) and 24 KB of changes.
+- **An edit is its lines**, green and red with `+` and `-`, so colour is not the only sign. A failed edit shows its error and no change.
+- **Tables are tables**, swiped sideways. Without its rule line it is no table and stays text.
+- **Quick replies** under a finished answer, gone while anything is typed, asked or running. Yes and Continue send at once; `/compact` and `/clear` are only written, since they change the conversation.
+- **Codex tells a command twice:** the script it wrote, and what that really ran (`exec-…` items, with the exit code). The second replaces the first, so a helper script no longer reads "exec" and a failed command says so.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

@@ -225,6 +225,33 @@ pub struct RemoteTalk {
     pub more: bool,
 }
 
+/// The feature: `talk_step` is understood.
+pub const FEATURE_PHONE_STEPS: &str = "phone_steps";
+/// The most bytes of a step's output, and of all its changes together, a phone is sent.
+pub const MAX_STEP_OUTPUT: usize = 8 * 1024;
+pub const MAX_STEP_CHANGES: usize = 24 * 1024;
+
+/// What one tool call printed and changed, asked for when its line is opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStep {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    /// `output` is a part: its end for a command, its start for anything else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<RemoteChange>,
+}
+
+/// A file's change: lines that start with `+`, `-` or a space; one with `@@` stands for what is left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteChange {
+    pub path: String,
+    pub diff: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
 /// `remote_input`: `items` typed in order into session `session_id`, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteInput {

@@ -221,6 +221,13 @@ fn expected(name: &str) -> ServerMsg {
                 more: true,
             })),
         },
+        "talk_step" => ServerMsg::TalkStep {
+            session_id: 3,
+            conv: "c1".into(),
+            step: "t1".into(),
+            detail: Some(Box::new(kaava_ipc::RemoteStep { output: "1 failed".into(), cut: true, changes: vec![kaava_ipc::RemoteChange { path: "src/app.ts".into(), diff: "-let a\n+let b".into(), cut: false }] })),
+        },
+        "talk_step_none" => ServerMsg::TalkStep { session_id: 3, conv: "c1".into(), step: "t9".into(), detail: None },
         "talk_none" => ServerMsg::Talk { session_id: 4, talk: None },
         "last_answer_none" => ServerMsg::LastAnswer { session_id: 4, answer: None },
         "remote_started" => ServerMsg::RemoteStarted { id: "s1".into(), project: "p1".into(), session: Box::new(info(3, "S03 · Shell", Program::Shell, true, None)) },

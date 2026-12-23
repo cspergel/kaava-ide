@@ -2,7 +2,7 @@
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
 import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Tab } from './client';
-import { answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, tabMark, tile, wordsEl } from './dom';
+import { answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, stepEl, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
@@ -37,6 +37,8 @@ const GRID: Array<[number, number]> = [[11, 15], [12, 17], [13, 18], [15, 21], [
 const READ = [15, 17, 19, 22, 25];
 /** The five always in reach (a shell has Tab where an agent has Esc); every other key is one tap away, in More. */
 const KEYS: Array<[Key, string, string, Kind?]> = [['ctrl_c', 'Ctrl C', 'Control C, stop'], ['esc', 'Esc', 'Escape', 'claude'], ['tab', 'Tab', 'Tab', 'shell'], ['up', '↑', 'Up'], ['down', '↓', 'Down'], ['enter', 'Enter', 'Enter']];
+/** Quick replies: what is said, and whether one tap sends it. */
+const QUICK: Array<[string, boolean]> = [['Yes', true], ['Continue', true], ['/compact', false], ['/clear', false]];
 const MORE: Array<[Key | string, string, string]> = [['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['right', '→', 'Right'], ['/', '/', 'Slash'], [' ', 'Space', 'Space'], ['y', 'y', 'y'], ['n', 'n', 'n'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'], ['4', '4', '4'], ['page_up', 'PgUp', 'Page up'], ['page_down', 'PgDn', 'Page down'], ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['backspace', '⌫', 'Backspace'], ['delete', 'Del', 'Delete'], ['shift_tab', '⇧Tab', 'Shift Tab'], ['ctrl_d', '^D', 'Control D'], ['ctrl_z', '^Z', 'Control Z'], ['ctrl_l', '^L', 'Control L'], ['ctrl_r', '^R', 'Control R'], ['ctrl_o', '^O', 'Control O']];
 const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
 const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
@@ -282,6 +284,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const key = (k: Key | string, words: string, label: string, cls = ''): HTMLElement => h(`button${cls}`, { type: 'button', 'aria-label': label, 'data-key': k, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, h('span', null, words));
     dock.append(
       h('div.noteat'),
+      h('div.quick', { role: 'group', 'aria-label': 'Quick replies' }, ...QUICK.map(([words, now]) => h('button', { type: 'button', 'data-now': now ? '1' : '', onclick: () => quick(words, now) }, words))),
       h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l, only]) => key(k, w, l, `${k === 'ctrl_c' ? '.stop' : w.length === 1 ? '.arrow' : ''}${only ? `.for-${only === 'shell' ? 'shell' : 'agent'}` : ''}`))),
       h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => (stopping() ? c.key(tabId, 'esc', `Asked ${c.tab(tabId)!.name} to stop`) : send()) }, h('span', null, icon('up')))),
       h('div.more', null, ...MORE.map(([k, w, l]) => key(k, w, l)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
@@ -564,7 +567,30 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const callEl = (x: Call): HTMLElement => {
     const more = callMore(x);
     const line = [h('span.cw', null, callWords(x)), x.state === 'failed' ? h('span.cf', null, 'failed') : x.state === 'open' ? h('span.co', null, asking() ? 'waiting for you' : 'running') : null];
-    return more ? fold(x.id, h('details.call', null, h('summary', null, ...line, icon('fold')), h('pre', { tabindex: 0 }, more))) : h('div.call', null, h('div.cl', null, ...line));
+    if (!more && !c.canStep) return h('div.call', null, h('div.cl', null, ...line));
+    const el = fold(x.id, h('details.call', null, h('summary', null, ...line, icon('fold')), more ? h('pre', { tabindex: 0 }, more) : null));
+    if (c.canStep) {
+      const key = c.stepKey(tabId, x.id, x.state);
+      const out = stepEl(c.steps.get(key), x.state === 'open');
+      out.dataset.step = key;
+      out.dataset.open = x.state === 'open' ? '1' : '';
+      out.dataset.wait = c.steps.get(key) === undefined ? '1' : '';
+      el.append(out);
+      const id = tabId;
+      const ask = (): void => c.askStep(id, x.id, x.state);
+      el.addEventListener('toggle', () => (el as HTMLDetailsElement).open && ask());
+      if ((el as HTMLDetailsElement).open) ask();
+    }
+    return el;
+  };
+  /** Opened calls the PC has answered for since. */
+  const stepsFill = (list: HTMLElement): void => {
+    for (const out of list.querySelectorAll<HTMLElement>('.out[data-wait="1"]')) {
+      const s = c.steps.get(out.dataset.step!);
+      if (s === undefined) continue;
+      out.replaceChildren(...stepEl(s, out.dataset.open === '1').childNodes);
+      out.dataset.wait = '';
+    }
   };
   const bitEl = (b: Bit, key: string): HTMLElement => {
     if (b.kind === 'said') return h('div.bit.said-by', null, answerEl(b.text));
@@ -616,6 +642,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       const words = `Working${t.since > 0 && ago(t.since) !== 'now' ? ` · ${ago(t.since)}` : ''}${now ? ` · ${callWords(now)}` : ''}`;
       want.push({ key: `now${words}`, make: () => h('div.bit.now', null, mark('work'), h('span', null, words)) });
     }
+    stepsFill(list);
     const parts = drawnChat!.parts;
     let same = 0;
     while (same < parts.length && same < want.length && parts[same].key === want[same].key) same += 1;
@@ -664,6 +691,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     q('.dock').hidden = need && !l.keysOnly;
     q('.more').hidden = !l.more;
     q('.side').setAttribute('aria-expanded', String(l.more));
+    q('.quick').hidden = !(ok && kind !== 'shell' && l.view === 'read' && !need && !l.more && !l.direct && t!.mark !== 'work' && c.pending === null && !box.value && chatOf() !== null);
     q('.box').className = `box${kind === 'shell' ? ' cmd' : ''}${l.direct ? ' direct' : ''}`;
     q('.dir').textContent = l.direct ? 'Stop typing directly' : 'Type directly';
     q('.dir').setAttribute('aria-pressed', String(l.direct));
@@ -828,6 +856,18 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     tabFill();
   }
   let pasted = false;
+  /** A reply in one tap; a command that changes the conversation is only written, for Send. */
+  function quick(words: string, now: boolean): void {
+    const t = c.tab(tabId);
+    const box = q<HTMLTextAreaElement>('#say');
+    if (!t || box.value || t.mark === 'work' || t.mark === 'need' || Date.now() < look().armed) return;
+    if (now) c.sendText(tabId, words, { enter: true });
+    else {
+      box.value = words;
+      c.drafts.set(tabId, words);
+    }
+    tabFill();
+  }
   function send(enter = true, lines = false): void {
     const box = q<HTMLTextAreaElement>('#say');
     const l = look();

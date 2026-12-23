@@ -178,7 +178,7 @@ fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
 }
 
 fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
-    const NEEDLES: [&[u8]; 5] = [b"_message\"", b"Message\"", b"_call\"", b"_call_output\"", b"\"turn_aborted\""];
+    const NEEDLES: [&[u8]; 7] = [b"CommandExecution\"", b"FileChange\"", b"_message\"", b"Message\"", b"_call\"", b"_call_output\"", b"\"turn_aborted\""];
     if !NEEDLES.iter().any(|n| has(line, n)) {
         return;
     }
@@ -198,6 +198,19 @@ fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
             match str_of(item, "type") {
                 Some("UserMessage") => out.extend(text().map(|text| TalkItem::You { text, at })),
                 Some("AgentMessage") => out.extend(text().map(|text| TalkItem::Said { text, at })),
+                // What a script (the `exec` call before it) really ran and changed, once it is over,
+                // under an id of its own. The phone shows it in that call's place.
+                Some(t @ ("CommandExecution" | "FileChange")) => {
+                    let Some(id) = str_of(item, "id") else { return };
+                    let (tool, target) = if t == "FileChange" {
+                        ("apply_patch", item["changes"].as_object().map(|c| c.keys().cloned().collect::<Vec<_>>().join("\n")))
+                    } else {
+                        ("exec_command", item["command"].as_array().and_then(|a| a.last()).and_then(Value::as_str).map(str::to_owned))
+                    };
+                    let failed = str_of(item, "status") == Some("failed") || item["exit_code"].as_i64().is_some_and(|c| c != 0);
+                    out.push(TalkItem::Did { id: id.into(), tool: tool.into(), what: target.as_deref().map(what), about: None, at });
+                    out.push(TalkItem::Ended { id: id.into(), state: if failed { TalkState::Failed } else { TalkState::Done } });
+                }
                 _ => {}
             }
         }
@@ -216,7 +229,7 @@ fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
             } else if let Some(cmd) = codex::records::script_cmd(input).or_else(|| str_of(&args, "cmd").map(str::to_owned)).or(argv) {
                 ("exec_command", Some(cmd))
             } else {
-                (name, None)
+                (codex::records::script_tool(input).unwrap_or(name), None)
             };
             out.push(TalkItem::Did { id, tool: tool.into(), what: target.as_deref().map(what), about: None, at });
         }
@@ -316,6 +329,22 @@ mod tests {
         assert_eq!(b.iter().filter(|l| l.starts_with("said")).collect::<Vec<_>>(), ["said Fixed."], "once, not once a kind of record");
         assert!(b.iter().any(|l| l == "ended call_exec_1 Done"), "{b:?}");
         assert!(b.iter().any(|l| l == "did call_patch_1 apply_patch src/lib.rs\nnotes/lint.md [-]"), "{b:?}");
+    }
+
+    #[test]
+    fn what_a_codex_script_really_ran_and_whether_it_failed() {
+        let call = |id: &str, input: &str| json!({ "type": "response_item", "payload": { "type": "custom_tool_call", "call_id": id, "name": "exec", "input": input } });
+        let item = |v: Value| json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": v } });
+        let (_d, p) = file(&[
+            call("c1", r#"await eval(load("run"))("npm test")"#),
+            item(json!({ "type": "CommandExecution", "id": "exec-1", "command": ["pwsh", "-Command", "npm test"], "status": "failed", "exit_code": 1 })),
+            item(json!({ "type": "CommandExecution", "id": "exec-2", "command": ["pwsh", "-Command", "ls"], "status": "completed", "exit_code": 0 })),
+            item(json!({ "type": "FileChange", "id": "exec-3", "status": "completed", "changes": { "a.rs": {} } })),
+            call("c2", "text(await tools.web__run({}))"),
+            call("c3", "await tools.write_stdin({session_id:5})"),
+        ]);
+        let got = says(&read(&p, Kind::Codex, "", None, 100).unwrap().items);
+        assert_eq!(got, ["did c1 exec - [-]", "did exec-1 exec_command npm test [-]", "ended exec-1 Failed", "did exec-2 exec_command ls [-]", "ended exec-2 Done", "did exec-3 apply_patch a.rs [-]", "ended exec-3 Done", "did c2 web__run - [-]", "did c3 exec - [-]"]);
     }
 
     #[test]

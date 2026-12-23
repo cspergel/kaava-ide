@@ -6,7 +6,7 @@
 // - an answer goes in two steps, arrows then Enter, each only if the PC still shows what was read;
 // - every Send says `not_asking`.
 import type { Transport } from '../bridge';
-import { item, type Item as TalkItem } from './talk';
+import { item, step, type Item as TalkItem, type Step } from './talk';
 import { gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
@@ -23,6 +23,8 @@ const TALK_MS = 1_500;
 /** The items a chat opens with, and the most kept. */
 export const TALK_FIRST = 80;
 const TALK_MOST = 600;
+/** The most opened calls kept. */
+const STEPS_MOST = 40;
 const ANSWER_MS = 4_000;
 const REPLY_MS = 10_000;
 
@@ -146,6 +148,8 @@ export class Client {
   drafts = new Map<number, string>();
   /** Agent tabs' conversations; null: the PC knows none. */
   chats = new Map<number, Chat | null>();
+  /** Calls opened here, by [`stepKey`]: undefined until the PC answers, null if it has none. */
+  steps = new Map<string, Step | null | undefined>();
   /** What was sent from here and is not in the conversation yet. */
   sent = new Map<number, Array<{ text: string; at: number }>>();
   /** The text being sent, and the one a drop left in doubt. */
@@ -179,6 +183,8 @@ export class Client {
   private talks = false;
   /** The PC can scroll a full screen program for the phone. */
   private scrolls = false;
+  /** The PC can tell what a call printed and changed. */
+  canStep = false;
   private paged = 0;
   private talkAsked: { id: number; at: number } | null = null;
   private talkTick = 0;
@@ -302,6 +308,9 @@ export class Client {
         this.locked = null;
         this.talks = features.includes('phone_talk');
         this.scrolls = features.includes('phone_scroll');
+        this.canStep = features.includes('phone_steps');
+        // What was asked before the connection dropped is never answered.
+        for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
         this.talkAsked = null;
         this.every(TALK_MS, () => {
           const t = this.screen && this.tab(this.screen.id);
@@ -387,6 +396,9 @@ export class Client {
       }
       case 'talk':
         this.takeTalk(id, m.talk as Obj | undefined);
+        break;
+      case 'talk_step':
+        for (const [k, v] of this.steps) if (v === undefined && k.startsWith(`${id}/${String(m.conv)}/${String(m.step)}/`)) this.steps.set(k, m.detail ? step(m.detail) : null);
         break;
       case 'pc_use':
         this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
@@ -574,6 +586,20 @@ export class Client {
     this.talkAsked = { id, at: now };
     const had = afresh ? null : this.chats.get(id);
     this.send({ type: 'talk', session_id: id, ...(had ? { conv: had.conv, from: had.to } : {}), most: this.talkMost.get(id) ?? TALK_FIRST });
+  }
+  /** A call's place in `steps`: asked again once it has ended. */
+  stepKey(id: number, call: string, state: string): string {
+    return `${id}/${this.chats.get(id)?.conv ?? ''}/${call}/${state}`;
+  }
+  /** Asks what a call printed and changed, once. */
+  askStep(id: number, call: string, state: string): void {
+    const conv = this.chats.get(id)?.conv;
+    const key = this.stepKey(id, call, state);
+    if (!conv || !this.canStep || !this.live || (this.steps.has(key) && this.steps.get(key) !== null)) return;
+    this.steps.delete(key);
+    this.steps.set(key, undefined);
+    for (const k of this.steps.keys()) if (this.steps.size > STEPS_MOST) this.steps.delete(k);
+    this.send({ type: 'talk_step', session_id: id, conv, step: call });
   }
   /** Shows more of what came before. */
   earlier(id: number): void {

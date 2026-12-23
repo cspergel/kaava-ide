@@ -351,6 +351,29 @@ describe('an agent tab\'s conversation', () => {
     expect(c.sent.has(1)).toBe(false);
   });
 
+  it('asks what a call printed once, again when it has ended, and once more after a drop', () => {
+    talk({});
+    c.askStep(1, 't1', 'open');
+    expect(pc.take('talk_step')).toEqual([]);
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk', 'phone_steps'] });
+    c.askStep(1, 't1', 'open');
+    c.askStep(1, 't1', 'open');
+    expect(pc.take('talk_step')).toEqual([{ type: 'talk_step', session_id: 1, conv: 'k', step: 't1' }]);
+    pc.say({ type: 'talk_step', session_id: 1, conv: 'other', step: 't1', detail: { output: 'no' } });
+    expect(c.steps.get(c.stepKey(1, 't1', 'open'))).toBeUndefined();
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk', 'phone_steps'] });
+    c.askStep(1, 't1', 'open');
+    expect(pc.take('talk_step')).toHaveLength(1);
+    pc.say({ type: 'talk_step', session_id: 1, conv: 'k', step: 't1', detail: { output: 'yes' } });
+    expect(c.steps.get(c.stepKey(1, 't1', 'open'))).toMatchObject({ output: 'yes' });
+    c.askStep(1, 't1', 'open');
+    expect(pc.take('talk_step')).toEqual([]);
+    c.askStep(1, 't1', 'done');
+    expect(pc.take('talk_step')).toHaveLength(1);
+    pc.say({ type: 'talk_step', session_id: 1, conv: 'k', step: 't1' });
+    expect(c.steps.get(c.stepKey(1, 't1', 'done'))).toBeNull();
+  });
+
   it('is never asked of a PC that cannot tell it, nor for a shell', () => {
     pc.say(welcome);
     pc.sent = [];

@@ -2,6 +2,19 @@
 // PC's items in, blocks out. What an agent did between two things it said is one block: a line that
 // sums it up, its calls inside.
 
+/** What one call printed and changed. A change's lines start with `+`, `-` or a space; `@@` stands for a gap. */
+export interface Step {
+  output: string;
+  cut: boolean;
+  changes: Array<{ path: string; diff: string; cut: boolean }>;
+}
+export function step(v: unknown): Step | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as Record<string, unknown>;
+  const changes = (Array.isArray(o.changes) ? o.changes : []).flatMap((c: Record<string, unknown> | null) => (typeof c?.path === 'string' && typeof c.diff === 'string' ? [{ path: c.path, diff: c.diff, cut: c.cut === true }] : []));
+  return { output: typeof o.output === 'string' ? o.output : '', cut: o.cut === true, changes };
+}
+
 export type Item =
   | { kind: 'you' | 'said' | 'noted'; text: string; at?: number }
   | { kind: 'did'; id: string; tool: string; what?: string; about?: string; at?: number }
@@ -31,8 +44,28 @@ export function item(v: unknown): Item | null {
   return null;
 }
 
+/**
+ * Codex tells most of what it does twice: the script it wrote (a call), then each command and patch the
+ * script really ran (`exec-…`, with how it ended). The second is shown in place of the first.
+ */
+function once(items: Item[]): Item[] {
+  const real = (i: Item): boolean => i.kind === 'did' && i.id.startsWith('exec-');
+  if (!items.some(real)) return items;
+  const same = (a: string, b: string): boolean => a.split('\n').map(base).sort().join('\n') === b.split('\n').map(base).sort().join('\n');
+  const ended = new Set(items.flatMap((i) => (i.kind === 'ended' ? [i.id] : [])));
+  const taken = new Set<number>();
+  return items.filter((i, n) => {
+    if (i.kind !== 'did' || real(i)) return true;
+    if (i.tool === 'exec' && !i.what) return !ended.has(i.id) && !items.slice(n).some(real);
+    const at = items.findIndex((j, k) => k > n && !taken.has(k) && real(j) && j.kind === 'did' && j.tool === i.tool && (j.what === i.what || (i.tool === 'apply_patch' && same(j.what ?? '', i.what ?? ''))));
+    if (at >= 0) taken.add(at);
+    return at < 0;
+  });
+}
+
 /** The blocks, in order. A call with no end known is over once anything was said after it. */
-export function bits(items: Item[]): Bit[] {
+export function bits(all: Item[]): Bit[] {
+  const items = once(all);
   const out: Bit[] = [];
   const ends = new Map<string, 'done' | 'failed'>();
   for (const i of items) if (i.kind === 'ended') ends.set(i.id, i.state);
@@ -54,7 +87,7 @@ export function bits(items: Item[]): Bit[] {
 
 type Sort = 'run' | 'edit' | 'read' | 'search' | 'web' | 'agent' | 'other';
 const SORTS: Record<string, Sort> = {
-  Bash: 'run', PowerShell: 'run', exec_command: 'run', shell: 'run', shell_command: 'run', local_shell: 'run',
+  Bash: 'run', PowerShell: 'run', exec_command: 'run', shell: 'run', shell_command: 'run', local_shell: 'run', exec: 'run', web__run: 'web',
   Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', apply_patch: 'edit',
   Read: 'read', Grep: 'search', Glob: 'search', WebSearch: 'web', WebFetch: 'web', Agent: 'agent', Task: 'agent',
 };
@@ -76,7 +109,7 @@ export function callWords(c: Call): string {
     case 'search':
       return `Searched for ${first(c.what) || 'files'}`;
     case 'web':
-      return `Looked up ${first(c.what)}`;
+      return `Looked up ${first(c.what) || 'something'}`;
     case 'agent':
       return `Agent: ${c.about || first(c.what)}`;
     default: {

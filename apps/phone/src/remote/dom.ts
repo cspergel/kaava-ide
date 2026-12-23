@@ -2,6 +2,7 @@
 // (what a terminal prints is never markup), and the only markup is this file's own icons.
 import { inline, markdown, type Inline, type Row, type Style } from './text';
 import type { Kind, Mark, Tab } from './client';
+import type { Step } from './talk';
 
 type Child = Node | string | null | undefined | false;
 type Attrs = Record<string, string | number | boolean | null | undefined | ((e: any) => void)>;
@@ -168,9 +169,30 @@ export function answerEl(md: string): HTMLElement {
   const el = h('div.rans');
   for (const b of markdown(md)) {
     if (b.kind === 'pre') el.append(h(`div.code${b.text.trim().split('\n').length < 4 ? '.few' : ''}`, null, h('pre', { tabindex: 0 }, b.text), copyEl('.cp', '', () => b.text)));
+    else if (b.kind === 'table') el.append(h('div.tbl', { tabindex: 0, role: 'group', 'aria-label': 'Table' }, h('table', null, h('thead', null, h('tr', null, ...b.head.map((c) => h('th', { scope: 'col' }, ...inlineEls(c))))), h('tbody', null, ...b.rows.map((r) => h('tr', null, ...r.map((c) => h('td', null, ...inlineEls(c)))))))));
     else if ('items' in b) el.append(h(b.kind, null, ...b.items.map((i) => h('li', null, ...inlineEls(i)))));
     else el.append(h(b.kind === 'heading' ? 'h3' : 'p', null, ...inlineEls(b.inline)));
   }
+  return el;
+}
+/** What a call printed and changed, once its line is opened. `null`: the PC no longer has it. */
+export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
+  if (s === undefined) return h('div.out', null, h('p.rsrc', null, 'Getting it from the PC…'));
+  if (s === null) return h('div.out', null, h('p.rsrc', null, "The PC doesn't have this any more."));
+  const el = h('div.out');
+  for (const c of s.changes) {
+    const lines = c.diff ? c.diff.split('\n') : [];
+    const n = (m: string): number => lines.filter((l) => l.startsWith(m)).length;
+    el.append(
+      h('p.dfile', null, h('span', null, c.path.split(/[\\/]/).pop() ?? c.path), c.cut ? null : h('span.dn', null, h('i.p', null, `+${n('+')}`), ' ', h('i.m', null, `−${n('-')}`))),
+      lines.length > 0
+        ? h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${c.path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))))
+        : h('p.rsrc', null, 'Deleted, or nothing to show.'),
+    );
+    if (c.cut) el.append(h('p.rsrc', null, 'The rest is on the PC.'));
+  }
+  if (s.output) el.append(s.cut ? h('p.rsrc', null, 'Part of what it printed; all of it is on the PC.') : '', h('div.code', null, h('pre.printed', { tabindex: 0 }, s.output), copyEl('.cp', '', () => s.output)));
+  else if (s.changes.length === 0) el.append(h('p.rsrc', null, open ? 'Nothing printed yet.' : 'It printed nothing.'));
   return el;
 }
 export const inlineText = (t: string): Node[] => inlineEls(inline(t));
