@@ -399,3 +399,38 @@ async fn the_switch_and_the_pin_are_kept_across_a_restart() {
     second.kill().unwrap();
     second.wait().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shells_commands_come_with_known_keys_masked_and_only_while_remote_is_on() {
+    const KEY: &str = "kaava-test-key-0123456789";
+    async fn asked(p: &mut Phone) -> Option<Box<kaava_ipc::RemoteShell>> {
+        p.c.send(&ClientMsg::ShellCommands { session_id: p.tab, run: None, after: 0, most: 10 }).await;
+        match p.expect("the commands", |m| matches!(m, ServerMsg::ShellCommands { .. })).await {
+            ServerMsg::ShellCommands { shell, .. } => shell,
+            _ => unreachable!(),
+        }
+    }
+    let mut pc = pc().await;
+    let mut p = Phone::new(&pc).await;
+    assert!(asked(&mut p).await.is_none(), "a prompt that says nothing has no commands");
+
+    let held = kaava_supervisor::state::redact::global().hold(&[kaava_supervisor::environment::SecretValue::new(KEY.into())]).unwrap();
+    // The hook's marks, by hand.
+    let line = format!("$e=[char]27; $b=[char]7; [Console]::Write(\"$e]633;E;show it$b$e]133;C$b\"); [Console]::WriteLine('it is {KEY} there'); [Console]::Write(\"$e]133;D;3$b\"); 'mar' + 'ked'\r");
+    pc.c.send(&ClientMsg::Input { session_id: pc.tab, data: line }).await;
+    pc.c.output_until(pc.tab, "marked").await;
+    let shell = asked(&mut p).await.expect("its commands");
+    let c = &shell.commands[0];
+    let text: String = c.rows.iter().flat_map(|r| &r.runs).map(|r| r.3.as_str()).collect();
+    assert_eq!((c.line.as_deref(), c.code), (Some("show it"), Some(3)));
+    assert_eq!(text, format!("it is {} there", "\u{2022}".repeat(KEY.len())));
+
+    pc.manager.set_phone_remote(false);
+    // Switched off, it is told nothing, or cut off.
+    p.c.send(&ClientMsg::ShellCommands { session_id: p.tab, run: None, after: 0, most: 10 }).await;
+    let until = Instant::now() + Duration::from_secs(3);
+    while let Ok(Frame::Msg(m)) = tokio::time::timeout_at(until, p.c.next()).await {
+        assert!(!matches!(m, ServerMsg::ShellCommands { shell: Some(_), .. }), "told with Remote off");
+    }
+    kaava_supervisor::state::redact::global().release(held);
+}

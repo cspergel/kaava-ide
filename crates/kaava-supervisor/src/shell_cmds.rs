@@ -216,6 +216,38 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_for_one_command_only() {
+        let mut c = Commands::default();
+        run(&mut c, "git status", b"clean\r\n", Some(0));
+        // The hook names nothing here (a password typed at the prompt): it is not the last one's name.
+        c.mark(ShellMark::Run, 6, SIZE, 3);
+        c.output(b"not recognized\r\n");
+        c.mark(ShellMark::Done(Some(1)), 7, SIZE, 3);
+        assert_eq!(all(&c)[1].line, None);
+    }
+
+    #[test]
+    fn a_command_resized_while_it_runs_is_drawn_at_the_new_size() {
+        let mut c = Commands::default();
+        c.mark(ShellMark::Run, 1, SIZE, 3);
+        c.resized(60, 10);
+        c.output("x".repeat(50).as_bytes());
+        c.mark(ShellMark::Done(Some(0)), 5, (60, 10), 3);
+        let d = &all(&c)[0];
+        assert_eq!((d.cols, d.rows.len()), (60, 1));
+        c.resized(20, 10);
+        assert_eq!(all(&c)[0].cols, 60, "one that ended keeps its size");
+    }
+
+    #[test]
+    fn output_that_was_dropped_is_said_even_when_little_shows() {
+        let mut c = Commands::default();
+        run(&mut c, "copy", "\r50 %".repeat(KEEP / 4).as_bytes(), Some(0));
+        let d = &all(&c)[0];
+        assert_eq!((text(d), d.cut), (vec!["50 %".to_string()], true));
+    }
+
+    #[test]
     fn an_empty_line_is_no_command_but_an_unnamed_one_that_printed_is() {
         let mut c = Commands::default();
         c.mark(ShellMark::Run, 1, SIZE, 0);

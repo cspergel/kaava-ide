@@ -439,6 +439,7 @@ describe("a shell's commands", () => {
   it('are asked for when it is opened, then what is new when its screen moved, one question at a time', () => {
     start(['phone_remote', 'phone_shells']);
     expect(pc.take('shell_commands')).toEqual([{ type: 'shell_commands', session_id: 2, most: 60 }]);
+    c.askShell(2);
     pc.say(view(2, 1, ['a']));
     pc.pass(1000);
     expect(pc.take('shell_commands'), 'the first is not answered yet').toEqual([]);
