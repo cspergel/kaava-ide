@@ -419,7 +419,7 @@ async function main() {
   const agentTab = (await hear((m) => m.type === 'spawned')).session.session_id;
   const tabsNow = (l) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: l.map(([session_id, name]) => ({ session_id, name })) }] });
   tabsNow([...names, [agentTab, 'Lint fixes']]);
-  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Lint fixes'))`);
+  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Lint fixes')) || document.querySelector('.hbody').innerText.includes('4 tabs')`);
   await wait(1500);
   say({ type: 'input', session_id: agentTab, data: 'prompt fix the lint\r' });
   await row('Lint fixes');

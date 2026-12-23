@@ -697,6 +697,7 @@ The user: "why don't we just do the shells next", before trying the fifth round.
 - **How** (`shell_cmds.rs`, `shell_commands`, feature `phone_shells`, rule Drive): the supervisor keeps each command's own bytes (64 KB of each, 512 KB and 100 commands a shell, in memory only) and draws them when asked, in a terminal of their own. The tab's rows would not do: a resize or `cls` moves them. The phone asks when it opens the tab and when its screen moves, never of a quiet one.
 - **A line that names no program** is not sent by the hook (a password typed by mistake): its card says "A command".
 - **Lines are whole again** and wrap to the phone; output set in columns is moved sideways instead.
+- **Never fitted by itself:** a shell seen as cards keeps the PC's width, since what a narrow one prints is cut for good (PowerShell's tables). Its terminal, when asked for, is fitted as before.
 - **A full screen program** gets the terminal while it runs, and the cards come back after it, unless the user picked a view.
 
 ## 19. Sources
