@@ -2,7 +2,7 @@
 //! beside `parity_claude.rs` (unchanged): each adapter's resume and isolation flags are built only
 //! in its own modules, listed in [`ALLOWED`]; no "continue the last one" form (`--continue`,
 //! `--last`, `--all`, `latest`) and no `--session-id` is in any code at all (comments and tests
-//! may name them). Every adapter in the registry has its row, and what its `resume_args` and
+//! may name them), but for one reader ([`READS`]). Every adapter in the registry has its row, and what its `resume_args` and
 //! `isolate_args` build is only its row's flags.
 //!
 //! Codex's (Task C4) are subcommand words, not flags: `resume` and `fork`, built only in
@@ -30,6 +30,10 @@ fn needles(arg: &str) -> Vec<String> {
 
 /// In no code anywhere: D10 widened ("never continue the last one"), and no id chosen by Kaava.
 const NEVER: &[&str] = &["--continue", "--last", "--all", "\"latest\"", "--session-id"];
+
+/// The one reader of a `NEVER` form: a Codex the **user** started with one is told by its arguments. Only
+/// a comparison with it, whole, and only in this file: it is never built, there or anywhere.
+const READS: (&str, &[&str]) = ("agents/codex/typed.rs", &["|a| a == \"--last\"", "|a| a == \"--all\""]);
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -60,8 +64,9 @@ fn scan(rel: &str, text: &str) -> Vec<String> {
                 }
             }
         }
+        let read = READS.1.iter().filter(|_| rel == READS.0).fold(line.clone(), |l, r| l.replace(r, ""));
         for never in NEVER {
-            if line.contains(never) {
+            if read.contains(never) {
                 found.push(format!("{rel}:{}: {never}", n + 1));
             }
         }
@@ -124,6 +129,10 @@ fn the_guard_catches_a_continue_form_and_a_stray_flag() {
     assert_eq!(scan("session.rs", "let a = [\"--resume\", \"latest\"];").len(), 2, "a stray --resume and a latest");
     assert_eq!(scan("agents/claude/resume.rs", "vec![\"--resume\".into(), id.into()]").len(), 0, "its own module");
     assert!(scan("session.rs", "// --last\nlet latest = 1;\n#[cfg(test)]\nmod t { \"--continue\" }").is_empty(), "a comment, a name and a test are not code");
+    // What the user typed may be read, in one file; it is built nowhere, there neither.
+    assert!(scan("agents/codex/typed.rs", "if rest.iter().any(|a| a == \"--last\") {}").is_empty());
+    assert_eq!(scan("session.rs", "if rest.iter().any(|a| a == \"--last\") {}").len(), 1);
+    assert_eq!(scan("agents/codex/typed.rs", "if x.any(|a| a == \"--last\") { args.push(\"--last\".into()) }").len(), 1);
     // Codex's words: built only in its resume.rs; a comparison with the bare word is no build.
     assert_eq!(scan("session.rs", "let a = vec![\"resume\".into(), id];").len(), 1);
     assert_eq!(scan("programs.rs", "args.push(String::from(\"fork\"));").len(), 1);

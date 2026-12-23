@@ -492,7 +492,7 @@ pub(crate) mod process {
                 let bytes = word(at)? & 0xffff;
                 let mut b = vec![0u8; bytes];
                 read(word(at + 8)?, &mut b)?;
-                Some(String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()))
+                Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
             };
             // PROCESS_BASIC_INFORMATION: six words, the second the PEB's address.
             let mut basic = [0usize; 6];
