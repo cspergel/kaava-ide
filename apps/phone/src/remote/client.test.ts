@@ -460,3 +460,100 @@ describe("a shell's commands", () => {
     expect(c.shells.get(2)).toBeNull();
   });
 });
+
+describe('an Enter the agent lost', () => {
+  const MSG = 'please look at the checkout form again';
+  const box = (seq: number, own: string): void => pc.say(view(1, seq, ['› an earlier message', '• Its answer', '', `› ${own}`, '  gpt · shop']));
+  const ok = (type = 'remote_input_ok', o: object = {}): Record<string, any> => {
+    const [m] = pc.take('remote_input');
+    pc.say({ type, session_id: 1, id: m.id, ...o });
+    return m;
+  };
+  beforeEach(() => {
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'codex', state: 'idle', since: 600 });
+    c.view(1);
+    box(1, 'Ask Codex to do anything');
+    pc.sent = [];
+    c.sendText(1, MSG);
+    ok();
+  });
+
+  it('goes again while the text is in the box, only onto that very row, and stops once it is taken', () => {
+    box(2, MSG);
+    pc.pass(700);
+    expect(pc.take('remote_input'), 'not at once').toEqual([]);
+    pc.pass(200);
+    const again = ok();
+    expect(again).toMatchObject({ items: [{ kind: 'key', name: 'enter' }], guard: { rows: [{ row: 3, text: `› ${MSG}` }], not_asking: true } });
+    pc.say(view(1, 3, [`› ${MSG}`, '', '› Ask Codex to do anything']));
+    pc.pass(5000);
+    expect(pc.take('remote_input')).toEqual([]);
+    expect(pc.said).toEqual([]);
+  });
+
+  it('is not pressed again for a text that was taken: above the empty box it is only the conversation', () => {
+    pc.say(view(1, 2, [`› ${MSG}`, '', '› Ask Codex to do anything']));
+    pc.pass(5000);
+    expect(pc.take('remote_input')).toEqual([]);
+  });
+
+  it('says so after three tries', () => {
+    box(2, MSG);
+    for (let i = 0; i < 3; i += 1) {
+      pc.pass(800);
+      ok();
+    }
+    pc.pass(5000);
+    expect(pc.take('remote_input')).toEqual([]);
+    expect(pc.said).toEqual([expect.stringContaining("hasn't taken it")]);
+  });
+
+  it('leaves a question alone, and a tab no longer open', () => {
+    box(2, MSG);
+    pc.say(view(1, 3, [`› ${MSG}`, 'Run it?', '› 1. Yes', '  2. No']));
+    pc.pass(5000);
+    expect(pc.take('remote_input')).toEqual([]);
+    c.key(1, 'enter');
+    ok();
+    box(4, MSG);
+    c.view(2);
+    pc.pass(5000);
+    expect(pc.take('remote_input')).toEqual([]);
+  });
+
+  it('never takes a choice for the text, nor a letter of the box\'s hint', () => {
+    pc.pass(5000);
+    for (const [text, rows] of [['1. Yes, and run it', ['Run it?', '› 1. Yes, and run it', '  2. No']], ['a', ['', '› Ask Codex to do anything']]] as Array<[string, string[]]>) {
+      c.sendText(1, text);
+      ok();
+      pc.say(view(1, 9, rows));
+      pc.pass(5000);
+      expect(pc.take('remote_input'), text).toEqual([]);
+    }
+    expect(pc.said).toEqual([]);
+  });
+
+  it('follows only the last one sent', () => {
+    box(2, MSG);
+    pc.pass(500);
+    c.sendText(1, 'and the second thing too');
+    ok();
+    pc.pass(500);
+    expect(pc.take('remote_input')).toEqual([]);
+  });
+
+  it('follows the Enter key too', () => {
+    pc.pass(5000);
+    box(2, MSG);
+    c.key(1, 'enter');
+    ok();
+    pc.pass(800);
+    expect(pc.take('remote_input')).toHaveLength(1);
+  });
+
+  it('knows a long text the program folded', () => {
+    box(2, '[Pasted Content 1200 chars]');
+    pc.pass(800);
+    expect(pc.take('remote_input')).toHaveLength(1);
+  });
+});

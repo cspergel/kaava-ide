@@ -67,6 +67,21 @@ export function joinRows(rows: Row[], cols?: number): string {
   return lines.map((l) => l.slice(least)).join('\n');
 }
 
+/**
+ * The row of an agent's text box (the last one that starts with its mark), if `text` is still in it;
+ * else -1. A sent text is shown above with the same mark, but the box is always under it.
+ */
+export function boxHolds(rows: Row[], text: string): number {
+  const flat = (t: string): string => t.replace(/\s+/g, ' ').trim();
+  let at = rows.length - 1;
+  while (at >= 0 && !/^\s*[│┃]?\s*[›❯>](\s|$)/.test(rowText(rows[at]))) at -= 1;
+  if (at < 0) return -1;
+  const own = flat(rowText(rows[at]).replace(/^\s*[│┃]?\s*[›❯>]/, '').replace(/[│┃]\s*$/, ''));
+  const want = flat(text).slice(0, 24);
+  // A few letters could be in the box's own hint: they must be all of it.
+  return want !== '' && ((want.length < 8 ? own === want : own.includes(want)) || /\[Pasted (text|content)\b/i.test(own)) ? at : -1;
+}
+
 export interface Choice {
   text: string;
   /** Dimmed words under it. */

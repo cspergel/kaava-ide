@@ -61,6 +61,16 @@ while ($true) { $k = [Console]::ReadKey($true); if ($k.Key -eq 'UpArrow') { $top
 `,
 );
 
+// An agent's text box that loses the first two Enters, as Codex 0.180 now and then loses one.
+fs.writeFileSync(
+  path.join(work, 'drop.ps1'),
+  `$e = [char]27; $m = [string][char]0x203A; $said = ''; $own = ''; $lost = 0
+function draw { $w = if ($script:own) { $script:own } else { 'Ask Codex to do anything' }; [Console]::Write("$e[2J$e[H$($script:said)\`r\`n\`r\`n$m $w") }
+[Console]::Write("$e]7501;state=idle:app=codex$e\\"); draw
+while ($true) { $k = [Console]::ReadKey($true); if ($k.Key -eq 'Enter') { if ($lost -lt 2) { $lost++ } else { Add-Content (Join-Path $PSScriptRoot 'taken.txt') "[$own]"; $said = "$m $own"; $own = '' } } else { $own += $k.KeyChar }; if (-not [Console]::KeyAvailable) { draw } }
+`,
+);
+
 const env = { ...process.env, KAAVA_STATE_DIR: state, KAAVA_TEST: '1' };
 for (const k of ['KAAVA_HOOK_PORT', 'KAAVA_HOOK_TOKEN', 'KAAVA_SESSION_ID']) delete env[k];
 // Codex's stand-in (no real Codex runs), with a scratch home: its conversation is a real rollout file.
@@ -456,6 +466,27 @@ async function main() {
   say({ type: 'kill', session_id: agentTab });
   tabsNow(names);
   await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Lint fixes'))`);
+
+  // (i) An Enter the agent lost goes again by itself, and the text is taken once.
+  const forgetful = await shell('.\\drop.ps1');
+  tabsNow([...names, [forgetful, 'Forgetful']]);
+  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Forgetful')) || document.querySelector('.hbody').innerText.includes('4 tabs')`);
+  await wait(1500);
+  await row('Forgetful');
+  await until('its text box', `document.querySelector('#say')?.placeholder.includes('Forgetful')`);
+  await tap('#say');
+  await type('look at the checkout form');
+  await wait(500);
+  await tap('.send');
+  const taken = () => (fs.existsSync(path.join(work, 'taken.txt')) ? fs.readFileSync(path.join(work, 'taken.txt'), 'utf8').trim() : '');
+  for (let k = 0; k < 100 && !taken(); k += 1) await wait(100);
+  await wait(2500);
+  check('i_a_lost_enter_goes_again_and_the_text_once', taken() === '[look at the checkout form]', taken());
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  say({ type: 'kill', session_id: forgetful });
+  tabsNow(names);
+  await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Forgetful'))`);
 
   // (f) The connection drops mid-typing: the text stays, nothing is sent by itself, then Send works.
   await row('dev server');

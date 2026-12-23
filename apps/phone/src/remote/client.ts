@@ -8,7 +8,7 @@
 import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
 import { merge, type Shell } from './shell';
-import { gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
+import { boxHolds, gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
 /** The channel's major version (crates/kaava-ipc/src/bridge.rs `PHONE_PROTOCOL`). */
@@ -31,6 +31,8 @@ const SHELL_MOST = 60;
 const STEPS_MOST = 40;
 const ANSWER_MS = 4_000;
 const REPLY_MS = 10_000;
+/** How long an agent has to take an Enter before the screen is looked at. */
+const ENTER_MS = 800;
 
 export type Conn = 'connecting' | 'live' | 'lost' | 'asleep' | 'off' | 'old';
 export type AgentState = 'working' | 'needs_you' | 'done' | 'idle';
@@ -181,6 +183,9 @@ export class Client {
   private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string }> }> = [];
   /** The turn (by its `since`) whose answer was asked for, per tab. */
   private asked = new Map<number, number>();
+  /** The last text sent to each agent tab, and how many Enters were followed there. */
+  private sentLast = new Map<number, string>();
+  private enters = new Map<number, number>();
   private seen: Record<string, number>;
   private waits = new Map<string, (r: { ok: boolean; why?: Refusal }) => void>();
   private idle: Array<(ms: number) => void> = [];
@@ -725,6 +730,7 @@ export class Client {
           this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now() }]);
           this.askTalk(id);
         }
+        if (enter && this.tab(id)?.kind !== 'shell') this.sentLast.set(id, text), this.entered(id, text);
         if (!enter) this.onSay(`Typed into ${this.tab(id)?.name ?? 'the tab'}, without Enter.`);
         return;
       }
@@ -746,9 +752,36 @@ export class Client {
     return true;
   }
 
+  /**
+   * An agent now and then loses the Enter after a text (Codex 0.180 did, with or without a pause
+   * before it): the text then sits in its box. While the screen still shows it there, Enter goes
+   * again, typed only if the PC's own screen has that very row and nothing is asked, so a text
+   * that was taken is never sent twice.
+   */
+  private entered(id: number, text: string): void {
+    const n = (this.enters.get(id) ?? 0) + 1;
+    this.enters.set(id, n);
+    const look = (left: number): void => {
+      this.clock.after(() => {
+        if (!this.live || this.screen?.id !== id || this.enters.get(id) !== n) return;
+        const rows = this.shown();
+        const row = this.menu() ? -1 : boxHolds(rows, text);
+        if (row < 0) return;
+        if (left === 0) return this.onSay(`${this.tab(id)?.name ?? 'The tab'} hasn't taken it. It is still in its box: open the terminal and press Enter.`);
+        this.input(id, [{ kind: 'key', name: 'enter' }], { rows: [{ row, text: rowText(rows[row]) }], not_asking: true }, (r) => (r.ok || r.why === 'changed') && look(left - 1));
+      }, ENTER_MS);
+    };
+    look(3);
+  }
+
   key(id: number, name: Key, said?: string): void {
     if (!this.live) return;
-    this.input(id, [{ kind: 'key', name }], {}, (r) => (r.ok ? said && this.onSay(said) : this.onSay(refusalWords(r.why))));
+    this.input(id, [{ kind: 'key', name }], {}, (r) => {
+      if (!r.ok) return this.onSay(refusalWords(r.why));
+      if (said) this.onSay(said);
+      const last = this.sentLast.get(id);
+      if (name === 'enter' && last !== undefined) this.entered(id, last);
+    });
   }
   /** Direct typing: finished characters, a line end as Enter. */
   type(id: number, text: string): void {
