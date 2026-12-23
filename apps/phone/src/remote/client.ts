@@ -7,6 +7,7 @@
 // - every Send says `not_asking`.
 import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
+import { merge, type Shell } from './shell';
 import { gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
@@ -23,6 +24,9 @@ const TALK_MS = 1_500;
 /** The items a chat opens with, and the most kept. */
 export const TALK_FIRST = 80;
 const TALK_MOST = 600;
+/** A shell's commands are asked for again this long after the last answer, while its screen moves. */
+const SHELL_MS = 400;
+const SHELL_MOST = 60;
 /** The most opened calls kept. */
 const STEPS_MOST = 40;
 const ANSWER_MS = 4_000;
@@ -148,6 +152,8 @@ export class Client {
   drafts = new Map<number, string>();
   /** Agent tabs' conversations; null: the PC knows none. */
   chats = new Map<number, Chat | null>();
+  /** Shells' commands; null: the PC knows none (its prompt says nothing of them). */
+  shells = new Map<number, Shell | null>();
   /** Calls opened here, by [`stepKey`]: undefined until the PC answers, null if it has none. */
   steps = new Map<string, Step | null | undefined>();
   /** What was sent from here and is not in the conversation yet. */
@@ -185,6 +191,11 @@ export class Client {
   private scrolls = false;
   /** The PC can tell what a call printed and changed. */
   canStep = false;
+  private canShell = false;
+  /** The question about a shell's commands on its way, and whether its screen moved since. */
+  private shellAsked: { id: number; at: number } | null = null;
+  private shellMoved = false;
+  private shellWaits = false;
   private paged = 0;
   private talkAsked: { id: number; at: number } | null = null;
   private talkTick = 0;
@@ -309,6 +320,8 @@ export class Client {
         this.talks = features.includes('phone_talk');
         this.scrolls = features.includes('phone_scroll');
         this.canStep = features.includes('phone_steps');
+        this.canShell = features.includes('phone_shells');
+        this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
         this.talkAsked = null;
@@ -400,6 +413,11 @@ export class Client {
       case 'talk_step':
         for (const [k, v] of this.steps) if (v === undefined && k.startsWith(`${id}/${String(m.conv)}/${String(m.step)}/`)) this.steps.set(k, m.detail ? step(m.detail) : null);
         break;
+      case 'shell_commands':
+        if (this.shellAsked?.id === id) this.shellAsked = null;
+        this.shells.set(id, merge(this.shells.get(id), m.shell));
+        if (this.shellMoved) this.shellSoon();
+        break;
       case 'pc_use':
         this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
         return;
@@ -456,6 +474,7 @@ export class Client {
     this.answers.delete(id);
     this.asked.delete(id);
     this.chats.delete(id);
+    this.shells.delete(id);
     this.sent.delete(id);
     this.talkMost.delete(id);
     delete this.seen[id];
@@ -479,6 +498,10 @@ export class Client {
     const first = s.top - HISTORY_MOST;
     if (s.lines.size > HISTORY_MOST + s.rows) for (const at of s.lines.keys()) if (at < first) s.lines.delete(at);
     s.version += 1;
+    if (this.tab(id)?.kind === 'shell') {
+      this.shellMoved = true;
+      if (!this.shellAsked) this.shellSoon();
+    }
     this.asOf = this.clock.now();
   }
 
@@ -554,7 +577,7 @@ export class Client {
     if (this.tab(id)?.kind !== 'shell') {
       this.askAnswer(id);
       this.askTalk(id);
-    }
+    } else this.askShell(id);
   }
   /** Scrolls a program that scrolls itself, `lines` rows (less than 0: back). */
   scroll(id: number, lines: number): void {
@@ -573,6 +596,24 @@ export class Client {
   closeView(): void {
     if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
     this.screen = null;
+  }
+  /** A shell's commands, those that changed since the last answer. One question at a time. */
+  askShell(id: number): void {
+    if (!this.canShell || !this.live) return;
+    const now = this.clock.now();
+    if (this.shellAsked?.id === id && now - this.shellAsked.at < REPLY_MS) return;
+    this.shellAsked = { id, at: now };
+    this.shellMoved = false;
+    const had = this.shells.get(id);
+    this.send({ type: 'shell_commands', session_id: id, ...(had ? { run: had.run, after: had.rev } : {}), most: SHELL_MOST });
+  }
+  private shellSoon(): void {
+    if (this.shellWaits || !this.canShell) return;
+    this.shellWaits = true;
+    this.clock.after(() => {
+      this.shellWaits = false;
+      if (this.screen && this.shellMoved) this.askShell(this.screen.id);
+    }, SHELL_MS);
   }
   askAnswer(id: number): void {
     this.send({ type: 'last_answer', session_id: id });

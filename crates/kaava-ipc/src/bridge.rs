@@ -113,7 +113,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // Kaava Remote: typing, checked on the PC against what the user saw. `input` itself stays
         // refused below, so no bridge mistake becomes unchecked typing.
         M::RemoteInput(_) | M::ViewOpen { .. } | M::ViewAck { .. } | M::ViewScroll { .. } | M::ViewClose { .. } | M::SizeTake { .. } | M::SizeRelease { .. } | M::PcUse => Rule::Drive,
-        M::WatchWorkspace | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::RemoteStart { .. } | M::RemoteClose { .. } => Rule::Drive,
+        M::WatchWorkspace | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStart { .. } | M::RemoteClose { .. } => Rule::Drive,
         // Missions' titles are on the phone while Kaava Remote is on (the user, 2026-12-21), never in
         // an alert. What the desktop says of its workspace is its own to say.
         M::WatchMissions => Rule::Drive,

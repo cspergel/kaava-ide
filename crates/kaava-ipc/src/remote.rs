@@ -252,6 +252,51 @@ pub struct RemoteChange {
     pub cut: bool,
 }
 
+/// The feature: `shell_commands` is understood.
+pub const FEATURE_PHONE_SHELLS: &str = "phone_shells";
+
+/// A shell's commands, oldest first: those that changed since the phone's `after`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteShell {
+    /// Which shell this is, for good (a session's number is used again): with another, start over.
+    pub run: String,
+    /// The phone's next `after`.
+    pub rev: u64,
+    /// The oldest command the PC still has; the phone forgets those before it.
+    pub first: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<RemoteCommand>,
+}
+
+/// One command and what it printed, from the shell's prompt hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCommand {
+    pub n: u64,
+    /// Its line. Absent: it named no program, and may be anything (a password typed by mistake).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub at: u64,
+    /// Absent: it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// Absent once ended: the shell did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    /// It took the whole screen: there is nothing to show here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
+    /// `rows` are only its last.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    pub cols: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<PeekStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<RemoteRow>,
+}
+
 /// `remote_input`: `items` typed in order into session `session_id`, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteInput {

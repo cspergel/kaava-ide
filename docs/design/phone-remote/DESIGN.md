@@ -688,6 +688,17 @@ The user agreed to all four; plain shells as blocks come after they have used th
 - **Quick replies** under a finished answer, gone while anything is typed, asked or running. Yes and Continue send at once; `/compact` and `/clear` are only written, since they change the conversation.
 - **Codex tells a command twice:** the script it wrote, and what that really ran (`exec-…` items, with the exit code). The second replaces the first, so a helper script no longer reads "exec" and a failed command says so.
 
+### 2026-12-23, sixth round: shells as commands (`phone-shells`)
+
+The user: "why don't we just do the shells next", before trying the fifth round.
+
+- **A shell is a list of cards**, one for each command: its line, how it went ("Failed · code 3 · 4 s"; nothing for one that ended well at once), what it printed with its colours, Copy, and Use again (which only writes the line in the box). Long output is folded to its end. Under them, the prompt as it stands, since the arrows and Tab change it.
+- **Exact, not guessed:** from the marks PowerShell's prompt hook already sends the desktop (OSC 133, 633;E, 9;9). A shell without them (cmd, WSL, the hook turned off) keeps its terminal. One started from the phone gets the hook too (`programs::hook_shell`), from the file beside the supervisor; the desktop's `shellIntegration: false` is not known there.
+- **How** (`shell_cmds.rs`, `shell_commands`, feature `phone_shells`, rule Drive): the supervisor keeps each command's own bytes (64 KB of each, 512 KB and 100 commands a shell, in memory only) and draws them when asked, in a terminal of their own. The tab's rows would not do: a resize or `cls` moves them. The phone asks when it opens the tab and when its screen moves, never of a quiet one.
+- **A line that names no program** is not sent by the hook (a password typed by mistake): its card says "A command".
+- **Lines are whole again** and wrap to the phone; output set in columns is moved sideways instead.
+- **A full screen program** gets the terminal while it runs, and the cards come back after it, unless the user picked a view.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

@@ -2,10 +2,11 @@
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
 import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Tab } from './client';
-import { answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, stepEl, tabMark, tile, wordsEl } from './dom';
+import { commandEl, answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, stepEl, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
+import { promptLine, type Shell } from './shell';
 import { bits, callMore, callWords, sumWords, type Bit, type Call } from './talk';
 import type { Link } from '../channel/run';
 
@@ -231,7 +232,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     starting = null;
     const l = look();
     Object.assign(l, { keysOnly: false, more: false, direct: false, stick: true, armed: Date.now() + 500 });
-    if (t.kind !== 'shell' && !l.chosen) l.view = 'read';
+    if (!l.chosen) l.view = t.kind !== 'shell' || c.shells.get(id) ? 'read' : 'screen';
     fitted = false;
     c.view(id);
     c.sawTab(id);
@@ -418,12 +419,14 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     // A conversation just begun in a tab started from here: from now on it is a chat.
     if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';
+    // A shell is its commands, except while one of them has the whole screen.
+    if (kind === 'shell' && !l.chosen && shellOf()) l.view = whole() ? 'screen' : 'read';
     // A question shows what came before it as text, over its card.
     const reading = need && !l.keysOnly ? true : l.view === 'read';
     // One button: the other way to see this tab.
     const sw = q('.swap');
     sw.dataset.seg = reading ? 'screen' : 'read';
-    sw.setAttribute('aria-label', reading ? 'Show the terminal' : kind === 'shell' ? 'Show as text' : 'Show the chat');
+    sw.setAttribute('aria-label', reading ? 'Show the terminal' : kind === 'shell' ? (shellOf() ? 'Show the commands' : 'Show as text') : 'Show the chat');
     fill(sw, sw.dataset.seg, () => [icon(reading ? 'term' : 'chat')]);
     q('.term').hidden = reading;
     q('.read').hidden = !reading;
@@ -499,9 +502,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const need = t?.mark === 'need' && !look().keysOnly;
     const chat = need && land() ? null : chatOf();
     el.classList.toggle('over', need && !land() && !chat);
-    el.classList.toggle('chatting', !!chat);
-    if (chat) return chatFill(el, t!);
+    const shell = t?.kind === 'shell' ? shellOf() : null;
+    el.classList.toggle('chatting', !!chat || !!shell);
+    if (chat) return ((drawnShell = null), chatFill(el, t!));
     drawnChat = null;
+    if (shell) return shellFill(el, shell);
+    drawnShell = null;
     const wrapped = (rows: Row[]): HTMLElement => h('div.rtext', null, ...hanging(joinRows(rows, s?.cols).trim()));
     const m = need ? c.menu() : null;
     const byAnswer = !need && t?.kind !== 'shell' && !!answer;
@@ -541,6 +547,77 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     el.scrollTop = need || (!byAnswer && near) ? el.scrollHeight : byAnswer ? 0 : at;
     const question = el.querySelector<HTMLElement>('.rq');
     if (question) el.scrollTop = Math.min(el.scrollTop, question.offsetTop - el.offsetTop);
+  }
+
+  // ---- a shell's commands ----
+  const shellOf = (): Shell | null => (tabId > 0 && c.tab(tabId)?.kind === 'shell' ? (c.shells.get(tabId) ?? null) : null);
+  /** Its running command has the whole screen. */
+  const whole = (): boolean => {
+    const x = shellOf()?.commands.at(-1);
+    return !!x && x.ended === null && x.screen;
+  };
+  let drawnShell: { tab: number; run: string; parts: Map<number, { key: string; el: HTMLElement }> } | null = null;
+  /** Only cards that changed are drawn again, and none while text in them is selected. */
+  function shellFill(el: HTMLElement, sh: Shell): void {
+    const fresh = !drawnShell || drawnShell.tab !== tabId || drawnShell.run !== sh.run || !el.querySelector('.cmds');
+    const sel = getSelection();
+    if (!fresh && sel && !sel.isCollapsed && el.contains(sel.anchorNode)) return;
+    if (fresh) {
+      delete el.dataset.k;
+      el.replaceChildren(h('div.in.cmds', { role: 'log', 'aria-label': 'Commands' }));
+      drawnShell = { tab: tabId, run: sh.run, parts: new Map() };
+    }
+    const list = el.querySelector<HTMLElement>('.cmds')!;
+    const parts = drawnShell!.parts;
+    // A command begun since is what is looked at now, wherever this was scrolled to.
+    const newest = sh.commands.at(-1)?.n ?? -1;
+    const near = fresh || (parts.size > 0 && !parts.has(newest)) || el.scrollTop + el.clientHeight >= el.scrollHeight - 60;
+    const id = tabId;
+    const have = new Set(sh.commands.map((x) => x.n));
+    for (const [n, p] of parts) if (!have.has(n)) (p.el.remove(), parts.delete(n));
+    list.querySelector('.none')?.remove();
+    if (sh.commands.length === 0) list.append(h('p.rsrc.none', null, 'Commands you run here show up as cards.'));
+    let after: Element | null = null;
+    sh.commands.forEach((x, i) => {
+      const last = i === sh.commands.length - 1;
+      const name = `x${id}/${sh.run}/${x.n}`;
+      const before = sh.commands[i - 1]?.folder ?? null;
+      const key = [x.version, last, opened.has(name), before, x.ended === null ? ago(x.at) + Math.floor((Date.now() - x.at) / 1000) : ''].join('/');
+      let p = parts.get(x.n);
+      if (p?.key !== key) {
+        const to = commandEl(x, {
+          most: last ? 14 : 6,
+          open: opened.has(name),
+          before,
+          now: Date.now(),
+          unfold: () => (opened.add(name), tabFill()),
+          reuse: (line) => {
+            const box = q<HTMLTextAreaElement>('#say');
+            box.value = line;
+            box.dispatchEvent(new Event('input'));
+            box.focus({ preventScroll: true });
+          },
+          terminal: () => (Object.assign(look(), { view: 'screen', chosen: true }), tabFill(true)),
+        });
+        // A listing moved sideways stays where it was.
+        const side = p?.el.querySelector('.printed')?.scrollLeft ?? 0;
+        if (p) p.el.replaceWith(to);
+        parts.set(x.n, (p = { key, el: to }));
+        if (after ? after.nextElementSibling !== to : list.firstElementChild !== to) after ? after.after(to) : list.prepend(to);
+        if (side) to.querySelector('.printed')!.scrollLeft = side;
+      }
+      after = p.el;
+    });
+    // The prompt as it stands: the arrows and Tab change it, and so does someone at the PC.
+    const at = sh.commands.at(-1)?.ended === null ? '' : promptLine(c.screen);
+    let line = list.querySelector('.atp');
+    if (!at) line?.remove();
+    else {
+      if (!line) line = h('p.atp', { 'aria-label': 'The prompt' });
+      if (line.textContent !== at) line.textContent = at;
+      if (list.lastElementChild !== line) list.append(line);
+    }
+    if (near) el.scrollTop = el.scrollHeight;
   }
 
   // ---- the conversation ----

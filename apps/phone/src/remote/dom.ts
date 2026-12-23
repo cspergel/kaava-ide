@@ -2,6 +2,7 @@
 // (what a terminal prints is never markup), and the only markup is this file's own icons.
 import { inline, markdown, type Inline, type Row, type Style } from './text';
 import type { Kind, Mark, Tab } from './client';
+import { again, columns, endWords, folderName, lineText, lines, type Command } from './shell';
 import type { Step } from './talk';
 
 type Child = Node | string | null | undefined | false;
@@ -137,6 +138,54 @@ export function rowEl(r: Row, cell: number): HTMLElement {
     at = run.col + run.cells;
   }
   if (r.runs.length === 0) el.append(' ');
+  return el;
+}
+/** What a command printed: a line is a line, whatever width the PC had. */
+function printedEl(l: ReturnType<typeof lines>): HTMLElement {
+  return h(
+    `pre.printed${columns(l.map(lineText)) ? '.cols' : ''}`,
+    { tabindex: 0 },
+    ...l.map((runs) => {
+      const el = h('div');
+      let at = 0;
+      for (const r of runs) {
+        if (r.col > at) el.append(' '.repeat(r.col - at));
+        const s = h('span');
+        dress(s, r.style);
+        let from = 0;
+        for (const m of r.text.matchAll(URL_RE)) {
+          s.append(r.text.slice(from, m.index), h('a', { href: m[0], 'data-url': m[0] }, m[0]));
+          from = m.index + m[0].length;
+        }
+        s.append(r.text.slice(from));
+        el.append(s);
+        at = r.col + r.cells;
+      }
+      if (runs.length === 0) el.append(' ');
+      return el;
+    }),
+  );
+}
+/** One command of a shell. `most`: the lines shown while it is folded, its last ones. */
+export function commandEl(c: Command, o: { most: number; open: boolean; before: string | null; now: number; unfold: () => void; reuse: (line: string) => void; terminal: () => void }): HTMLElement {
+  const end = endWords(c, o.now);
+  const all = lines(c.rows, c.cols);
+  // Folding two lines away would save nothing.
+  const folded = !o.open && all.length > o.most + 2;
+  const shown = folded ? all.slice(-o.most) : all;
+  const line = again(c);
+  const el = h(
+    `section.cmdc.${end.state}`,
+    { 'aria-label': `${c.line ?? 'A command'}${end.words ? `. ${end.words}` : ''}` },
+    c.folder && c.folder !== o.before ? h('p.where', { title: c.folder }, `in ${folderName(c.folder)}`) : null,
+    h('div.ch1', null, h('code', null, c.line ?? 'A command'), end.words ? h('span.cs1', null, end.words) : null),
+  );
+  if (c.screen) el.append(h('p.rsrc', null, c.ended === null ? 'It uses the whole screen.' : 'It used the whole screen.'), c.ended === null ? h('button.plain', { type: 'button', onclick: o.terminal }, 'Show the terminal') : '');
+  if (folded) el.append(h('button.plain.unfold', { type: 'button', onclick: o.unfold }, `Show all ${all.length} lines`));
+  else if (c.cut) el.append(h('p.rsrc', null, 'What came before is on the PC.'));
+  if (shown.length > 0) el.append(printedEl(shown));
+  const take = [all.length > 0 ? copyEl('.plain', 'Copy', () => all.map(lineText).join('\n')) : null, line && c.ended !== null ? h('button.plain', { type: 'button', 'aria-label': `Put ${line} in the box`, onclick: () => o.reuse(line) }, 'Use again') : null];
+  if (c.ended !== null && take.some(Boolean)) el.append(h('div.cact', null, ...take));
   return el;
 }
 function box(text: string, width: number): HTMLElement {

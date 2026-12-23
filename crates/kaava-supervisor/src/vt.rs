@@ -89,7 +89,7 @@ struct Osc {
 
 /// The OSC numbers that set a signal (8: a hyperlink, looked at only for Remote Control's link).
 fn sets_signal(id: u32) -> bool {
-    matches!(id, 0 | 2 | 8 | 9 | 99 | 777 | 7501)
+    matches!(id, 0 | 2 | 8 | 9 | 99 | 133 | 633 | 777 | 7501)
 }
 
 /// An OSC 7501's text (`state=<s>:app=<a>[:kind=<k>]…`): `Some(None)` clears the report
@@ -115,6 +115,59 @@ fn agent_report(data: &[u8]) -> Option<Option<kaava_ipc::AgentReport>> {
         (state, Some(app)) => Some(Some(kaava_ipc::AgentReport { app: app.to_owned(), state: state.to_owned(), kind: kind.map(str::to_owned) })),
         (_, None) => None,
     }
+}
+
+/// What a shell's prompt hook says (FinalTerm's OSC 133, VS Code's 633;E, Windows Terminal's 9;9):
+/// [`crate::shell_cmds`] keeps the commands between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellMark {
+    /// 133;A: a prompt starts.
+    Prompt,
+    /// 633;E: the command line about to run.
+    Line(String),
+    /// 9;9: the shell's folder.
+    Folder(String),
+    /// 133;C: a command runs.
+    Run,
+    /// 133;D: it finished, with its code if one was given.
+    Done(Option<i32>),
+}
+
+/// An OSC 133, 633 or 9 as a [`ShellMark`].
+fn shell_mark(id: u32, data: &[u8]) -> Option<ShellMark> {
+    // One cut at the cap is not whole.
+    let text = std::str::from_utf8(data).ok().filter(|t| t.len() < OSC_MAX)?;
+    let mut parts = text.split(';');
+    match (id, parts.next()?) {
+        (133, "A") => Some(ShellMark::Prompt),
+        (133, "C") => Some(ShellMark::Run),
+        (133, "D") => Some(ShellMark::Done(parts.next().and_then(|c| c.trim().parse().ok()))),
+        (633, "E") => Some(unescaped(parts.next()?)).filter(|l| !l.trim().is_empty()).map(ShellMark::Line),
+        (9, "9") => Some(text[2..].trim_matches('"').to_owned()).filter(|f| !f.is_empty()).map(ShellMark::Folder),
+        _ => None,
+    }
+}
+
+/// VS Code's escapes in 633;E: `\\` is a backslash, `\\xAB` an ASCII character; controls are left out.
+fn unescaped(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        if let Some(r) = rest.strip_prefix('\\') {
+            out.push('\\');
+            rest = r;
+        } else if let Some(v) = rest.strip_prefix('x').and_then(|r| r.get(..2)).and_then(|h| u8::from_str_radix(h, 16).ok()).filter(u8::is_ascii) {
+            out.push(v as char);
+            rest = &rest[3..];
+        } else {
+            out.push('\\');
+        }
+    }
+    out.push_str(rest);
+    out.retain(|c| !c.is_control());
+    out
 }
 
 /// A terminal query the supervisor may have to answer.
@@ -286,6 +339,10 @@ pub struct Scanner {
     /// The last OSC 8 hyperlink of Remote Control's shape since it was taken
     /// ([`Scanner::take_remote_link`]; the phone companion plan, CP13).
     remote_link: Option<String>,
+    /// The prompt hook's word, just read; then all of them since they were taken, each at the offset
+    /// past it in its chunk ([`Scanner::take_shell_marks`]).
+    shell: Option<ShellMark>,
+    shell_marks: Vec<(usize, ShellMark)>,
 }
 
 /// UTF-8's lead byte of U+0080–U+00BF: the C1 controls are `C2 80` to `C2 9F`.
@@ -320,6 +377,9 @@ impl Scanner {
             let b = bytes[i];
             i += 1;
             self.byte(b, |ev| on(i, ev));
+            if let Some(m) = self.shell.take() {
+                self.shell_marks.push((i, m));
+            }
         }
     }
 
@@ -338,6 +398,11 @@ impl Scanner {
     /// ([`kaava_ipc::bridge::remote_link_matches`]); any other link is never kept.
     pub fn take_remote_link(&mut self) -> Option<String> {
         self.remote_link.take()
+    }
+
+    /// What the shell's prompt hook said in the chunk just scanned.
+    pub fn take_shell_marks(&mut self) -> Vec<(usize, ShellMark)> {
+        std::mem::take(&mut self.shell_marks)
     }
 
     /// Bytes of the OSC being read that are kept (a test of the cap).
@@ -374,6 +439,7 @@ impl Scanner {
             None => return,
         };
         let data = &osc.data[..];
+        self.shell = shell_mark(id, data);
         match id {
             0 | 2 => {
                 // Whole characters only (a cut at the cap can fall inside one).
@@ -1224,6 +1290,24 @@ mod tests {
         assert!(s.take_remote_link().is_some());
         assert_eq!(s.take_remote_link(), None, "taken once");
         assert_eq!(s.signals(), &OutputSignals::default(), "no signal changes: no bell, no title");
+    }
+
+    #[test]
+    fn the_prompt_hooks_marks_are_told_where_they_are() {
+        let mut s = Scanner::with_c1();
+        let mut at = |b: &[u8]| {
+            s.scan(b, |_, _| {});
+            s.take_shell_marks()
+        };
+        use ShellMark as M;
+        assert_eq!(at(b"\x1b]633;E;echo a\\x3b b \\\\x\x07\x1b]133;C\x07"), [(25, M::Line("echo a; b \\x".into())), (33, M::Run)]);
+        assert_eq!(at(b"out\x1b]133;D;-1\x1b\\"), [(14, M::Done(Some(-1)))]);
+        assert_eq!(at(b"\x1b]133;D\x07\x1b]133;A;k=v\x07\x1b]9;9;\"C:\\a b\"\x07"), [(8, M::Done(None)), (20, M::Prompt), (35, M::Folder("C:\\a b".into()))]);
+        assert_eq!(at(b"\x1b]133;"), []);
+        assert_eq!(at(b"C\x07"), [(2, M::Run)], "split across reads");
+        assert_eq!(at(b"\x1b]133;Z\x07\x1b]633;P;x\x07\x1b]9;4;1;5\x07\x1b]9;hi\x07"), [], "nothing of ours");
+        let long = [b"\x1b]633;E;".as_slice(), &[b'a'; OSC_MAX], b"\x07"].concat();
+        assert_eq!(at(&long), [], "a line cut short is not the line");
     }
 
     #[test]

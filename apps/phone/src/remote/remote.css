@@ -359,3 +359,20 @@ a.btn{text-decoration:none}
 .quick button{flex:none;min-height:44px;padding:0 16px;border-radius:22px;background:var(--s2);border:1px solid var(--b2);font-size:.9375rem;font-weight:500;color:var(--tx)}
 .quick button:active{background:var(--gold);color:var(--on)}
 .land .dock .quick{flex:0 0 100%}
+
+/* ---- a shell's commands ---- */
+.cmds{display:flex;flex-direction:column;gap:12px}
+.cmdc{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.cmdc.fail{border-color:color-mix(in srgb,var(--fail) 45%,var(--line))}
+.where{margin:0 0 4px;font-size:.8125rem;color:var(--tx2)}
+.ch1{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.ch1 code{min-width:0;font:600 max(14px,calc(var(--rs) - 2px))/1.4 var(--mono);color:var(--tx);overflow-wrap:anywhere}
+.cs1{flex:none;font-size:.8125rem;color:var(--tx2);font-variant-numeric:tabular-nums}
+.run .cs1{color:var(--work)}.fail .cs1{color:var(--fail);font-weight:600}
+.cmdc .printed{margin:8px 0 0;font:max(12px,calc(var(--rs) - 4px))/1.45 var(--mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.cmdc .printed.cols{white-space:pre;overflow-wrap:normal;overflow-x:auto;overscroll-behavior-x:contain}
+.cmdc .printed a{color:#8cc8ff;text-decoration:underline;text-underline-offset:3px}
+.cmdc .rsrc{margin:8px 0 0}.unfold{display:block}
+.cact{display:flex;gap:18px;margin:2px 0 -8px}
+.cact .plain{display:flex;align-items:center;gap:7px;color:var(--tx2);font-weight:500;font-size:.875rem}.cact .copied{color:var(--done)}
+.atp{margin:0 2px;font:max(12px,calc(var(--rs) - 4px))/1.45 var(--mono);color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere}

@@ -428,3 +428,34 @@ it('never narrows a Codex tab', () => {
   c.fit(1, 49, 30);
   expect([c.fits(1), pc.sent.length]).toEqual([true, 1]);
 });
+
+describe("a shell's commands", () => {
+  const shell = (o: object = {}): object => ({ type: 'shell_commands', session_id: 2, shell: { run: 'k', rev: 5, first: 0, commands: [{ n: 0, line: 'ls', at: 1, cols: 60 }], ...o } });
+  const start = (features: string[]): void => {
+    pc.say({ ...welcome, features });
+    pc.say({ type: 'sessions', sessions: [session(2)] });
+    c.view(2);
+  };
+  it('are asked for when it is opened, then what is new when its screen moved, one question at a time', () => {
+    start(['phone_remote', 'phone_shells']);
+    expect(pc.take('shell_commands')).toEqual([{ type: 'shell_commands', session_id: 2, most: 60 }]);
+    pc.say(view(2, 1, ['a']));
+    pc.pass(1000);
+    expect(pc.take('shell_commands'), 'the first is not answered yet').toEqual([]);
+    pc.say(shell());
+    expect(c.shells.get(2)!.commands[0].line).toBe('ls');
+    pc.pass(400);
+    expect(pc.take('shell_commands')).toEqual([{ type: 'shell_commands', session_id: 2, run: 'k', after: 5, most: 60 }]);
+    pc.say(shell({ rev: 6, commands: [] }));
+    pc.pass(5000);
+    expect(pc.take('shell_commands'), 'a quiet shell is not asked about').toEqual([]);
+  });
+  it('are not asked of a PC that has none, and null says its prompt tells nothing', () => {
+    start(['phone_remote']);
+    pc.say(view(2, 1, ['a']));
+    pc.pass(1000);
+    expect(pc.take('shell_commands')).toEqual([]);
+    pc.say({ type: 'shell_commands', session_id: 2 });
+    expect(c.shells.get(2)).toBeNull();
+  });
+});

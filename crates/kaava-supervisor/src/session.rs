@@ -1425,6 +1425,8 @@ enum Mark {
     Track(VtEvent),
     /// The kitty flags are now these: the chunk is split here.
     Kitty(u8),
+    /// The shell's prompt hook spoke.
+    Shell(vt::ShellMark),
 }
 
 /// Where a session's process stands.
@@ -1458,6 +1460,8 @@ struct Session {
     delivered: u64,
     /// Reads the delivered output (see the module docs).
     vt: Scanner,
+    /// A shell's commands and what each printed (Kaava Remote).
+    commands: crate::shell_cmds::Commands,
     /// What xterm.js's DECRQM reports that the engine does not keep (`vt::XtermModes`).
     modes: XtermModes,
     kitty: KittyFlags,
@@ -1590,6 +1594,7 @@ impl Session {
             utf8_carry: Vec::new(),
             delivered: 0,
             vt: Scanner::with_c1(),
+            commands: Default::default(),
             modes: XtermModes::default(),
             kitty: KittyFlags::default(),
             flags: 0,
@@ -1911,6 +1916,7 @@ impl Session {
     fn resize_engine(&mut self, cols: u16, rows: u16, now: Instant) {
         self.flush(now);
         self.with_engine("resize", |e| e.resize(cols, rows));
+        self.commands.resized(cols, rows);
         self.view_moved(now);
         if let Some(saver) = &self.saver {
             saver.resized(self.info.session_id, now);
@@ -2058,6 +2064,11 @@ impl Session {
                 }
             }
         });
+        let said = self.vt.take_shell_marks();
+        if !said.is_empty() && self.info.program == Program::Shell {
+            marks.extend(said.into_iter().map(|(at, m)| (at, Mark::Shell(m))));
+            marks.sort_by_key(|(at, _)| *at);
+        }
         self.observe_signals(now);
         // Remote Control's link (the phone companion plan, CP13): only a Claude tab's.
         if let Some(url) = self.vt.take_remote_link()
@@ -2100,6 +2111,8 @@ impl Session {
         self.steer_hidden(now);
         let mut replies = Vec::new();
         let mut fed = 0;
+        // Up to here, a running command has its output.
+        let mut told = 0;
         for (at, mark) in marks {
             match mark {
                 Mark::Reply(r) => replies.extend(r),
@@ -2115,9 +2128,22 @@ impl Session {
                     self.with_engine("set_win32", |e| e.set_win32(on));
                 }
                 Mark::Track(ev) => self.modes.apply(ev),
+                Mark::Shell(m) => {
+                    self.commands.output(&chunk[told..at]);
+                    told = at;
+                    // Where a command begins on the screen is read from the engine, there.
+                    let mut row = 0;
+                    if m == vt::ShellMark::Run {
+                        self.with_engine("feed", |e| e.feed(&chunk[fed..at]));
+                        fed = at;
+                        row = self.engine.as_ref().map_or(1, |e| e.cursor_report().0).saturating_sub(1) as u16;
+                    }
+                    self.commands.mark(m, claude_agent::clock::now_ms(), self.size, row);
+                }
                 Mark::Kitty(_) => unreachable!("a chunk is split at kitty changes"),
             }
         }
+        self.commands.output(&chunk[told..]);
         // The rest may hold plain lines back (`Engine::feed_deferred`): whatever reads the engine
         // settles it first (a snapshot, a query's reply after `feed`, a resize).
         self.with_engine("feed", |e| e.feed_deferred(&chunk[fed..]));
@@ -4844,6 +4870,21 @@ impl SessionManager {
         let found = step::find(&path, kind, &now, step).ok()??;
         let masked = self.masked(id, found.step)?;
         Some(step::sized(masked, found.keep_end))
+    }
+
+    /// Shell `id`'s commands that changed after `after`, of the run `run`; another run's, or none:
+    /// its last `most` (blocking: they are drawn here, off the lock). `None`: its prompt has no hook.
+    pub fn shell_commands(&self, id: SessionId, run: Option<&str>, after: u64, most: u32) -> Option<kaava_ipc::RemoteShell> {
+        let (shell, commands) = {
+            let map = self.sessions.lock().unwrap();
+            let s = map.get(&id).filter(|s| s.commands.hooked())?;
+            let now = s.info.key.clone().unwrap_or_else(|| id.to_string());
+            let after = if run == Some(now.as_str()) { after } else { 0 };
+            let l = s.commands.since(after, (most as usize).clamp(1, crate::shell_cmds::MOST));
+            (kaava_ipc::RemoteShell { run: now, rev: s.commands.rev(), first: s.commands.first(), commands: Vec::new() }, l)
+        };
+        let commands = commands.into_iter().map(crate::shell_cmds::draw).collect();
+        self.masked(id, kaava_ipc::RemoteShell { commands, ..shell })
     }
 
     /// Tab `id`'s conversation, its transcript, and whose it is.

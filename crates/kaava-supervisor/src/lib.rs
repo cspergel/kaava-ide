@@ -57,6 +57,7 @@ pub mod programs;
 // Launch profile templates (the adapters plan, Task B5).
 pub mod profiles_templates;
 // Shell profiles Kaava suggests: Windows Terminal's settings (read only) and the shells installed.
+pub mod shell_cmds;
 pub mod shell_profiles;
 // Launch profiles at work (the adapters plan, Task B3).
 pub mod profiles;

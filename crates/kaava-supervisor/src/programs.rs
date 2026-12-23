@@ -72,6 +72,31 @@ fn shell_program(env: &EnvVars) -> (PathBuf, Vec<String>) {
     (exe, vec!["-NoLogo".to_string()])
 }
 
+/// The desktop's prompt hook for PowerShell, shipped beside this program (kaava-native's
+/// `profiles::HOOK_FILE`): a shell started from a phone gets it as the desktop's own tabs do.
+pub const SHELL_HOOK: &str = "kaava-shell-integration.ps1";
+
+/// Gives `spec`, an interactive PowerShell, the prompt hook, if it is there.
+pub fn hook_shell(spec: &mut SpawnSpec) {
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(SHELL_HOOK)));
+    if let Some(p) = beside.filter(|p| p.is_file()) {
+        spec.args.extend(hook_args(&p));
+    }
+}
+
+/// As kaava-native's `profiles::hook_args`: read as text, so that neither the execution policy nor a
+/// download's mark stops it; every character PowerShell takes as a single quote is doubled.
+fn hook_args(path: &Path) -> [String; 3] {
+    let mut p = String::new();
+    for c in path.to_string_lossy().chars() {
+        p.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            p.push(c);
+        }
+    }
+    ["-NoExit".into(), "-Command".into(), format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{p}')))")]
+}
+
 /// Resolves Claude Code for a session. `KAAVA_CLAUDE_PATH` is read from the fresh session
 /// environment first (so a user variable set after the supervisor started applies to the next
 /// tab), then from the supervisor's own environment (`process_override`). An override that is not
@@ -326,6 +351,13 @@ mod tests {
     }
 
     // ---- find_on_path ----
+
+    #[test]
+    fn a_hooked_shell_reads_the_hook_as_text_whatever_its_folder_is_called() {
+        let a = hook_args(Path::new("C:\\O\u{2019}B'n\\h.ps1"));
+        assert_eq!((a[0].as_str(), a[1].as_str()), ("-NoExit", "-Command"));
+        assert_eq!(a[2], ". ([scriptblock]::Create([IO.File]::ReadAllText('C:\\O\u{2019}\u{2019}B''n\\h.ps1')))");
+    }
 
     #[test]
     fn find_on_path_returns_first_matching_file() {

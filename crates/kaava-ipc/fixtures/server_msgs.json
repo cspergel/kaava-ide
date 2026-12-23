@@ -92,6 +92,8 @@
   { "name": "talk", "json": { "type": "talk", "session_id": 3, "talk": { "conv": "c1", "from": 0, "to": 900, "items": [{ "kind": "you", "text": "Fix it", "at": 1797812131000 }, { "kind": "did", "id": "t1", "tool": "Bash", "what": "npm test", "about": "Run the tests" }, { "kind": "ended", "id": "t1", "state": "failed" }, { "kind": "said", "text": "One fails." }, { "kind": "noted", "text": "Next, the fix." }], "more": true } } },
   { "name": "talk_step", "json": { "type": "talk_step", "session_id": 3, "conv": "c1", "step": "t1", "detail": { "output": "1 failed", "cut": true, "changes": [{ "path": "src/app.ts", "diff": "-let a\n+let b" }] } } },
   { "name": "talk_step_none", "json": { "type": "talk_step", "session_id": 3, "conv": "c1", "step": "t9" } },
+  { "name": "shell_commands", "json": { "type": "shell_commands", "session_id": 3, "shell": { "run": "k1", "rev": 14, "first": 2, "commands": [{ "n": 2, "line": "npm test", "folder": "C:\\w", "at": 1797812131000, "ended": 1797812134000, "code": 1, "cut": true, "cols": 120, "styles": [[1, null, 0]], "rows": [{ "at": 0, "runs": [[0, 8, 0, "1 failed"]] }] }, { "n": 3, "at": 1797812135000, "screen": true, "cols": 120 }] } } },
+  { "name": "shell_commands_none", "json": { "type": "shell_commands", "session_id": 4 } },
   { "name": "talk_none", "json": { "type": "talk", "session_id": 4 } },
   { "name": "remote_started", "json": { "type": "remote_started", "id": "s1", "project": "p1", "session": { "session_id": 3, "title": "S03 · Shell", "program": "shell", "alive": true, "exit_code": null } } },
   { "name": "remote_start_refused", "json": { "type": "remote_start_refused", "id": "s2", "reason": "no_project" } },

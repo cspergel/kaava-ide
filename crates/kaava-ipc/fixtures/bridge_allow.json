@@ -177,6 +177,7 @@
     { "rule": "drive",    "json": {"type": "last_answer", "session_id": 3} },
     { "rule": "drive",    "json": {"type": "talk", "session_id": 3, "conv": "c1", "from": 120, "most": 60} },
     { "rule": "drive",    "json": {"type": "talk_step", "session_id": 3, "conv": "c1", "step": "t1"} },
+    { "rule": "drive",    "json": {"type": "shell_commands", "session_id": 3, "run": "k1", "after": 12, "most": 40} },
     { "rule": "drive",    "json": {"type": "remote_start", "id": "s1", "project": "p1", "kind": "shell", "cols": 49, "rows": 36} },
     { "rule": "drive",    "json": {"type": "remote_close", "session_id": 3} },
     { "rule": "own",      "json": {"type": "remote_device", "device": {"id": "ph-1", "name": "iPhone"}} },

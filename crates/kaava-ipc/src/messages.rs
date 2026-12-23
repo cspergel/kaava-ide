@@ -1216,6 +1216,16 @@ pub enum ClientMsg {
     /// ([`crate::FEATURE_PHONE_STEPS`]) What tool call `step` of conversation `conv` printed and
     /// changed: [`ServerMsg::TalkStep`].
     TalkStep { session_id: SessionId, conv: String, step: String },
+    /// ([`crate::FEATURE_PHONE_SHELLS`]) Shell `session_id`'s commands that changed after `after`, of
+    /// the run `run`; without it, its last `most`: [`ServerMsg::ShellCommands`].
+    ShellCommands {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+        #[serde(default)]
+        after: u64,
+        most: u32,
+    },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A new tab in project `project` (its id), as wide as the phone:
     /// [`ServerMsg::RemoteStarted`] or [`ServerMsg::RemoteStartRefused`] with the same `id`.
     RemoteStart { id: String, project: String, kind: crate::RemoteKind, cols: u16, rows: u16 },
@@ -2206,6 +2216,12 @@ pub enum ServerMsg {
         step: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Box<crate::RemoteStep>>,
+    },
+    /// ([`crate::FEATURE_PHONE_SHELLS`]) `shell` absent: its prompt says nothing of its commands.
+    ShellCommands {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<Box<crate::RemoteShell>>,
     },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone started a tab in project `project`: to that phone, and
     /// to the desktop, which makes it a tab.
