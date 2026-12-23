@@ -177,6 +177,9 @@ export class Client {
   private n = 0;
   /** The PC can tell a conversation. */
   private talks = false;
+  /** The PC can scroll a full screen program for the phone. */
+  private scrolls = false;
+  private paged = 0;
   private talkAsked: { id: number; at: number } | null = null;
   private talkTick = 0;
   /** How many items each tab's chat starts with. */
@@ -298,6 +301,7 @@ export class Client {
         this.conn = m.pc === 'asleep' ? 'asleep' : 'live';
         this.locked = null;
         this.talks = features.includes('phone_talk');
+        this.scrolls = features.includes('phone_scroll');
         this.talkAsked = null;
         this.every(TALK_MS, () => {
           const t = this.screen && this.tab(this.screen.id);
@@ -540,6 +544,20 @@ export class Client {
       this.askTalk(id);
     }
   }
+  /** Scrolls a program that scrolls itself, `lines` rows (less than 0: back). */
+  scroll(id: number, lines: number): void {
+    if (!this.live || lines === 0 || this.tab(id)?.mark === 'need') return;
+    if (this.scrolls) {
+      this.send({ type: 'view_scroll', session_id: id, lines: Math.max(-60, Math.min(60, lines)) });
+      return;
+    }
+    // An older Kaava on the PC: Page Up and Page Down, one for each half screen.
+    this.paged += lines;
+    const half = Math.max(4, Math.floor((this.screen?.rows ?? 24) / 2));
+    if (Math.abs(this.paged) < half) return;
+    this.key(id, this.paged < 0 ? 'page_up' : 'page_down');
+    this.paged = 0;
+  }
   closeView(): void {
     if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
     this.screen = null;
@@ -722,7 +740,12 @@ export class Client {
 
   // ---- size, starting, closing, the PIN ----
 
+  /** Codex prints its history again whenever its width changes, which garbles it: it keeps the width it has. */
+  fits(id: number): boolean {
+    return this.tab(id)?.kind !== 'codex';
+  }
   fit(id: number, cols: number, rows: number): void {
+    if (!this.fits(id)) return;
     if (this.live) this.send({ type: 'size_take', session_id: id, cols, rows });
   }
   unfit(id: number): void {

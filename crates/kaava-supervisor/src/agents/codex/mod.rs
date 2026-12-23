@@ -24,6 +24,7 @@ pub mod records;
 pub mod resume;
 pub mod rollout;
 pub mod spy;
+pub mod typed;
 pub mod watch;
 pub mod worktree;
 

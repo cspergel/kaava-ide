@@ -1534,6 +1534,8 @@ struct Session {
     codex_home: Option<std::path::PathBuf>,
     /// Codex reports itself in this shell tab now (and the hub was told).
     codex_shell: bool,
+    /// A plain shell tab's own process and its creation time.
+    shell_process: Option<(u32, u64)>,
     /// A composer message waiting to be typed into it (MC3: one at most).
     held: Option<Held>,
     /// The redactor's hold on the keys its launch profile gave it (the adapters plan, AP11):
@@ -1623,6 +1625,7 @@ impl Session {
             shell_hub: None,
             codex_home: None,
             codex_shell: false,
+            shell_process: None,
             held: None,
             redact: None,
             killed: false,
@@ -2580,18 +2583,67 @@ impl LinkHub {
     fn adopt_codex_shell(&self, id: SessionId, home: &std::path::Path, cwd: Option<String>) {
         let _gate = self.shell_gate.lock().unwrap();
         let Some(map) = self.sessions.upgrade() else { return };
-        if !map.lock().unwrap().get(&id).is_some_and(|s| s.info.alive && s.codex_shell) {
-            return;
-        }
+        let shell = match map.lock().unwrap().get(&id) {
+            Some(s) if s.info.alive && s.codex_shell => s.shell_process,
+            _ => return,
+        };
         if !self.codex_shells.lock().unwrap().insert(id) {
             return;
         }
         self.set(id, AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None });
         self.codex_homes.lock().unwrap().insert(id, home.to_path_buf());
         if let Some(linker) = self.linker(&crate::agents::codex::adapter::CODEX) {
-            let spawned = Instant::now().checked_sub(CODEX_SHELL_SLACK).unwrap_or_else(Instant::now);
-            linker.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned, cwd }, home, None);
+            // The shell may have moved since the tab opened: the running Codex knows its own folder.
+            let codex = shell.and_then(crate::agents::codex::typed::running);
+            let cwd = codex.as_ref().and_then(|c| c.cwd.clone()).or(cwd);
+            // Its own start where it is known: a session made before it, a moment ago, is another's.
+            let ago = codex.as_ref().map_or(CODEX_SHELL_SLACK, |c| Duration::from_millis(crate::agents::clock::now_ms().saturating_sub(c.since())));
+            let spawned = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+            linker.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned, cwd: cwd.clone() }, home, None);
+            if let (Some(codex), Some(cwd)) = (codex, cwd) {
+                self.find_resumed(id, home, codex, cwd);
+            }
         }
+    }
+
+    /// Links shell tab `id` to the conversation the Codex typed in it resumes (`codex::typed`), once it
+    /// can be told: looked for on a thread, ever less often, until it is found or that Codex ended.
+    fn find_resumed(&self, id: SessionId, home: &std::path::Path, codex: crate::agents::codex::typed::Running, cwd: String) {
+        use crate::agents::codex::{adapter::CODEX, typed};
+        let wants = typed::wants(&codex.args);
+        if wants == typed::Wants::New {
+            return;
+        }
+        let (me, home) = (self.me.clone(), home.to_path_buf());
+        let _ = std::thread::Builder::new().name("codex-resumed".into()).spawn(move || {
+            let mut wait = Duration::from_millis(250);
+            while codex.lives() {
+                let Some(hub) = me.upgrade() else { return };
+                let taken = {
+                    let links = hub.links.lock().unwrap();
+                    if links.get(&id).is_none_or(|l| l.state == LinkState::Linked) {
+                        return;
+                    }
+                    links.iter().filter(|(other, _)| **other != id).filter_map(|(_, l)| l.conversation_id.clone()).collect()
+                };
+                if let Some(m) = typed::find(&home, &wants, &cwd, codex.since(), &taken) {
+                    {
+                        let _gate = hub.shell_gate.lock().unwrap();
+                        if !hub.codex_shells.lock().unwrap().contains(&id) || !codex.lives() {
+                            return;
+                        }
+                        if let Some(l) = hub.linker(&CODEX) {
+                            l.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned: Instant::now(), cwd: Some(cwd.clone()) }, &home, Some((m.id.clone(), Some(m.cwd.clone()))));
+                        }
+                    }
+                    hub.changed(id, LinkChange::Linked { id: m.id, cwd: Some(m.cwd), new_conversation: false });
+                    return;
+                }
+                drop(hub);
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(8));
+            }
+        });
     }
 
     /// Shell tab `id`'s Codex left it (its report cleared, or the tab ended): its link is undone,
@@ -4269,6 +4321,9 @@ impl SessionManager {
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
             s.shell_hub = Some(Arc::downgrade(&self.links));
             s.codex_home = crate::agents::codex::codex_home(spec.env.as_ref());
+            if let Pty::Running(h) = &s.pty {
+                s.shell_process = h.child();
+            }
         }
         let Some(home) = crate::agents::adapter("claude").and_then(|a| a.home(spec.env.as_ref())) else { return };
         let child = {
@@ -4926,6 +4981,21 @@ impl SessionManager {
 
     pub fn view_ack(&self, conn: usize, id: SessionId, seq: u64) {
         self.views.with(|b| b.ack(conn, id, seq, Instant::now()));
+    }
+
+    /// The phone scrolls the program in session `id` ([`crate::remote::scroll`]): never one that is
+    /// asking, whose arrows would move its choice. It is no typing: no draft, nothing in the log.
+    pub fn view_scroll(&self, id: SessionId, lines: i16) {
+        let now = Instant::now();
+        let mut map = self.sessions.lock().unwrap();
+        let Some(s) = map.get_mut(&id).filter(|s| s.info.alive && s.input.is_some() && !s.asking()) else { return };
+        let bytes = s.with_engine("scroll", |e| {
+            e.settle();
+            crate::remote::scroll(lines, e.mode(), e.term().columns() as u16, e.term().screen_lines() as u16)
+        });
+        if let Some(bytes) = bytes.filter(|b| !b.is_empty()) {
+            s.type_now(&bytes, now);
+        }
     }
 
     /// Closes connection `conn`'s view (of `id` only, if given).
@@ -8410,6 +8480,22 @@ mod tests {
         assert_eq!(sent_to_program(&input), "\r");
         settle(&m, "\x1b[HRun git push?   ", t0 + Duration::from_secs(5));
         assert_eq!(m.remote_input(&remote("b", enter(), &seen, false)), Err(No::Changed));
+        assert_eq!(sent_to_program(&input), "");
+    }
+
+    /// A scroll reaches a full screen program and nothing else, and never one that is asking.
+    #[test]
+    fn a_scroll_goes_to_a_full_screen_program_that_is_not_asking() {
+        let (m, input, t0) = claude_tab(LinkState::Linked);
+        m.view_scroll(1, -3);
+        assert_eq!(sent_to_program(&input), "", "its history is the terminal's own");
+        settle(&m, "\x1b[?1049h\x1b[?1000h\x1b[?1006h", t0 + Duration::from_secs(1));
+        m.view_scroll(1, -3);
+        let sent = sent_to_program(&input);
+        assert!(sent.starts_with("\x1b[<64;") && sent.ends_with('M'), "{sent:?}");
+        deliver_at(&m.sessions, 1, WAITING.as_bytes(), t0 + Duration::from_secs(2));
+        m.view_scroll(1, -3);
+        m.view_scroll(9, -3);
         assert_eq!(sent_to_program(&input), "");
     }
 

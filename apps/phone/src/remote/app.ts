@@ -2,7 +2,7 @@
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
 import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Tab } from './client';
-import { answerEl, codeEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, tabMark, tile, wordsEl } from './dom';
+import { answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
@@ -41,6 +41,10 @@ const MORE: Array<[Key | string, string, string]> = [['esc', 'Esc', 'Escape'], [
 const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
 const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
 const hhmm = (ms: number | null): string => (ms === null ? '' : new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+/** When something was said: the time, and the day when it isn't today. */
+const stamp = (ms: number): string => (new Date(ms).toDateString() === new Date().toDateString() ? hhmm(ms) : `${new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${hhmm(ms)}`);
+/** A pause in the conversation long enough to say when it went on. */
+const PAUSE_MS = 15 * 60_000;
 const ago = (ms: number): string => {
   const m = Math.floor((Date.now() - ms) / 60_000);
   return m < 1 ? 'now' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
@@ -247,6 +251,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     return [Math.max(20, Math.floor(((mid?.clientWidth ?? app.clientWidth) - 16) / cell())), Math.max(8, Math.floor(((mid?.clientHeight ?? app.clientHeight - 170) + Math.max(0, covered) - 16) / GRID[gridStep][1]))];
   }
   function fit(quiet = false): void {
+    if (!c.fits(tabId)) return;
     fitted = true;
     look().stick = true;
     const [cols, rows] = phoneSize();
@@ -258,7 +263,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const id = tabId;
     const ok = (): boolean => {
       const t = c.tab(id);
-      return tabId === id && !fitted && top().v === 'tab' && look().view === 'screen' && !!t?.alive && t.mark !== 'need' && !c.screen?.phone;
+      return tabId === id && !fitted && top().v === 'tab' && look().view === 'screen' && c.fits(tabId) && !!t?.alive && t.mark !== 'need' && !c.screen?.phone;
     };
     if (!ok() || policy === 'pc') return;
     if (policy === 'phone') fit(true);
@@ -286,7 +291,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       null,
       h('button.back', { type: 'button', onclick: back }, icon('back'), h('b')),
       h('button.title', { type: 'button', onclick: () => Date.now() - swiped > 300 && show('tabs') }, h('span.n'), h('span.d')),
-      h('div.seg', { role: 'group', 'aria-label': 'Show' }, ...(['read', 'screen'] as const).map((v) => h('button', { type: 'button', 'data-seg': v, onclick: () => ((look().view = v), (look().chosen = true), (look().stick = true), (look().keysOnly = v === 'screen' && c.tab(tabId)?.mark === 'need'), tabFill(true), autoFit()) }, h('span', null, v === 'read' ? 'Read' : 'Screen')))),
+      h('button.back.swap', { type: 'button', 'data-seg': 'screen', onclick: () => {
+        const v = q('.swap').dataset.seg as Look['view'];
+        Object.assign(look(), { view: v, chosen: true, stick: true, keysOnly: v === 'screen' && c.tab(tabId)?.mark === 'need' });
+        tabFill(true);
+        autoFit();
+      } }),
       h('button.back.opt', { type: 'button', 'aria-label': 'Tab options', onclick: () => show('menu') }, icon('dots')),
     );
     view.replaceChildren(head, h('div.off'), h('div.tmid', null, h('div.term', { role: 'group', tabindex: 0, 'aria-label': 'Screen' }, h('div.grid', null, h('div.cur'))), h('div.read', { tabindex: 0 }), h('div.pills')), h('div.askat'), dock);
@@ -307,6 +317,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       pills();
     }, { passive: true });
     q('.read').addEventListener('scroll', () => pills(), { passive: true });
+    drag(term);
     // Swipe the title sideways for the next tab; never from the edge, which is the phone's own Back.
     let x0: number | null = null;
     head.addEventListener('pointerdown', (e) => (x0 = e.clientX > 30 && innerWidth - e.clientX > 30 ? e.clientX : null));
@@ -323,6 +334,61 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     tabFill(true);
   }
   let swiped = 0;
+  /**
+   * A full screen program keeps no history here: it scrolls itself. A finger drawn up or down its
+   * screen is told to it, line by line, and glides on a little when let go, as a page does.
+   */
+  function drag(term: HTMLElement): void {
+    let [x0, y0, y, at, speed, rest, lines, glide, soon] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let own: boolean | null = null;
+    const move = (px: number): void => {
+      rest += px;
+      const lh = GRID[gridStep][1];
+      const n = Math.trunc(rest / lh);
+      rest -= n * lh;
+      lines -= n;
+      if (lines !== 0 && !soon)
+        soon = window.setTimeout(() => {
+          soon = 0;
+          c.scroll(tabId, lines);
+          lines = 0;
+        }, 50);
+    };
+    term.addEventListener('touchstart', (e) => {
+      cancelAnimationFrame(glide);
+      [x0, y0, y, at, speed, rest] = [e.touches[0].clientX, e.touches[0].clientY, e.touches[0].clientY, e.timeStamp, 0, 0];
+      own = e.touches.length === 1 ? null : false;
+    }, { passive: true });
+    term.addEventListener('touchmove', (e) => {
+      if (own === false || !c.screen?.alt || e.touches.length !== 1 || !getSelection()?.isCollapsed) return;
+      const [nx, ny] = [e.touches[0].clientX, e.touches[0].clientY];
+      if (own === null) {
+        if (Math.max(Math.abs(nx - x0), Math.abs(ny - y0)) < 6) return;
+        // Sideways, or while there is more of a tall screen to see: the page's own scrolling.
+        const room = ny > y0 ? term.scrollTop > 0 : term.scrollTop + term.clientHeight < term.scrollHeight - 1;
+        own = Math.abs(ny - y0) > Math.abs(nx - x0) && !room;
+        if (!own) return;
+      }
+      if (e.cancelable) e.preventDefault();
+      const dt = Math.max(1, e.timeStamp - at);
+      speed = 0.6 * ((ny - y) / dt) + 0.4 * speed;
+      move(ny - y);
+      [y, at] = [ny, e.timeStamp];
+    }, { passive: false });
+    term.addEventListener('touchend', (e) => {
+      if (!own || e.timeStamp - at > 80) return;
+      let was = performance.now();
+      const step = (now: number): void => {
+        const dt = Math.min(40, now - was);
+        was = now;
+        speed *= 0.95 ** (dt / 16);
+        if (Math.abs(speed) < 0.06 || !term.isConnected || !c.live) return;
+        move(speed * dt);
+        glide = requestAnimationFrame(step);
+      };
+      if (smooth) glide = requestAnimationFrame(step);
+    }, { passive: true });
+  }
 
   function tabFill(jump = false): void {
     if (top().v !== 'tab' || !view.querySelector('.term')) return;
@@ -349,13 +415,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     // A conversation just begun in a tab started from here: from now on it is a chat.
     if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';
-    for (const b of view.querySelectorAll<HTMLElement>('[data-seg]')) {
-      const label = b.dataset.seg === 'screen' ? 'Terminal' : kind === 'shell' ? 'Text' : 'Chat';
-      if (b.firstElementChild!.textContent !== label) b.firstElementChild!.textContent = label;
-    }
     // A question shows what came before it as text, over its card.
     const reading = need && !l.keysOnly ? true : l.view === 'read';
-    for (const b of view.querySelectorAll<HTMLElement>('[data-seg]')) b.setAttribute('aria-pressed', String((b.dataset.seg === 'read') === reading));
+    // One button: the other way to see this tab.
+    const sw = q('.swap');
+    sw.dataset.seg = reading ? 'screen' : 'read';
+    sw.setAttribute('aria-label', reading ? 'Show the terminal' : kind === 'shell' ? 'Show as text' : 'Show the chat');
+    fill(sw, sw.dataset.seg, () => [icon(reading ? 'term' : 'chat')]);
     q('.term').hidden = reading;
     q('.read').hidden = !reading;
     q('.tmid').classList.toggle('stale', c.conn !== 'live');
@@ -502,6 +568,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   const bitEl = (b: Bit, key: string): HTMLElement => {
     if (b.kind === 'said') return h('div.bit.said-by', null, answerEl(b.text));
+    if (b.kind === 'noted') return h('div.bit.noted', null, ...inlineText(b.text));
     if (b.kind === 'you') {
       const long = b.text.length > 700 || b.text.split('\n').length > 12;
       const el = h(`div.bit.you${long && !opened.has(key) ? '.long' : ''}`, null, h('div.bub', null, h('span.sr', null, 'You: '), ...inlineText(b.text)));
@@ -526,16 +593,26 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const want: Array<{ key: string; make: () => HTMLElement }> = [];
     if (chat.more) want.push({ key: `more${c.canEarlier(tabId)}`, make: () => (c.canEarlier(tabId) ? h('button.plain.earlier', { type: 'button', onclick: () => c.earlier(tabId) }, 'Show earlier') : h('p.rsrc.earlier', null, 'The rest is on the PC.')) });
     const all = bits(chat.items);
+    let before: number | null = null;
     all.forEach((b, i) => {
+      if (b.kind !== 'did' && b.at !== null) {
+        const at = b.at;
+        if (b.kind === 'you' && (before === null || at - before > PAUSE_MS)) want.push({ key: `t${at}`, make: () => h('p.rsrc.time', null, stamp(at)) });
+        before = at;
+      }
       const key = b.kind === 'did' ? `d${b.calls.map((x) => x.id + x.state).join()}${asking() && b.calls.some((x) => x.state === 'open')}` : `${b.kind}${b.at ?? i}/${b.text.length}/${b.text.slice(0, 40)}`;
       want.push({ key, make: () => bitEl(b, key) });
     });
+    // The answer it ended on, to take along.
+    const last = all[all.length - 1];
+    if (t.mark !== 'work' && last?.kind === 'said' && last.text.length > 60) want.push({ key: `c${last.at}/${last.text.length}`, make: () => copyEl('.plain.cpa', 'Copy answer', () => last.text) });
     // Sent, but not taken up: it is waiting its turn, or was no message (a menu's answer).
     const waiting = (c.sent.get(tabId) ?? []).filter((s) => t.mark === 'work' || Date.now() - s.at < 10_000);
     for (const s of waiting) want.push({ key: `w${s.at}`, make: () => h('div.bit.you.wait-its-turn', null, h('div.bub', null, s.text), h('p.rsrc', null, t.mark === 'work' ? 'Sent. It reads this when it can.' : 'Sent')) });
     if (t.mark === 'work') {
       const end = all[all.length - 1];
-      const now = end?.kind === 'did' ? end.calls.filter((x) => x.state === 'open').pop() : undefined;
+      // One call alone already says it is running, in its own line.
+      const now = end?.kind === 'did' && end.calls.length > 1 ? end.calls.filter((x) => x.state === 'open').pop() : undefined;
       const words = `Working${t.since > 0 && ago(t.since) !== 'now' ? ` · ${ago(t.since)}` : ''}${now ? ` · ${callWords(now)}` : ''}`;
       want.push({ key: `now${words}`, make: () => h('div.bit.now', null, mark('work'), h('span', null, words)) });
     }
@@ -557,7 +634,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       el.scrollTop = el.scrollHeight;
       // A long last answer is read from its start.
       const end = [...list.querySelectorAll<HTMLElement>('.said-by')].pop();
-      if (t.mark !== 'work' && end && end === list.lastElementChild && end.offsetHeight > el.clientHeight - 40) el.scrollTop = end.offsetTop - el.offsetTop - 12;
+      if (t.mark !== 'work' && end && (end === list.lastElementChild || end.nextElementSibling?.classList.contains('cpa')) && end.offsetHeight > el.clientHeight - 40) el.scrollTop = end.offsetTop - el.offsetTop - 12;
     } else if (near) el.scrollTop = el.scrollHeight;
     else if (grewAbove) el.scrollTop = el.scrollHeight - fromEnd;
   }
@@ -567,13 +644,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const l = look();
     const t = c.tab(tabId);
     const on = !q('.term').hidden && !!s;
-    const wide = on && c.live && !!t?.alive && !s.phone && s.cols * cell() > q('.term').clientWidth + 8;
+    const wide = on && c.live && c.fits(tabId) && !!t?.alive && !s.phone && s.cols * cell() > q('.term').clientWidth + 8;
     const r = q('.read');
     const back = !r.hidden && r.classList.contains('chatting') && r.scrollTop + r.clientHeight < r.scrollHeight - 200;
     fill(q('.pills'), [on, held, wide, l.stick, back].join(), () =>
-      !on ? [back ? h('button.pill', { type: 'button', onclick: () => r.scrollTo({ top: 1e7, behavior: smooth ? 'smooth' : 'auto' }) }, icon('down'), 'Latest') : null] : [
+      !on ? [back ? h('button.pill.end', { type: 'button', 'aria-label': 'Latest', onclick: () => r.scrollTo({ top: 1e7, behavior: smooth ? 'smooth' : 'auto' }) }, icon('down')) : null] : [
         held ? h('button.pill.l', { type: 'button', onclick: () => (getSelection()?.removeAllRanges(), tabFill()) }, 'Paused while you select') : wide ? h('button.pill.l', { type: 'button', onclick: () => fit() }, icon('fit'), 'Fit to phone') : null,
-        !held && !l.stick ? h('button.pill', { type: 'button', onclick: () => ((l.stick = true), q('.term').scrollTo({ top: 1e7 }), pills()) }, icon('down'), 'Latest') : null,
+        !held && !l.stick ? h('button.pill.end', { type: 'button', 'aria-label': 'Latest', onclick: () => ((l.stick = true), q('.term').scrollTo({ top: 1e7 }), pills()) }, icon('down')) : null,
       ],
     );
   }

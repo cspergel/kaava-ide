@@ -3,7 +3,7 @@
 // sums it up, its calls inside.
 
 export type Item =
-  | { kind: 'you' | 'said'; text: string; at?: number }
+  | { kind: 'you' | 'said' | 'noted'; text: string; at?: number }
   | { kind: 'did'; id: string; tool: string; what?: string; about?: string; at?: number }
   | { kind: 'ended'; id: string; state: 'done' | 'failed' };
 export interface Call {
@@ -17,7 +17,7 @@ interface Words {
   text: string;
   at: number | null;
 }
-export type Bit = ({ kind: 'you' } & Words) | ({ kind: 'said' } & Words) | { kind: 'did'; calls: Call[] };
+export type Bit = ({ kind: 'you' } & Words) | ({ kind: 'said' } & Words) | ({ kind: 'noted' } & Words) | { kind: 'did'; calls: Call[] };
 
 /** One of the PC's items, or null: nothing from outside is trusted to have its shape. */
 export function item(v: unknown): Item | null {
@@ -25,7 +25,7 @@ export function item(v: unknown): Item | null {
   const o = v as Record<string, unknown>;
   const s = (k: string): string | undefined => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
   const at = typeof o.at === 'number' ? o.at : undefined;
-  if ((o.kind === 'you' || o.kind === 'said') && s('text')) return { kind: o.kind, text: s('text')!, at };
+  if ((o.kind === 'you' || o.kind === 'said' || o.kind === 'noted') && s('text')) return { kind: o.kind, text: s('text')!, at };
   if (o.kind === 'did' && s('id') && s('tool')) return { kind: 'did', id: s('id')!, tool: s('tool')!, what: s('what'), about: s('about'), at };
   if (o.kind === 'ended' && s('id')) return { kind: 'ended', id: s('id')!, state: o.state === 'failed' ? 'failed' : 'done' };
   return null;
@@ -37,7 +37,7 @@ export function bits(items: Item[]): Bit[] {
   const ends = new Map<string, 'done' | 'failed'>();
   for (const i of items) if (i.kind === 'ended') ends.set(i.id, i.state);
   let last = -1;
-  items.forEach((i, n) => (i.kind === 'you' || i.kind === 'said') && (last = n));
+  items.forEach((i, n) => (i.kind === 'you' || i.kind === 'said' || i.kind === 'noted') && (last = n));
   items.forEach((i, n) => {
     if (i.kind === 'ended') return;
     if (i.kind !== 'did') {

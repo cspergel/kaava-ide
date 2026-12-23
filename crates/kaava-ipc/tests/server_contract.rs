@@ -216,6 +216,7 @@ fn expected(name: &str) -> ServerMsg {
                     kaava_ipc::TalkItem::Did { id: "t1".into(), tool: "Bash".into(), what: Some("npm test".into()), about: Some("Run the tests".into()), at: None },
                     kaava_ipc::TalkItem::Ended { id: "t1".into(), state: kaava_ipc::TalkState::Failed },
                     kaava_ipc::TalkItem::Said { text: "One fails.".into(), at: None },
+                    kaava_ipc::TalkItem::Noted { text: "Next, the fix.".into(), at: None },
                 ],
                 more: true,
             })),

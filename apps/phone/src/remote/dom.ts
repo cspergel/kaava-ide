@@ -47,6 +47,9 @@ const ICONS = {
   fold: [16, '<path d="M9 5l7 7-7 7"/>'],
   gear: [24, '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'],
   stop: [22, '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor"/>'],
+  term: [22, '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H16"/>'],
+  chat: [22, '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>'],
+  copy: [18, '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6a2 2 0 0 1 2-2h8a1.5 1.5 0 0 1 1.5 1.5"/>'],
   fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
 } as const;
 export const icon = (k: keyof typeof ICONS): SVGElement => svg(ICONS[k][0], 24, ICONS[k][1]);
@@ -146,10 +149,25 @@ function box(text: string, width: number): HTMLElement {
 function inlineEls(parts: Inline[]): Node[] {
   return parts.map((p) => (p.kind === 'code' ? h('code', null, p.text) : p.kind === 'bold' ? h('b', null, p.text) : p.kind === 'link' ? h('a', { href: p.url, 'data-url': p.url }, p.text) : document.createTextNode(p.text)));
 }
+/** Copies `text()` when tapped, and says so. */
+export function copyEl(cls: string, words: string, text: () => string): HTMLElement {
+  const label = h('span', null, words);
+  const b = h(`button${cls}`, { type: 'button', 'aria-label': words || 'Copy' }, icon('copy'), words ? label : null);
+  b.addEventListener('click', () => {
+    const say = (w: string): void => {
+      b.setAttribute('aria-label', w);
+      b.classList.toggle('copied', w === 'Copied');
+      if (words) label.textContent = w;
+      setTimeout(() => (b.setAttribute('aria-label', words || 'Copy'), b.classList.remove('copied'), words && (label.textContent = words)), 1600);
+    };
+    void (navigator.clipboard?.writeText(text()) ?? Promise.reject(new Error('no clipboard'))).then(() => say('Copied'), () => say("Can't copy"));
+  });
+  return b;
+}
 export function answerEl(md: string): HTMLElement {
   const el = h('div.rans');
   for (const b of markdown(md)) {
-    if (b.kind === 'pre') el.append(h('pre', { tabindex: 0 }, b.text));
+    if (b.kind === 'pre') el.append(h(`div.code${b.text.trim().split('\n').length < 4 ? '.few' : ''}`, null, h('pre', { tabindex: 0 }, b.text), copyEl('.cp', '', () => b.text)));
     else if ('items' in b) el.append(h(b.kind, null, ...b.items.map((i) => h('li', null, ...inlineEls(i)))));
     else el.append(h(b.kind === 'heading' ? 'h3' : 'p', null, ...inlineEls(b.inline)));
   }

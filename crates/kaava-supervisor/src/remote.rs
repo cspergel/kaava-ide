@@ -120,6 +120,32 @@ pub fn encode(items: &[RemoteItem], mode: Option<TermMode>) -> Result<Vec<u8>, R
     Ok(out)
 }
 
+/// The bytes that scroll a program by `lines` (less than 0: back), as the desktop's wheel does: three
+/// lines a notch, reported at the middle of its screen to one that reads the mouse; arrows to
+/// another on the alternate screen. Empty for one whose history is the terminal's own.
+pub fn scroll(lines: i16, mode: TermMode, cols: u16, rows: u16) -> Vec<u8> {
+    let n = usize::from(lines.unsigned_abs().min(kaava_ipc::MAX_SCROLL));
+    let back = lines < 0;
+    if n == 0 {
+        return Vec::new();
+    }
+    if mode.intersects(TermMode::MOUSE_MODE) {
+        let (code, x, y) = (if back { 64u8 } else { 65 }, cols / 2 + 1, rows / 2 + 1);
+        let one = if mode.contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{code};{x};{y}M").into_bytes()
+        } else {
+            // The older report: one byte each, at most 223 (kept under 128, where every kind agrees).
+            let b = |v: u16| v.min(95) as u8 + 32;
+            vec![0x1b, b'[', b'M', code + 32, b(x), b(y)]
+        };
+        return one.repeat(n.div_ceil(3));
+    }
+    if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        return key(if back { RemoteKey::Up } else { RemoteKey::Down }, mode.contains(TermMode::APP_CURSOR)).repeat(n);
+    }
+    Vec::new()
+}
+
 /// A key as a VT terminal sends it; `app`: application cursor keys (DECCKM). The console host
 /// reads these and gives the program its key, whichever keyboard protocol the program chose (the
 /// composer's Enter and the radar's Esc go the same way).
@@ -158,6 +184,22 @@ fn key(k: RemoteKey, app: bool) -> &'static [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_is_the_wheel_to_a_program_that_reads_the_mouse_and_arrows_to_a_full_screen_one() {
+        let sgr = TermMode::ALT_SCREEN | TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE | TermMode::ALTERNATE_SCROLL;
+        let as_text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        assert_eq!(as_text(scroll(-6, sgr, 80, 24)), "\x1b[<64;41;13M".repeat(2));
+        assert_eq!(as_text(scroll(1, sgr, 80, 24)), "\x1b[<65;41;13M", "less than a notch is one");
+        assert_eq!(scroll(-3, TermMode::MOUSE_MOTION, 300, 24), [0x1b, b'[', b'M', 96, 127, 45], "the older report, in its range");
+        let full = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        assert_eq!(as_text(scroll(-2, full, 80, 24)), "\x1b[A\x1b[A");
+        assert_eq!(as_text(scroll(1, full | TermMode::APP_CURSOR, 80, 24)), "\x1bOB");
+        assert_eq!(scroll(i16::MIN, full, 80, 24).len(), 3 * usize::from(kaava_ipc::MAX_SCROLL), "never more than the most");
+        assert!(scroll(-3, TermMode::ALTERNATE_SCROLL, 80, 24).is_empty(), "a shell's history is the terminal's own");
+        assert!(scroll(-3, TermMode::ALT_SCREEN, 80, 24).is_empty(), "it asked for no arrows");
+        assert!(scroll(0, sgr, 80, 24).is_empty());
+    }
 
     fn input(items: Vec<RemoteItem>) -> RemoteInput {
         RemoteInput { session_id: 1, id: "r1".into(), items, guard: Default::default() }

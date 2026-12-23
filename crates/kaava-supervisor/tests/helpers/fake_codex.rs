@@ -91,6 +91,15 @@ fn main() {
     };
     let fresh = |forked_from: Option<String>| Session { id: new_id(), started: now_ms(), file: None, forked_from };
     let mut s = match args.as_slice() {
+        [cmd, last @ ..] if cmd == "resume" && (last.is_empty() || last == ["--last"]) => {
+            // The folder's last written one: `--last`, and what the user picks in its picker here.
+            let here = json(&cwd.to_string_lossy());
+            let mut found: Vec<_> = walk(&home.join("sessions")).into_iter().filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t.lines().next().unwrap_or("").contains(&here))).collect();
+            found.sort_by_key(|p| std::fs::metadata(p).unwrap().modified().unwrap());
+            let file = found.pop().expect("a session to resume");
+            let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+            Session { id: name[name.len() - 36..].to_owned(), started: now_ms(), file: Some(file), forked_from: None }
+        }
         [cmd, id] if cmd == "resume" => {
             let found = walk(&home.join("sessions")).into_iter().find(|p| p.to_string_lossy().contains(id.as_str()));
             Session { id: id.clone(), started: now_ms(), file: found, forked_from: None }

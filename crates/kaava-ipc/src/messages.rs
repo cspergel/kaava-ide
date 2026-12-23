@@ -1180,6 +1180,10 @@ pub enum ClientMsg {
     ViewOpen { session_id: SessionId, lines: u16 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone has drawn view `seq`: the next may come.
     ViewAck { session_id: SessionId, seq: u64 },
+    /// ([`crate::FEATURE_PHONE_SCROLL`]) The phone scrolls the program in session `session_id`, one
+    /// that scrolls itself (a full screen one), by `lines` (less than 0: back), as the PC's mouse
+    /// wheel does. No answer: the view shows it. Nothing while the tab is asking.
+    ViewScroll { session_id: SessionId, lines: i16 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) No more views of `session_id`.
     ViewClose { session_id: SessionId },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone fits session `session_id` to its screen:

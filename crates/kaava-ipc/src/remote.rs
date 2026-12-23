@@ -161,6 +161,10 @@ pub struct RemoteAnswer {
     pub cut: bool,
 }
 
+/// The feature: `view_scroll` is understood.
+pub const FEATURE_PHONE_SCROLL: &str = "phone_scroll";
+/// The most lines one `view_scroll` moves.
+pub const MAX_SCROLL: u16 = 60;
 /// The feature: `talk` is understood.
 pub const FEATURE_PHONE_TALK: &str = "phone_talk";
 /// The most items one `talk` answer holds.
@@ -178,6 +182,12 @@ pub enum TalkItem {
     },
     /// The agent's words (Markdown).
     Said {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// A short note the agent wrote on its way, between two things it did.
+    Noted {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<u64>,

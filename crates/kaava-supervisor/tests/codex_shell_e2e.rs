@@ -121,5 +121,41 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     }
     c.send(&ClientMsg::Input { session_id: a, data: "echo still-here\r".into() }).await;
     c.output_until(a, "still-here").await;
+
+    // 2026-12-22, the user's iPhone: `codex resume --last` had no chat. It makes no new file, so it is
+    // linked by its arguments, before anything is typed into it.
+    c.send(&ClientMsg::Input { session_id: a, data: format!("& '{}' resume --last\r", fake.display()) }).await;
+    assert_eq!(link(&mut c, a, LinkState::Linked).await.as_deref(), Some(conv.as_str()));
+    let (m, id) = (Arc::clone(&manager), a);
+    let talk = tokio::task::spawn_blocking(move || m.talk(id, None, None, 80)).await.unwrap().expect("its chat");
+    assert!(talk.conv == conv && talk.items.iter().any(|i| matches!(i, kaava_ipc::TalkItem::You { text, .. } if text == "fix the lint")), "{:?}", talk.items);
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    link(&mut c, a, LinkState::NotLinked).await;
+
+    // Its picker: told by the first line it writes.
+    c.send(&ClientMsg::Input { session_id: a, data: format!("& '{}' resume\r", fake.display()) }).await;
+    link(&mut c, a, LinkState::Pending).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "prompt and again\r".into() }).await;
+    assert_eq!(link(&mut c, a, LinkState::Linked).await.as_deref(), Some(conv.as_str()));
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    link(&mut c, a, LinkState::NotLinked).await;
+
+    // Codex again at once, in the same folder: the session of a moment ago is not this one's.
+    c.send(&ClientMsg::Input { session_id: a, data: format!("& '{}'\r", fake.display()) }).await;
+    link(&mut c, a, LinkState::Pending).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "prompt another\r".into() }).await;
+    assert_ne!(link(&mut c, a, LinkState::Linked).await.as_deref(), Some(conv.as_str()));
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    link(&mut c, a, LinkState::NotLinked).await;
+
+    // The shell moved to another folder first: a new session there is this tab's too.
+    let moved = dir.path().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    c.send(&ClientMsg::Input { session_id: a, data: format!("cd '{}'; & '{}'\r", moved.display(), fake.display()) }).await;
+    link(&mut c, a, LinkState::Pending).await;
+    c.send(&ClientMsg::Input { session_id: a, data: "prompt somewhere else\r".into() }).await;
+    assert_ne!(link(&mut c, a, LinkState::Linked).await.as_deref(), Some(conv.as_str()));
+    c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
+    link(&mut c, a, LinkState::NotLinked).await;
     c.send(&ClientMsg::Kill { session_id: a }).await;
 }

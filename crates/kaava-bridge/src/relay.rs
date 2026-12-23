@@ -258,6 +258,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
 pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_PHONE_REMOTE,
     kaava_ipc::FEATURE_PHONE_TALK,
+    kaava_ipc::FEATURE_PHONE_SCROLL,
     "signals",
     "persist",
     "agent_link",

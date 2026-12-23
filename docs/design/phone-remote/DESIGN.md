@@ -666,6 +666,18 @@ A look at other phone apps for coding agents (store pages and docs, none used by
 - **A question** keeps its card, now over the conversation; the call it is about says "waiting for you".
 - **How:** `talk` (feature `phone_talk`, rule Drive): the supervisor reads the agent's own transcript (`agents/talk.rs`), read-only, secrets masked, from a byte place, so what is already on the phone is never sent again. The phone asks every 1.5 s while the agent works, every 6 s otherwise, only for the open tab. It opens on the last 80 items; "Show earlier" asks for 600. A PC without the feature keeps the page's old Read view.
 
+### 2026-12-22, fourth round: scrolling and the chat (`phone-scroll`)
+
+The user, on their iPhone: the terminal does not scroll, only the chat; make the display better and more functional.
+
+- **Why it did not scroll:** their Claude runs full screen (`"tui": "fullscreen"`), on the alternate screen, which has no history. Such a program has to be asked to scroll (sections 16 and 18 said so; it was never built, and no test had such a program).
+- **Now:** a finger drawn up or down is told to the PC as `view_scroll { session_id, lines }` (feature `phone_scroll`): the wheel at the middle of the screen for a program that reads the mouse, arrows for one that takes them instead, nothing for any other, and nothing while a question is open. It glides on when let go. It also scrolls the program on the PC. With an older supervisor the page sends Page Up and Page Down, one for each half screen.
+- **Notes between steps** (`noted`): newer Claude models write them as short `thinking` blocks, which the chat had left out. One over 700 bytes is taken for reasoning and is not sent.
+- **The chat:** a copy button on every block of code and "Copy answer" under the last answer; code of up to three lines wraps; the time above a message after a pause of 15 minutes; one icon instead of the Chat / Terminal pair, which cut names short; a round arrow instead of "Latest", which hid text; a single running step is no longer told twice.
+- **Codex typed in a shell** (the user: the chat works for Claude, "not codex"): one started with `codex resume` makes no new rollout, so it was never linked and had no chat; one started after a `cd` was looked for in the folder the tab opened in. The running Codex is now asked for its arguments, folder and start (`agents/codex/typed.rs`): `resume <id>` is that conversation, `--last` the folder's last written, the picker's the one written since. Two that fit are none. Not covered: `/resume` typed inside a running Codex. Tried read-only on the user's real Codex 0.180.
+- **Codex is never fitted to the phone:** narrowing one garbled it (the user, 2026-12-22). `Client.fits`: no automatic size, no "Fit to phone". One started from the phone still begins at the phone's size.
+- **"Paired, Connecting to the PC…":** has "Try again", and says to check Tailscale when the PC does not answer. A connection that does not open is given up after 8 s, not 15. Why the user's hung is not known: reopening the page helped.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

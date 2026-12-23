@@ -112,7 +112,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     let id = shell_in(&mut pc, &folder).await;
     let mut b = bridge(s.port).await;
     let list = allow_list();
-    assert_eq!(list.len(), 181, "the fixture holds every variant (bridge_contract.rs)");
+    assert_eq!(list.len(), 182, "the fixture holds every variant (bridge_contract.rs)");
     let (mut taken, mut refused) = (0, 0);
     for (k, (m, rule)) in list.into_iter().enumerate() {
         let m = aimed(m, id, &folder);
@@ -158,7 +158,7 @@ async fn only_the_plans_subset_is_taken_from_the_bridge_and_a_refusal_does_nothi
     // refused. Kaava Remote: `remote_input` and its others taken (and answered
     // `off`: the setting is off here), but `watch_missions`, refused by the switch itself, and the
     // desktop's own `workspace`, refused.
-    assert_eq!((taken, refused), (42, 138));
+    assert_eq!((taken, refused), (43, 138));
     // Nothing a refusal named happened: the one session is still there, alive, not renamed by a
     // second spawn; the supervisor still answers (no shutdown), and the PC's client is unchanged.
     pc.send(&ClientMsg::List).await;

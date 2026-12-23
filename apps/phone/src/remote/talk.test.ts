@@ -26,3 +26,8 @@ it('takes nothing without its shape', () => {
   expect([null, 3, {}, { kind: 'you' }, { kind: 'did', id: 'a' }, { kind: 'ended' }, { kind: 'new', text: 'x' }].map(item)).toEqual([null, null, null, null, null, null, null]);
   expect(item({ kind: 'ended', id: 'a', state: 'later' })).toEqual({ kind: 'ended', id: 'a', state: 'done' });
 });
+
+it('keeps a note between two steps, apart from the answers', () => {
+  const b = bits([did('a', 'Bash', 'x'), item({ kind: 'noted', text: 'Next, the tests.', at: 7 })!, did('b', 'Bash', 'y')]);
+  expect(b.map((x) => (x.kind === 'did' ? x.calls.map((c) => c.state) : [x.kind, x.text, x.at]))).toEqual([['done'], ['noted', 'Next, the tests.', 7], ['open']]);
+});

@@ -167,6 +167,7 @@
     { "rule": "drive",    "json": {"type": "remote_input", "session_id": 3, "id": "r1", "items": [{"kind": "key", "name": "enter"}]} },
     { "rule": "drive",    "json": {"type": "view_open", "session_id": 3, "lines": 200} },
     { "rule": "drive",    "json": {"type": "view_ack", "session_id": 3, "seq": 1} },
+    { "rule": "drive",    "json": {"type": "view_scroll", "session_id": 3, "lines": -6} },
     { "rule": "drive",    "json": {"type": "view_close", "session_id": 3} },
     { "rule": "drive",    "json": {"type": "size_take", "session_id": 3, "cols": 49, "rows": 36} },
     { "rule": "drive",    "json": {"type": "size_release", "session_id": 3} },

@@ -88,7 +88,7 @@ export function pairViews(view: HTMLElement, link: Link, c: Client, env: Env, pa
         step = 'alerts';
       }
       if (step !== 'alerts') return false;
-      if (c.conn !== 'live' || (alertsPossible(env) && !c.push)) return c.conn === 'off' || c.conn === 'old' ? ((step = 'none'), false) : full('wait', h('h1', null, 'Paired'), h('p', { role: 'status' }, 'Connecting to the PC…'));
+      if (c.conn !== 'live' || (alertsPossible(env) && !c.push)) return c.conn === 'off' || c.conn === 'old' ? ((step = 'none'), false) : full(`wait${c.conn}`, h('h1', null, 'Paired'), h('p', { role: 'status' }, c.conn === 'lost' || c.conn === 'asleep' ? "The PC isn't answering yet. Check that Tailscale says Connected on this iPhone. Kaava keeps trying." : 'Connecting to the PC…'), h('div.sp'), btn('Try again', () => location.reload()));
       const next = (): void => {
         step = 'none';
         paired();

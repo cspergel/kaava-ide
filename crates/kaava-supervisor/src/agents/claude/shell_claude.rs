@@ -422,13 +422,19 @@ pub(crate) mod process {
     use windows_sys::Win32::{
         Foundation::{FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
         System::{
+            Diagnostics::Debug::ReadProcessMemory,
             Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
-            Threading::{GetProcessTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+            Threading::{GetProcessTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_READ, WaitForSingleObject},
         },
     };
 
     /// Every process's parent's pid, as Windows has them now.
     pub fn parents() -> HashMap<u32, u32> {
+        table().into_iter().map(|(pid, (parent, _))| (pid, parent)).collect()
+    }
+
+    /// Every process's parent's pid and its program's file name, as Windows has them now.
+    pub fn table() -> HashMap<u32, (u32, String)> {
         let mut out = HashMap::new();
         // SAFETY: the snapshot handle is checked, then owned; the entry is a local with its size set.
         unsafe {
@@ -441,7 +447,8 @@ pub(crate) mod process {
             e.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0);
             let mut more = Process32FirstW(snap.as_raw_handle(), &mut e) != 0;
             while more {
-                out.insert(e.th32ProcessID, e.th32ParentProcessID);
+                let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                out.insert(e.th32ProcessID, (e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..end])));
                 more = Process32NextW(snap.as_raw_handle(), &mut e) != 0;
             }
         }
@@ -451,6 +458,50 @@ pub(crate) mod process {
     /// Live process `pid`'s creation time (FILETIME ticks), if it runs.
     pub fn started(pid: u32) -> Option<u64> {
         Handle::open_any(pid).map(|(_, s)| s)
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: *mut core::ffi::c_void, class: i32, info: *mut core::ffi::c_void, len: u32, got: *mut u32) -> i32;
+    }
+
+    /// Process `pid`'s command line and current folder, from its own parameters block (64-bit, as
+    /// every Codex is). Only read; `None` if it can't be.
+    pub fn parameters(pid: u32) -> Option<(String, Option<String>)> {
+        // x64: PEB.ProcessParameters, and in it the UNICODE_STRINGs CurrentDirectory and CommandLine.
+        const PARAMETERS: usize = 0x20;
+        const FOLDER: usize = 0x38;
+        const LINE: usize = 0x70;
+        // SAFETY: the handle is checked, then owned; every read goes into a local of the size asked,
+        // and counts only if all of it was read.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let _owned = OwnedHandle::from_raw_handle(h);
+            let read = |at: usize, out: &mut [u8]| {
+                let mut got = 0;
+                (ReadProcessMemory(h, at as *const _, out.as_mut_ptr().cast(), out.len(), &mut got) != 0 && got == out.len()).then_some(())
+            };
+            let word = |at: usize| {
+                let mut b = [0u8; 8];
+                read(at, &mut b).map(|()| usize::from_le_bytes(b))
+            };
+            let text = |at: usize| {
+                let bytes = word(at)? & 0xffff;
+                let mut b = vec![0u8; bytes];
+                read(word(at + 8)?, &mut b)?;
+                Some(String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()))
+            };
+            // PROCESS_BASIC_INFORMATION: six words, the second the PEB's address.
+            let mut basic = [0usize; 6];
+            if NtQueryInformationProcess(h, 0, basic.as_mut_ptr().cast(), std::mem::size_of_val(&basic) as u32, std::ptr::null_mut()) < 0 || basic[1] == 0 {
+                return None;
+            }
+            let block = word(basic[1] + PARAMETERS)?;
+            Some((text(block + LINE)?, text(block + FOLDER).filter(|f| !f.is_empty())))
+        }
     }
 
     /// A live process's handle, to wait on.

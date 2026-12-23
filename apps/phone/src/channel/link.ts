@@ -23,6 +23,8 @@ export type OpenSocket = () => Socket;
 
 /** How long a handshake's reply may take. */
 export const HANDSHAKE_MS = 15_000;
+/** How long the socket may take to open: iOS can leave one hanging, and the next opens at once. */
+export const OPEN_MS = 8_000;
 /** How long the phone waits for Pair on the PC (its 2 minutes, and a little). */
 export const PAIR_WAIT_MS = 130_000;
 
@@ -82,7 +84,7 @@ class Frames {
 
 function opened(ws: Socket): Promise<boolean> {
   return new Promise((ok) => {
-    const timer = setTimeout(() => ok(false), HANDSHAKE_MS);
+    const timer = setTimeout(() => ok(false), OPEN_MS);
     ws.onopen = () => {
       clearTimeout(timer);
       ok(true);

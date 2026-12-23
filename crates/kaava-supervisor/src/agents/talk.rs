@@ -16,6 +16,8 @@ use super::{clock, codex};
 
 /// The most of a command shown when its line is opened.
 pub const WHAT_CAP: usize = 2000;
+/// The longest note between two steps, in bytes; more is reasoning.
+const NOTE_CAP: usize = 700;
 /// The most of one text.
 pub const TEXT_CAP: usize = 48 * 1024;
 /// The first look back; doubled until there is enough, up to [`MAX_BACK`].
@@ -137,6 +139,9 @@ fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
             for b in blocks {
                 match str_of(b, "type") {
                     Some("text") => out.extend(str_of(b, "text").and_then(words).map(|text| TalkItem::Said { text, at })),
+                    // Newer models write their notes between two steps as short thinking blocks, which
+                    // Claude shows. A long one is its reasoning: left out.
+                    Some("thinking") => out.extend(str_of(b, "thinking").filter(|t| t.len() <= NOTE_CAP).and_then(words).map(|text| TalkItem::Noted { text, at })),
                     Some("tool_use") => {
                         let (Some(id), Some(tool)) = (str_of(b, "id"), str_of(b, "name")) else { continue };
                         let i = b.get("input").unwrap_or(&Value::Null);
@@ -238,6 +243,7 @@ mod tests {
             .map(|i| match i {
                 TalkItem::You { text, .. } => format!("you {text}"),
                 TalkItem::Said { text, .. } => format!("said {text}"),
+                TalkItem::Noted { text, .. } => format!("noted {text}"),
                 TalkItem::Did { id, tool, what, about, .. } => format!("did {id} {tool} {} [{}]", what.as_deref().unwrap_or("-"), about.as_deref().unwrap_or("-")),
                 TalkItem::Ended { id, state } => format!("ended {id} {state:?}"),
             })
@@ -252,7 +258,7 @@ mod tests {
         let (_d, p) = file(&[
             json!({ "type": "user", "sessionId": "s", "message": { "content": "Fix it" } }),
             json!({ "type": "user", "sessionId": "s", "isMeta": true, "message": { "content": "not the user's" } }),
-            json!({ "type": "assistant", "sessionId": "s", "message": { "content": [{ "type": "thinking", "thinking": "hidden" }, { "type": "text", "text": "Looking." }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "npm test\nexit", "description": "Run the tests" } }] } }),
+            json!({ "type": "assistant", "sessionId": "s", "message": { "content": [{ "type": "thinking", "thinking": "" }, { "type": "thinking", "thinking": "r".repeat(NOTE_CAP + 1) }, { "type": "thinking", "thinking": "First the tests." }, { "type": "text", "text": "Looking." }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "npm test\nexit", "description": "Run the tests" } }] } }),
             json!({ "type": "assistant", "sessionId": "s", "isSidechain": true, "message": { "content": [{ "type": "text", "text": "a subagent's" }] } }),
             json!({ "type": "user", "sessionId": "s", "toolUseResult": {}, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "secret output" }] } }),
             json!({ "type": "attachment", "sessionId": "s", "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": "also this" } }),
@@ -261,7 +267,7 @@ mod tests {
             said("Done."),
         ]);
         let r = read(&p, Kind::Claude, "s", None, 100).unwrap();
-        assert_eq!(says(&r.items), ["you Fix it", "said Looking.", "did t1 Bash npm test\nexit [Run the tests]", "ended t1 Failed", "you also this", "said Done."]);
+        assert_eq!(says(&r.items), ["you Fix it", "noted First the tests.", "said Looking.", "did t1 Bash npm test\nexit [Run the tests]", "ended t1 Failed", "you also this", "said Done."]);
         assert_eq!((r.from, r.to, r.more), (0, std::fs::metadata(&p).unwrap().len(), false));
         assert!(matches!(r.items.last(), Some(TalkItem::Said { at: Some(_), .. })));
     }

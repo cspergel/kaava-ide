@@ -49,6 +49,18 @@ Start-Sleep -Seconds 600
 `,
 );
 
+// A full screen program: 200 lines of its own on the alternate screen, moved by the arrows; q leaves.
+fs.writeFileSync(
+  path.join(work, 'pager.ps1'),
+  `$e = [char]27; $top = 100
+[Console]::Write("$e[?1049h")
+function draw { $o = "$e[H"; for ($i = 0; $i -lt 12; $i++) { $o += "line $($script:top + $i)$e[K\`r\`n" }; [Console]::Write($o) }
+draw
+while ($true) { $k = [Console]::ReadKey($true); if ($k.Key -eq 'UpArrow') { $top = [Math]::Max(0, $top - 1) } elseif ($k.Key -eq 'DownArrow') { $top = [Math]::Min(188, $top + 1) } elseif ($k.Key -eq 'Q') { break }; if (-not [Console]::KeyAvailable) { draw } }
+[Console]::Write("$e[?1049l")
+`,
+);
+
 const env = { ...process.env, KAAVA_STATE_DIR: state, KAAVA_TEST: '1' };
 for (const k of ['KAAVA_HOOK_PORT', 'KAAVA_HOOK_TOKEN', 'KAAVA_SESSION_ID']) delete env[k];
 // Codex's stand-in (no real Codex runs), with a scratch home: its conversation is a real rollout file.
@@ -248,6 +260,37 @@ async function main() {
   check('c_the_line_ran_with_plain_quotes', await until('the output', shows('phone-one')), await text('.grid'));
   check('c_three_taps', taps === 3, String(taps));
   check('the_box_is_empty_again', (await ev(`return document.querySelector('#say').value`)) === '');
+
+  // A full screen program has no history here: a finger drawn down its screen goes back in it.
+  await tap('#say');
+  await type('.\\pager.ps1');
+  await wait(500);
+  await tap('.send');
+  check('a_full_screen_program_is_shown', await until('its lines', shows('line 100')), await text('.grid'));
+  const topLine = () => ev(`return Number(/line (\\d+)/.exec(document.querySelector('.grid').innerText)?.[1] ?? -1)`);
+  const swipe = async (dy) => {
+    const b = await ev(`const r = document.querySelector('.term').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    const at = (k) => [{ x: b[0], y: b[1] - dy / 2 + (dy * k) / 10 }];
+    await c('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) });
+    for (let k = 1; k <= 10; k += 1) {
+      await c('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(k) });
+      await wait(16);
+    }
+    await wait(150); // held still: no glide, so the distance is known
+    await c('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await wait(700);
+  };
+  await swipe(180);
+  const back = await topLine();
+  check('a_swipe_scrolls_it_back', back >= 86 && back <= 94, String(back));
+  await swipe(-180);
+  const again = await topLine();
+  check('and_forward_again', again >= 98 && again <= 102, String(again));
+  await tap('#say');
+  await type('q');
+  await wait(100);
+  await tap('.send');
+  check('and_it_ends', await until('the prompt', `${shows('PS shop>')} && !${shows('line 100')}`), await text('.grid'));
   await shot('07-shell');
 
   // Its size: the phone's, and the PC told; then the PC's again when it is used there.

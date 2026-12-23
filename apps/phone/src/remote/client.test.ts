@@ -364,3 +364,44 @@ describe('an agent tab\'s conversation', () => {
     expect(pc.take('talk')).toEqual([]);
   });
 });
+
+describe('scrolling a full screen program', () => {
+  it('is told to a PC that can, a step at most 60 lines, and never while it asks', () => {
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_scroll'] });
+    c.view(1);
+    pc.sent = [];
+    c.scroll(1, -3);
+    c.scroll(1, 500);
+    c.scroll(1, 0);
+    expect(pc.sent).toEqual([{ type: 'view_scroll', session_id: 1, lines: -3 }, { type: 'view_scroll', session_id: 1, lines: 60 }]);
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'needs_you', since: 1 });
+    pc.sent = [];
+    c.scroll(1, -3);
+    expect(pc.take('view_scroll')).toEqual([]);
+  });
+
+  it('is Page Up and Page Down to an older one, one for each half screen', () => {
+    pc.say(welcome);
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'idle', since: 1 });
+    c.view(1);
+    pc.say(view(1, 1, Array(20).fill('x')));
+    pc.sent = [];
+    for (let i = 0; i < 9; i += 1) c.scroll(1, -1);
+    expect(pc.take('remote_input')).toEqual([]);
+    c.scroll(1, -1);
+    expect(pc.take('remote_input').map((m) => m.items)).toEqual([[{ kind: 'key', name: 'page_up' }]]);
+    expect(pc.take('view_scroll')).toEqual([]);
+  });
+});
+
+it('never narrows a Codex tab', () => {
+  pc.say(welcome);
+  pc.say({ type: 'tab_state', session_id: 1, agent: 'codex', state: 'idle', since: 1 });
+  c.view(1);
+  pc.sent = [];
+  c.fit(1, 49, 30);
+  expect([c.fits(1), pc.sent]).toEqual([false, []]);
+  pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'idle', since: 2 });
+  c.fit(1, 49, 30);
+  expect([c.fits(1), pc.sent.length]).toEqual([true, 1]);
+});
