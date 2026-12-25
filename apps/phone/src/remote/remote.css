@@ -67,6 +67,9 @@ svg{display:block;flex:none}
 .row .d{display:block;font-size:0.875rem;line-height:1.35;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .w{font-size:0.875rem;color:var(--tx2);flex:none;font-variant-numeric:tabular-nums}
 .row.one{min-height:46px;padding-block:4px}
+.nt{display:flex;align-items:center;gap:8px}
+.nt .n{flex:0 1 auto;min-width:0}
+.tag{flex:none;padding:1px 6px;border:1px solid var(--b2);border-radius:6px;font-size:0.75rem;line-height:1.4;font-weight:500;color:var(--tx2)}
 .row[aria-current=true]{background:var(--s3)}
 .asks{margin:2px 12px 6px;border-radius:14px;background:var(--need-bg);overflow:hidden}
 .asks .row{min-height:62px}

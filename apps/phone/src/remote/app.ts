@@ -54,6 +54,8 @@ const ago = (ms: number): string => {
 };
 const stateWord = (t: Tab): string => (!t.alive ? 'Ended' : t.kind === 'shell' ? 'Shell' : t.state === null ? 'Starting' : WORD[t.mark]);
 const saying = (t: Tab): string => (!t.alive ? `${PROGRAM[t.kind]} · ended${t.exitCode ? ` with code ${t.exitCode}` : ''}` : t.mark === 'need' ? `${PROGRAM[t.kind]} ${t.label ?? 'is asking'}` : t.kind === 'shell' ? 'Shell' : `${PROGRAM[t.kind]} · ${stateWord(t)}`);
+/** The agent a tab runs, unless it is a shell or its name has said it. */
+const agentTag = (t: Tab): string | null => (t.kind === 'shell' || t.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(t.kind) ? null : PROGRAM[t.kind]);
 const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { openWhenKnown(id: number): void; update(): void } {
@@ -156,8 +158,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const tabRow = (t: Tab, current = false): HTMLElement => toTab(t, '', current, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), `${t.project} · ${saying(t)}`)), h('span.w', null, when(t)));
   /** A finished one says what it answered; its heading has said that it finished. */
   const doneRow = (t: Tab): HTMLElement => toTab(t, '', false, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), t.mark === 'done' ? `${t.project} · ${PROGRAM[t.kind]}` : `${t.project} · ${saying(t)}`), t.gist ? h('span.gist', null, t.gist) : null), h('span.w', null, when(t)));
-  /** One line, under its project: a quiet tab says only what it runs, any other its state. */
-  const lineRow = (t: Tab): HTMLElement => toTab(t, '.one', false, h('span.t.n', null, t.name), h(`span.w.c-${t.alive && t.mark === 'idle' ? 'none' : t.mark}`, null, t.alive && t.mark === 'idle' ? (t.kind !== 'shell' && t.state === null ? 'Starting' : PROGRAM[t.kind]) : [stateWord(t), when(t)].filter(Boolean).join(' · ')));
+  /** One line, under its project: which agent it runs is a tag by its name; a quiet tab has no state to say. */
+  const lineRow = (t: Tab): HTMLElement => {
+    const quiet = t.alive && t.mark === 'idle';
+    const word = !quiet ? [stateWord(t), when(t)].filter(Boolean).join(' · ') : t.kind === 'shell' ? 'Shell' : t.state === null ? 'Starting' : '';
+    const tag = agentTag(t);
+    return toTab(t, '.one', false, h('span.t.nt', null, h('span.n', null, t.name), tag ? h('span.tag', null, tag) : null), word ? h(`span.w.c-${quiet ? 'none' : t.mark}`, null, word) : h('span'));
+  };
   /** Which projects were opened or folded by hand; the others fold while all is quiet in them. */
   let folds: Record<string, boolean> = {};
   try {
@@ -418,9 +425,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const name = t?.name ?? PROGRAM[kind];
     const word = t ? stateWord(t) : 'Starting';
     const project = t?.project ?? starting!.project;
+    const runs = kind === 'shell' ? '' : `${PROGRAM[kind]} · `;
     fill(q('.title .n'), name, () => [name]);
-    fill(q('.title .d'), word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${word} · ${project}`), spot(t?.color ?? null)]);
-    q('.title').setAttribute('aria-label', `${name}, ${project}, ${word}. Switch tab`);
+    fill(q('.title .d'), runs + word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${runs}${word} · ${project}`), spot(t?.color ?? null)]);
+    q('.title').setAttribute('aria-label', `${name}, ${project}, ${runs}${word}. Switch tab`);
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     // A conversation just begun in a tab started from here: from now on it is a chat.
     if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';

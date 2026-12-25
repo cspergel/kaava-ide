@@ -434,6 +434,7 @@ async function main() {
   say({ type: 'input', session_id: agentTab, data: 'prompt fix the lint\r' });
   await row('Lint fixes');
   check('g_an_agents_tab_opens_as_a_chat', await until('the chat', `document.querySelector('.bit.you')?.innerText.includes('fix the lint') && !document.querySelector('.grid')?.offsetParent`));
+  check('g_its_head_says_which_agent', await until('Codex in its head', `document.querySelector('.title .d')?.innerText.startsWith('Codex · ')`));
   const rollout = fs.readdirSync(codexHome, { recursive: true }).map(String).find((f) => f.endsWith('.jsonl'));
   const add = (type, payload) => fs.appendFileSync(path.join(codexHome, rollout), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);
   add('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cargo clippy\ncargo test' }), call_id: 'c1' });
@@ -463,6 +464,10 @@ async function main() {
   check('g_the_terminal_is_one_tap_away', await until('its screen', shows('fake-codex prompt')));
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
+  if (!(await ev(`return !!document.querySelector('.proj.open')`))) await tap('.phead', 'shop');
+  const tagOf = (n) => `[...document.querySelectorAll('.proj .row')].find((e) => e.innerText.includes('${n}'))?.querySelector('.tag')?.innerText`;
+  check('g_its_row_is_tagged_codex_and_a_shells_is_not', (await until('its tag', `${tagOf('Lint fixes')} === 'Codex'`)) && (await ev(`return [...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('dev server')) && ${tagOf('dev server')} === undefined`)));
+  await shot('11c-tags');
   say({ type: 'kill', session_id: agentTab });
   tabsNow(names);
   await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Lint fixes'))`);
