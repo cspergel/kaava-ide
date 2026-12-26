@@ -94,6 +94,21 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     let talk = |conv: Option<String>, from| ClientMsg::Talk { session_id: a, conv, from, most: 80 };
     c.send(&talk(None, None)).await;
     assert!(matches!(c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await, ServerMsg::Talk { talk: None, .. }), "Remote is off");
+    // Its last answer, for the desktop's "Send answer to…": the desktop has it with Remote off, a
+    // phone (the bridge's role) does not.
+    // (The fake never ends a turn: its end is written as Codex writes it.)
+    let rollout = kaava_supervisor::agents::codex::rollout::find(&home, &conv).expect("its rollout");
+    let end = serde_json::json!({ "timestamp": "2026-12-26T10:00:00.000Z", "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "t1", "last_agent_message": "The lint is fixed." } });
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(rollout).unwrap(), format!("{end}\n").as_bytes()).unwrap();
+    let ask = ClientMsg::LastAnswer { session_id: a };
+    c.send(&ask).await;
+    let ServerMsg::LastAnswer { answer: Some(said), .. } = c.expect(|m| matches!(m, ServerMsg::LastAnswer { .. })).await else { panic!("no answer for the desktop") };
+    assert_eq!(said.prompt.as_deref(), Some("fix the lint"));
+    assert_eq!(said.text, "The lint is fixed.");
+    let mut phone = Client::connect_raw(port).await;
+    phone.send(&ClientMsg::Hello { token: TOKEN.into(), role: Some(kaava_ipc::Role::Bridge) }).await;
+    phone.send(&ask).await;
+    assert!(matches!(phone.expect(|m| matches!(m, ServerMsg::LastAnswer { .. } | ServerMsg::Error { .. } | ServerMsg::RemoteOff)).await, ServerMsg::LastAnswer { answer: None, .. } | ServerMsg::RemoteOff), "a phone, Remote off");
     manager.set_phone_remote(true);
     c.send(&talk(None, None)).await;
     let ServerMsg::Talk { talk: Some(t), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };

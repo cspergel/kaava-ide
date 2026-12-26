@@ -252,6 +252,10 @@ pub struct RemoteChange {
     pub cut: bool,
 }
 
+/// The feature: `last_answer` is answered to the desktop whether or not Kaava Remote is on (its
+/// "Send answer to…"); to a phone, only while it is on.
+pub const FEATURE_ANSWER_DESK: &str = "answer_desk";
+
 /// The feature: `shell_commands` is understood.
 pub const FEATURE_PHONE_SHELLS: &str = "phone_shells";
 

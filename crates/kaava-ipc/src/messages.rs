@@ -1202,6 +1202,7 @@ pub enum ClientMsg {
     /// [`ServerMsg::TabState`], now and on change.
     WatchWorkspace,
     /// ([`crate::FEATURE_PHONE_REMOTE`]) An agent tab's last finished answer: [`ServerMsg::LastAnswer`].
+    /// To the desktop with Kaava Remote off too ([`crate::FEATURE_ANSWER_DESK`]).
     LastAnswer { session_id: SessionId },
     /// ([`crate::FEATURE_PHONE_TALK`]) An agent tab's conversation: what came after byte `from` of
     /// conversation `conv`, or its last `most` items: [`ServerMsg::Talk`].

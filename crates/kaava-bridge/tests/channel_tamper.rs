@@ -355,7 +355,16 @@ async fn a_handshake_that_stalls_is_dropped_and_its_try_counted() {
     put(&mut w, &[&header.bytes()[..], &noise::write(&mut hs, &[]).unwrap()].concat()).await;
     assert!(frame(&mut w).await.is_some());
     let start = Instant::now();
-    let closed = tokio::time::timeout(kaava_bridge::phone::HANDSHAKE_WAIT + Duration::from_secs(5), frame(&mut w)).await.expect("dropped in time");
+    let end = async {
+        loop {
+            match futures_util::StreamExt::next(&mut w).await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(b))) => return Some(b),
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
+            }
+        }
+    };
+    let closed = tokio::time::timeout(kaava_bridge::phone::HANDSHAKE_WAIT + Duration::from_secs(5), end).await.expect("dropped in time");
     assert!(closed.is_none());
     assert!(start.elapsed() >= kaava_bridge::phone::HANDSHAKE_WAIT - Duration::from_secs(1));
     // The offer is open again (a try was used, not the code).
