@@ -128,6 +128,10 @@ impl Adapter for Codex {
     fn review_args(&self, ask: &str) -> Option<Vec<String>> {
         Some(super::review::args(ask))
     }
+
+    fn task_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(vec![crate::agents::first_message(ask)])
+    }
 }
 
 /// The phase Codex's own report says: `working` Working, `blocked` (an approval, a question, the

@@ -487,6 +487,11 @@ fn server_messages_match_shared_fixture_in_both_directions() {
     for e in acp["server"].as_array().unwrap() {
         covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
     }
+    // So have a task's in its own copy (tests/task_contract.rs).
+    let task: Value = serde_json::from_str(include_str!("../fixtures/task_msgs.json")).unwrap();
+    for e in task["server"].as_array().unwrap() {
+        covered.insert(e["json"]["type"].as_str().unwrap().to_owned());
+    }
     // And agent teams' (tests/agent_teams_contract.rs).
     let teams: Value = serde_json::from_str(include_str!("../fixtures/agent_teams_msgs.json")).unwrap();
     for e in teams["server"].as_array().unwrap() {

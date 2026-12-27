@@ -207,7 +207,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
         .chain([kaava_ipc::FEATURE_SPAWN_REQ])
         // Kaava Remote (docs/design/phone-remote): understood; it does nothing until its setting is on.
-        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER])
+        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -942,7 +942,7 @@ struct Conn {
     let_in: bool,
 }
 
-/// The answers to a connection's spawns (`spawn`, `spawn_agent`, `spawn_isolated`, `resume_in`,
+/// The answers to a connection's spawns (`spawn`, `spawn_agent`, `spawn_task`, `spawn_isolated`, `resume_in`,
 /// `reopen`), each `spawned` or `error`, go out in the order those messages came, whatever order
 /// their work ends in: the client gives each answer to the oldest spawn still owed one (they carry
 /// no id to match), so an answer out of order would put one tab's process in another tab (found
@@ -1001,7 +1001,7 @@ fn answer(req: Option<u64>, m: ServerMsg) -> ServerMsg {
 
 /// A message answered by `spawned` (or `error`) in its turn ([`InOrder`]).
 fn spawns(msg: &ClientMsg) -> bool {
-    matches!(msg, ClientMsg::Spawn { .. } | ClientMsg::SpawnAgent { .. } | ClientMsg::SpawnReview { .. } | ClientMsg::SpawnIsolated { .. } | ClientMsg::ResumeIn { .. } | ClientMsg::Reopen { .. })
+    matches!(msg, ClientMsg::Spawn { .. } | ClientMsg::SpawnAgent { .. } | ClientMsg::SpawnReview { .. } | ClientMsg::SpawnTask { .. } | ClientMsg::SpawnIsolated { .. } | ClientMsg::ResumeIn { .. } | ClientMsg::Reopen { .. })
 }
 
 /// A session waiting to be resynced.
@@ -1197,8 +1197,70 @@ impl Conn {
                     turn.send(&backlog, [reply]).await;
                 });
             }
-            // A task in its own copy: not built yet, and `task` is not in the features.
-            ClientMsg::SpawnTask { .. } | ClientMsg::TaskLook { .. } | ClientMsg::TaskBring { .. } | ClientMsg::TaskRemove { .. } => bail!("tasks are not built yet"),
+            // A task in its own copy (task_copy.rs): the copy, then the agent in it, as `spawn_agent`,
+            // the task its first message; its profile and model those of the folder the user is in.
+            // The copy goes again if the agent doesn't start.
+            ClientMsg::SpawnTask { agent, cwd, cols, rows, text } => {
+                let Some(adapter) = crate::agents::adapter(&agent) else { bail!("no agent {agent:?}") };
+                if !kaava_ipc::review_ask_ok(&text) {
+                    bail!("the task is empty, too long, or not plain text");
+                }
+                let Some(args) = adapter.task_args(&text) else { bail!("{} takes no first message, so it can't be given a task", adapter.label()) };
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
+                tokio::spawn(async move {
+                    let spawned = tokio::task::spawn_blocking(move || {
+                        let made = crate::task_copy::make(&data_dir(&manager)?, std::path::Path::new(&cwd), &text).map_err(|e| anyhow!(e))?;
+                        let start = || {
+                            let chosen = manager.choose_profile(None, Some(&cwd))?;
+                            let model = if adapter.program() == kaava_ipc::Program::Claude { manager.project_model_vars(Some(&cwd)) } else { Vec::new() };
+                            let work = made.work.to_string_lossy().into_owned();
+                            let (mut spec, keys) = programs::agent_spec_profiled(adapter, Some(work), cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                            spec.args.extend(args);
+                            crate::project_model::apply(&mut spec, &model);
+                            manager.spawn_agent(adapter, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
+                        };
+                        let started: Result<_> = start();
+                        if started.is_err() {
+                            crate::task_copy::undo(&made);
+                        }
+                        started.map(|session| (session, made.task))
+                    })
+                    .await;
+                    drop(guard);
+                    let msgs = match spawned {
+                        Ok(Ok((session, task))) => {
+                            let session_id = session.session_id;
+                            vec![ServerMsg::Spawned { session }, ServerMsg::TaskStarted { session_id, task }]
+                        }
+                        Ok(Err(e)) => vec![ServerMsg::Error { message: format!("{e:#}") }],
+                        Err(e) => vec![ServerMsg::Error { message: format!("spawn failed: {e}") }],
+                    };
+                    turn.send(&backlog, msgs).await;
+                });
+            }
+            ClientMsg::TaskLook { copy, diff } => self.task_reply(move |manager| {
+                let looked = data_dir(manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, diff));
+                match looked {
+                    Ok(changes) => ServerMsg::TaskLooked { copy, changes: Some(Box::new(changes)), why: None, gone: false },
+                    Err(n) => ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone },
+                }
+            }),
+            ClientMsg::TaskBring { copy, tree } => self.task_reply(move |manager| {
+                let brought = match data_dir(manager) {
+                    Ok(d) => crate::task_copy::bring(&d, &copy, &tree),
+                    Err(e) => kaava_ipc::TaskBrought::Failed { why: format!("{e:#}") },
+                };
+                ServerMsg::TaskBrought { copy, brought }
+            }),
+            ClientMsg::TaskRemove { copy, lose } => self.task_reply(move |manager| {
+                let busy = || manager.list().into_iter().filter(|s| s.alive).filter_map(|s| Some((s.title, s.cwd?))).collect();
+                let removed = data_dir(manager).map_err(|e| crate::task_copy::Kept { why: format!("{e:#}"), unbrought: false }).and_then(|d| crate::task_copy::remove(&d, &copy, lose, busy));
+                match removed {
+                    Ok(()) => ServerMsg::TaskRemoved { copy, why: None, unbrought: false },
+                    Err(k) => ServerMsg::TaskRemoved { copy, why: Some(k.why), unbrought: k.unbrought },
+                }
+            }),
             ClientMsg::Agents => {
                 let backlog = Arc::clone(&self.backlog);
                 // `installed`: whether each resolves for a new tab now (file checks in the user's
@@ -2546,6 +2608,13 @@ impl Conn {
         Ok(())
     }
 
+    /// Works on a task's copy off this thread (git runs there, for as long as it takes), and sends its
+    /// answer to this connection.
+    fn task_reply(&self, f: impl FnOnce(&SessionManager) -> ServerMsg + Send + 'static) {
+        let (manager, backlog) = (Arc::clone(&self.shared.manager), Arc::clone(&self.backlog));
+        tokio::task::spawn_blocking(move || _ = backlog.send(f(&manager)));
+    }
+
     /// `project_create`: [`crate::project_new::create`] on a blocking thread, then the new folder
     /// saved as a binder (the binders' own save), the create recorded, and the reply sent.
     fn project_create(&self, req: crate::project_new::Request) -> Result<()> {
@@ -2770,6 +2839,18 @@ impl Conn {
     }
 }
 
+/// Kaava's own data folder: the state database's, else where it would be (`KAAVA_STATE_DIR`, or the
+/// user's). Never the user's own in a test.
+fn data_dir(manager: &SessionManager) -> Result<std::path::PathBuf> {
+    let open = manager.store().and_then(|s| s.exec(|db| Ok(db.path().parent().map(std::path::Path::to_path_buf))).ok().flatten());
+    let dir = match open {
+        Some(d) => d,
+        None => kaava_ipc::paths::state_dir()?,
+    };
+    crate::state::guard::check_state_dir(&dir)?;
+    Ok(dir)
+}
+
 /// Logs a state write that failed on the state thread: what it was, and the error.
 /// What an ACP start (or a list's probe) starts: the agent of `agent` (Kaava's table, or the custom
 /// command `command`) in folder `cwd`, with launch profile `profile`: its environment the tab's, its
@@ -2963,9 +3044,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper", "task"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper", "task"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper", "task"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2975,8 +3056,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper", "task"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper", "task"]);
     }
 
     #[test]

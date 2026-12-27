@@ -143,6 +143,18 @@ pub trait Adapter: Send + Sync + 'static {
         let _ = ask;
         None
     }
+    /// Its arguments for a task in its own copy ([`kaava_ipc::ClientMsg::SpawnTask`]): `ask` its first
+    /// message, and nothing else, so its permissions are the user's usual ones. `None`: it takes none.
+    fn task_args(&self, ask: &str) -> Option<Vec<String>> {
+        let _ = ask;
+        None
+    }
+}
+
+/// `ask` as an agent's first message on its command line. A single word could be read as one of its
+/// subcommands (`resume`, `update`): a space after it makes it none, and says the same.
+pub fn first_message(ask: &str) -> String {
+    if ask.contains(char::is_whitespace) { ask.to_owned() } else { format!("{ask} ") }
 }
 
 /// What a Resume runs.

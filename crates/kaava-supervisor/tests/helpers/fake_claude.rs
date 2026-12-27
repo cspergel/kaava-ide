@@ -16,6 +16,10 @@
 //!   from now, then `fake-claude later <state>`: a change with no key typed then); `clear` (a new id); `prompt` (a transcript in the encoded
 //!   project folder); `torn` (half a file, then the whole one 300 ms later); `exit` (deletes its
 //!   file, exits 0); `die` (exits 1, the file left behind).
+//! - **It changes files** on `write <path>|<text>` (a file in its own folder, its folders made; `\n`
+//!   in the text is a line break: `fake-claude wrote <path>`) and `delete <path>`, a file that is there
+//!   (`fake-claude deleted <path>`), as an agent at work does. Either without its file is a prompt.
+//! - **A first message** alone on its command line (a task's) is a prompt: `fake-claude prompt <text>`.
 //! - **Input echo** (the controller plan, M1.0): its console input is raw and in VT mode, as Claude
 //!   Code's is, and it turns bracketed paste on (`ESC[?2004h`), as Claude Code does. It prints every
 //!   byte it reads, in hex, 32 to a line: `fake-claude in 1b5b3230307e…`. A line is what comes
@@ -182,7 +186,31 @@ fn main() {
     let mut open_tools: Vec<String> = Vec::new();
     let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut seq = 0u64;
+    if let [_, ask] = args.as_slice()
+        && !ask.starts_with('-')
+    {
+        if prompts {
+            Transcript { claude: &claude, cwd: &cwd, id: &id }.lead(&user_rec(&id, &cwd, None, ask));
+        }
+        println!("fake-claude prompt {ask}");
+        std::io::stdout().flush().unwrap();
+    }
     for line in lines {
+        if let Some((path, text)) = line.trim().strip_prefix("write ").and_then(|r| r.split_once('|')) {
+            let file = Path::new(&cwd).join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text.replace("\\n", "\n")).unwrap();
+            println!("fake-claude wrote {path}");
+            std::io::stdout().flush().unwrap();
+            continue;
+        }
+        if let Some(path) = line.trim().strip_prefix("delete ")
+            && std::fs::remove_file(Path::new(&cwd).join(path)).is_ok()
+        {
+            println!("fake-claude deleted {path}");
+            std::io::stdout().flush().unwrap();
+            continue;
+        }
         let words: Vec<&str> = line.split_whitespace().collect();
         let t = Transcript { claude: &claude, cwd: &cwd, id: &id };
         match words.as_slice() {

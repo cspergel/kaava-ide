@@ -1,0 +1,274 @@
+//! A task given to another agent in its own copy (kaava_ipc::task), end to end: the real supervisor on
+//! a scratch state folder, the fake Codex and the fake Claude (no real agent), real git in a scratch
+//! repository. Spawned; what the agent writes seen, brought in, seen no more; a conflict that changes
+//! nothing; the tab restored after a restart; the copy taken away. And an agent that doesn't start
+//! leaves no copy.
+mod common;
+mod scratch_git;
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use common::{
+    Client, Frame,
+    guard::{self, StopOnDrop},
+};
+use kaava_ipc::{ClientMsg, Endpoint, FEATURE_TASK, Program, ServerMsg, SessionInfo, TabRecord, TaskBrought, TaskChanges, TaskCopy, endpoint};
+use scratch_git::Repo;
+
+const EXE: &str = env!("CARGO_BIN_EXE_kaava-supervisor");
+const FAKE_CODEX: &str = env!("CARGO_BIN_EXE_kaava-test-fake-codex");
+const FAKE_CLAUDE: &str = env!("CARGO_BIN_EXE_kaava-test-fake-claude");
+const START: Duration = Duration::from_secs(15);
+
+struct World {
+    _dir: tempfile::TempDir,
+    state: PathBuf,
+    codex: PathBuf,
+    claude: PathBuf,
+    homes: PathBuf,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // As the supervisor's own `copies` are named: the long name of this PC's temporary folder.
+        let base = PathBuf::from(std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned());
+        let (state, bin, homes) = (base.join("state"), base.join("bin"), base.join("homes"));
+        for d in [&state, &bin, &homes] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let fake = |from: &str, name: &str, sidecar: &str| {
+            let exe = bin.join(name);
+            std::fs::copy(from, &exe).unwrap();
+            std::fs::write(format!("{}.{sidecar}", exe.display()), homes.to_string_lossy().as_bytes()).unwrap();
+            exe
+        };
+        let (codex, claude) = (fake(FAKE_CODEX, "codex.exe", "codex-home"), fake(FAKE_CLAUDE, "claude.exe", "claude-dir"));
+        World { _dir: dir, state, codex, claude, homes }
+    }
+
+    async fn start(&self) -> (Child, Client) {
+        let mut child = Command::new(EXE)
+            .arg("run")
+            .env("KAAVA_STATE_DIR", &self.state)
+            .env("KAAVA_TEST", "1")
+            .env("KAAVA_CODEX_PATH", &self.codex)
+            .env("KAAVA_CODEX_HOME", &self.homes)
+            .env("KAAVA_CLAUDE_PATH", &self.claude)
+            .env("KAAVA_CLAUDE_CONFIG_DIR", &self.homes)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        guard::started(&self.state, child.id());
+        let deadline = Instant::now() + START;
+        let ep: Endpoint = loop {
+            if let Some(ep) = endpoint::read_live(&self.state)
+                && ep.pid == child.id()
+            {
+                break ep;
+            }
+            assert!(child.try_wait().unwrap().is_none(), "the supervisor exited at start");
+            assert!(Instant::now() < deadline, "no endpoint within {START:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut c = Client::connect_raw(ep.port).await;
+        c.send(&ClientMsg::Hello { token: ep.token.clone(), role: None }).await;
+        match c.next().await {
+            Frame::Msg(ServerMsg::Welcome { features, .. }) => assert!(features.iter().any(|f| f == FEATURE_TASK), "{features:?}"),
+            other => panic!("expected welcome, got {other:?}"),
+        }
+        c.send(&ClientMsg::LoadState { client: "desktop".into() }).await;
+        c.expect(|m| matches!(m, ServerMsg::State { .. })).await;
+        (child, c)
+    }
+
+    async fn stop(&self, mut child: Child) {
+        let out = Command::new(EXE).arg("stop").env("KAAVA_STATE_DIR", &self.state).env("KAAVA_TEST", "1").stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success());
+        let deadline = Instant::now() + START;
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the supervisor did not exit");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The copies there are, whatever project they are of.
+    fn copies(&self) -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        for p in std::fs::read_dir(self.state.join("copies")).into_iter().flatten().flatten().filter(|p| p.file_name() != ".tmp") {
+            v.extend(std::fs::read_dir(p.path()).unwrap().flatten().map(|e| e.path()));
+        }
+        v
+    }
+}
+
+fn spawn(agent: &str, cwd: &Path, text: &str) -> ClientMsg {
+    ClientMsg::SpawnTask { agent: agent.into(), cwd: cwd.to_string_lossy().into_owned(), cols: 200, rows: 30, text: text.into() }
+}
+
+/// `spawned`, then at once `task_started` for that session.
+async fn started(c: &mut Client) -> (SessionInfo, TaskCopy) {
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::TaskStarted { .. })).await else { panic!("task_started before spawned") };
+    let ServerMsg::TaskStarted { session_id, task } = c.expect(|m| matches!(m, ServerMsg::TaskStarted { .. })).await else { unreachable!() };
+    assert_eq!(session_id, session.session_id);
+    (session, task)
+}
+
+async fn look(c: &mut Client, copy: &str) -> TaskChanges {
+    c.send(&ClientMsg::TaskLook { copy: copy.into(), diff: true }).await;
+    let ServerMsg::TaskLooked { copy: of, changes, why, gone } = c.expect(|m| matches!(m, ServerMsg::TaskLooked { .. })).await else { unreachable!() };
+    assert_eq!((of.as_str(), gone), (copy, false), "{why:?}");
+    *changes.unwrap_or_else(|| panic!("{why:?}"))
+}
+
+async fn bring(c: &mut Client, copy: &str, tree: &str) -> TaskBrought {
+    c.send(&ClientMsg::TaskBring { copy: copy.into(), tree: tree.into() }).await;
+    let ServerMsg::TaskBrought { copy: of, brought } = c.expect(|m| matches!(m, ServerMsg::TaskBrought { .. })).await else { unreachable!() };
+    assert_eq!(of, copy);
+    brought
+}
+
+async fn remove(c: &mut Client, copy: &str, lose: bool) -> (Option<String>, bool) {
+    c.send(&ClientMsg::TaskRemove { copy: copy.into(), lose }).await;
+    let ServerMsg::TaskRemoved { why, unbrought, .. } = c.expect(|m| matches!(m, ServerMsg::TaskRemoved { .. })).await else { unreachable!() };
+    (why, unbrought)
+}
+
+async fn typed(c: &mut Client, s: &SessionInfo, line: &str, says: &str) {
+    c.send(&ClientMsg::Input { session_id: s.session_id, data: format!("{line}\r") }).await;
+    c.output_until(s.session_id, says).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_worked_on_in_its_copy_and_comes_back_on_the_users_click() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let r = Repo::new(&[("src/a.txt", b"one\ntwo\n"), ("b.txt", b"b\n")]);
+    r.git(&["config", "core.autocrlf", "false"]);
+    r.write("b.txt", b"uncommitted\n");
+    let (head, index) = (r.head(), std::fs::read(r.git_dir().join("index")).unwrap());
+    let (child, mut c) = w.start().await;
+
+    // Started in the copy, in the folder the user was in, the task its whole first message.
+    c.send(&spawn("codex", &r.path.join("src"), "Fix the \"lint\".\nThen stop.")).await;
+    let (s, task) = started(&mut c).await;
+    let copy = PathBuf::from(&task.copy);
+    assert_eq!((task.branch.as_str(), Path::new(&task.from), w.copies()), ("kaava/fix-the-lint-then-stop", r.path.as_path(), vec![copy.clone()]));
+    assert_eq!((s.agent.as_deref(), s.cwd.as_deref()), (Some("codex"), Some(copy.join("src").to_string_lossy().as_ref())));
+    assert_eq!(std::fs::read(copy.join("b.txt")).unwrap(), b"uncommitted\n");
+    c.attach(s.session_id).await;
+    c.output_until(s.session_id, r#"fake-codex argv: ["Fix the \"lint\".\nThen stop."]"#).await;
+    assert!(look(&mut c, &task.copy).await.files.is_empty());
+
+    // Written there, not in the project; then brought in, seen no more.
+    typed(&mut c, &s, r"write a.txt|one\nTWO\n", "fake-codex wrote a.txt").await;
+    typed(&mut c, &s, r"write new/n.txt|new\n", "fake-codex wrote new/n.txt").await;
+    typed(&mut c, &s, r"write tmp.txt|x", "fake-codex wrote tmp.txt").await;
+    typed(&mut c, &s, "delete tmp.txt", "fake-codex deleted tmp.txt").await;
+    let l = look(&mut c, &task.copy).await;
+    assert_eq!(l.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["src/a.txt", "src/new/n.txt"]);
+    assert!(l.diff.as_deref().unwrap().contains("-two\n+TWO\n"), "{l:?}");
+    assert_eq!(std::fs::read(r.path.join("src/a.txt")).unwrap(), b"one\ntwo\n", "not before the click");
+    assert_eq!(bring(&mut c, &task.copy, &l.tree).await, TaskBrought::Done { files: 2 });
+    assert_eq!(std::fs::read(r.path.join("src/a.txt")).unwrap(), b"one\nTWO\n");
+    assert_eq!(std::fs::read(r.path.join("src/new/n.txt")).unwrap(), b"new\n");
+    assert!(look(&mut c, &task.copy).await.files.is_empty());
+
+    // Both change one line: nothing at all is written.
+    typed(&mut c, &s, r"write a.txt|one\nagent\n", "fake-codex wrote a.txt").await;
+    typed(&mut c, &s, r"write 0.txt|other\n", "fake-codex wrote 0.txt").await;
+    r.write("src/a.txt", b"one\nuser\n");
+    let l = look(&mut c, &task.copy).await;
+    assert_eq!(bring(&mut c, &task.copy, &l.tree).await, TaskBrought::Conflict { files: vec!["src/a.txt".into()] });
+    assert_eq!(std::fs::read(r.path.join("src/a.txt")).unwrap(), b"one\nuser\n");
+    assert!(!r.path.join("src/0.txt").exists());
+    typed(&mut c, &s, r"write 0.txt|moved on\n", "fake-codex wrote 0.txt").await;
+    assert_eq!(bring(&mut c, &task.copy, &l.tree).await, TaskBrought::Changed);
+    assert_eq!((r.head(), std::fs::read(r.git_dir().join("index")).unwrap()), (head, index), "the project's commit and index");
+
+    // Not while its tab works in it, even told to lose.
+    let (why, unbrought) = remove(&mut c, &task.copy, true).await;
+    assert!(why.as_deref().unwrap().contains(&s.title) && !unbrought, "{why:?}");
+    // No folder but a copy, whatever is asked.
+    let (why, _) = remove(&mut c, &r.path.to_string_lossy(), true).await;
+    assert!(why.is_some() && r.path.join("b.txt").exists());
+
+    // An ordinary tab: restored after a restart, in the copy; which is still one.
+    let key = s.key.clone().unwrap();
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs: vec![TabRecord { position: 0, session_key: key.clone(), project: None }], layout: serde_json::json!({}) }).await;
+    c.send(&ClientMsg::Input { session_id: s.session_id, data: "exit\r".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == s.session_id)).await;
+    c.close().await;
+    w.stop(child).await;
+    let (child, mut c) = w.start().await;
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    let back = sessions.iter().find(|b| b.key.as_deref() == Some(key.as_str())).expect("the task's tab restored");
+    assert_eq!((back.agent.as_deref(), back.cwd.as_deref()), (Some("codex"), s.cwd.as_deref()));
+    c.send(&ClientMsg::ResumeCheck { session_id: back.session_id }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeReady { .. } | ServerMsg::ResumeRefused { .. })).await;
+    assert!(matches!(m, ServerMsg::ResumeReady { .. }), "{m:?}");
+
+    // Taken away: only told to lose what was not brought in.
+    let (why, unbrought) = remove(&mut c, &task.copy, false).await;
+    assert!(why.is_some() && unbrought && copy.exists());
+    assert_eq!(remove(&mut c, &task.copy, true).await, (None, false));
+    assert!(!copy.exists() && w.copies().is_empty());
+    assert_eq!(r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim(), "main");
+    c.send(&ClientMsg::TaskLook { copy: task.copy.clone(), diff: false }).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::TaskLooked { .. })).await;
+    assert!(matches!(m, ServerMsg::TaskLooked { gone: true, changes: None, .. }), "{m:?}");
+    c.close().await;
+    w.stop(child).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_takes_a_task_too_and_what_doesnt_start_leaves_nothing() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let r = Repo::new(&[("a.txt", b"a\n")]);
+    let (child, mut c) = w.start().await;
+
+    // Refused: no such agent, a flag for a task, no repository, a program that doesn't start.
+    let plain = w.homes.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    for (m, says) in [(spawn("gemini", &r.path, "x y"), "gemini"), (spawn("codex", &r.path, "--yolo"), "task"), (spawn("codex", &plain, "x y"), "Git repository")] {
+        c.send(&m).await;
+        let e = c.expect_error().await;
+        assert!(e.contains(says), "{e}");
+    }
+    let good = std::fs::read(&w.codex).unwrap();
+    std::fs::write(&w.codex, b"no program").unwrap();
+    c.send(&spawn("codex", &r.path, "never started")).await;
+    let e = c.expect_error().await;
+    assert!(!e.is_empty());
+    std::fs::write(&w.codex, good).unwrap();
+    assert_eq!(w.copies(), Vec::<PathBuf>::new(), "{e}");
+    assert_eq!(r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim(), "main");
+    assert_eq!(r.git(&["worktree", "list"]).lines().count(), 1);
+
+    // Claude, given one word that is one of its subcommands: a message all the same.
+    c.send(&spawn("claude", &r.path, "update")).await;
+    let (s, task) = started(&mut c).await;
+    assert_eq!((s.program, task.branch.as_str()), (Program::Claude, "kaava/update"));
+    c.attach(s.session_id).await;
+    c.output_until(s.session_id, r#"claude.exe", "update "]"#).await;
+    c.output_until(s.session_id, "fake-claude ready").await;
+    typed(&mut c, &s, r"write a.txt|b\nc\n", "fake-claude wrote a.txt").await;
+    typed(&mut c, &s, "write sub/x.txt|x", "fake-claude wrote sub/x.txt").await;
+    typed(&mut c, &s, "delete sub/x.txt", "fake-claude deleted sub/x.txt").await;
+    let l = look(&mut c, &task.copy).await;
+    assert_eq!((l.files.len(), l.files[0].path.as_str(), l.added, l.removed), (1, "a.txt", 2, 1));
+    assert_eq!(bring(&mut c, &task.copy, &l.tree).await, TaskBrought::Done { files: 1 });
+    c.send(&ClientMsg::Input { session_id: s.session_id, data: "exit\r".into() }).await;
+    c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == s.session_id)).await;
+    assert_eq!(remove(&mut c, &task.copy, false).await, (None, false));
+    c.close().await;
+    w.stop(child).await;
+}

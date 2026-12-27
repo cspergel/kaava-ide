@@ -1,8 +1,14 @@
 //! The one module that runs git (Phase 1 plan, Task 12; the repo-safety research, rec. 3), and
-//! only to read, but for one exception the user decided on 2026-11-29: New project's `git init`,
-//! on the user's click, only in the new, empty folder Kaava just made ([`init_new_project`], at
-//! the end; docs/plans/2026-11-29-new-project.md). A source test (`tests/parity_claude.rs`) fails
-//! on a git process started anywhere else, and `tests/project_create_source.rs` on any other write.
+//! only to read, but for two exceptions the user decided on:
+//! - 2026-11-29: New project's `git init`, on the user's click, only in the new, empty folder Kaava
+//!   just made ([`init_new_project`]; docs/plans/2026-11-29-new-project.md);
+//! - 2026-12-26: a task given to another agent works in its own copy, a git worktree Kaava makes and
+//!   takes away, and its changes go into the project's files on the user's click ([`TaskCall`], at the
+//!   end; `task_copy.rs`, its only caller). Nothing there commits, merges, fetches, pushes, stashes
+//!   or writes a config, nor touches the project's own index or its checked-out branch.
+//!
+//! A source test (`tests/parity_claude.rs`) fails on a git process started anywhere else, and
+//! `tests/project_create_source.rs` on any other write. What follows is about the reads ([`Call`]).
 //!
 //! Every call:
 //! - runs the real `git.exe`, found once from `git --exec-path`, never through a shell, with no
@@ -42,6 +48,7 @@ use std::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 /// A read Kaava may make.
@@ -473,8 +480,8 @@ pub fn argv(c: &Command) -> Vec<OsString> {
 
 // ---- New project's `git init` (docs/plans/2026-11-29-new-project.md) ----
 //
-// The ONE mutating git call Kaava makes, and the user's one exception to "Kaava's own code never
-// runs mutating git" (decided 2026-11-29): `git init`, exactly, on the user's click in the New
+// The first of the user's two exceptions to "Kaava's own code never runs mutating git" (decided
+// 2026-11-29; the other is a task's copy, below): `git init`, exactly, on the user's click in the New
 // project sheet, only in the new, empty folder Kaava has just made for that project
 // (`project_new::create`, which is its only caller: `tests/project_create_source.rs` holds that).
 // No `add`, no `commit`, no `config`, no hooks, no remote; never in a folder that existed before,
@@ -582,6 +589,274 @@ pub fn init_with(git: &Path, dir: &Path, env: impl IntoIterator<Item = (OsString
         return Err(InitError::Failed(if first.is_empty() { format!("git init failed ({status})") } else { first }));
     }
     only_dot_git(dir).map_err(InitError::Unexpected)
+}
+
+// ---- A task's own copy (kaava_ipc::task; approved by the user 2026-12-26) ----
+//
+// The second exception to "Kaava's own code never runs mutating git". What each call may write:
+// - `add`, `update-index`, `read-tree`, `write-tree`: an index of Kaava's own, never the project's
+//   (`GIT_INDEX_FILE`, which [`task_command`] refuses to do without), and the objects those files make;
+//   for the copy alone, `Fill` and `ToHead` its own index and files;
+// - `worktree add`: the copy and its new branch; `worktree remove`: the copy;
+// - `update-ref`: one ref a copy, `refs/kaava/<words>`, that keeps its base from being pruned, made and
+//   deleted with it; and the deletion of the branch made for it, at the commit it is seen at;
+// - `apply`: the project's files (with no index and no commit), on the user's click.
+// Each caller is in `task_copy.rs`, which holds what is run where (`tests/project_create_source.rs`).
+
+/// One git call of a task's copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCall<'a> {
+    /// Where the repository of a folder is: root, git folder, common git folder, and the folder's own
+    /// place under the root, a line each.
+    Where,
+    /// The commit checked out.
+    Head,
+    /// Every entry of the index: `<mode> <id> <stage>\t<path>`, NUL-ended.
+    Stages,
+    /// Files in no index and not ignored, NUL-ended (a repository inside it ends with `/`).
+    Untracked,
+    /// The index's files as they are on disk now, deletions too.
+    AddTracked,
+    /// The files named on standard input (NUL-ended) as they are on disk now.
+    AddPaths,
+    /// Entries for the index, on standard input: `<mode> <id>\t<path>`, NUL-ended (mode 0: none).
+    AddInfo,
+    WriteTree,
+    /// The index alone becomes `tree`.
+    ReadTree { tree: &'a str },
+    /// The copy's files and index become `tree`.
+    Fill { tree: &'a str },
+    /// The copy's index becomes `commit`'s, its files left as they are.
+    ToHead { commit: &'a str },
+    /// The copy at `path`, on new branch `branch` at `commit`, its files not written yet.
+    AddCopy { branch: &'a str, path: &'a Path, commit: &'a str },
+    /// The copy at `path` taken away.
+    RemoveCopy { path: &'a Path },
+    /// `tree` kept from git's housekeeping, for the copy whose branch is `branch`; and no more.
+    Keep { branch: &'a str, tree: &'a str },
+    Unkeep { branch: &'a str },
+    /// The branches `kaava` and `kaava/…`: `<ref> <commit> <where it is checked out>`, a line each.
+    Branches,
+    /// How many commits `branch` has beyond `base`.
+    Beyond { base: &'a str, branch: &'a str },
+    /// Branch `branch` deleted, if it is still at `at`.
+    DropBranch { branch: &'a str, at: &'a str },
+    /// What changed between two trees: raw entries (no renames), names and kinds, line counts, the
+    /// text to show, and the patch to apply (binary files whole).
+    Raw { from: &'a str, to: &'a str },
+    Names { from: &'a str, to: &'a str },
+    Counts { from: &'a str, to: &'a str },
+    Text { from: &'a str, to: &'a str },
+    Patch { from: &'a str, to: &'a str },
+    /// Whether the patch on standard input applies whole, to the files alone. Writes nothing.
+    ApplyCheck,
+    /// The patch on standard input applied to the files alone.
+    Apply,
+}
+
+/// The ref that keeps the base tree of the copy whose branch is `kaava/<words>`: under no name git
+/// lists as a branch or a tag. (A ref of the copy's worktree alone would not do: `git gc` in the project
+/// reads no other worktree's refs but its `HEAD`.)
+fn task_keep(branch: &str) -> String {
+    format!("refs/{branch}")
+}
+
+/// What every call of a task's copy gets besides [`SAFE`]: no hook (a folder that can't be one), no
+/// other cache or index format written, no surprise from the user's settings for `apply` and `add`,
+/// paths as they are, and long ones.
+pub const TASK_SAFE: [&str; 20] = [
+    "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false", "-c", "submodule.recurse=false", "-c", "core.safecrlf=false",
+    "-c", "apply.whitespace=nowarn", "-c", "apply.ignoreWhitespace=no", "-c", "core.quotePath=false", "-c", "core.longpaths=true", "-c", "diff.suppressBlankEmpty=false",
+];
+
+/// Whether `b` is a branch Kaava makes for a task: `kaava/` and plain lower-case words.
+pub fn task_branch(b: &str) -> bool {
+    b.strip_prefix("kaava/").is_some_and(|w| !w.is_empty() && !w.starts_with('-') && w.len() <= 40 && w.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+}
+
+/// Whether `id` is a full object id.
+pub fn object_id(id: &str) -> bool {
+    (id.len() == 40 || id.len() == 64) && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+impl TaskCall<'_> {
+    /// Its subcommand and arguments; `None` for an id, a branch or a folder that is not plainly one.
+    fn args(&self) -> Option<Vec<OsString>> {
+        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
+        let diff = |how: &[&str], from: &str, to: &str| {
+            (object_id(from) && object_id(to)).then(|| words(&[&["diff-tree", "-r", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative"], how, &[from, to, "--"]].concat()))
+        };
+        Some(match *self {
+            Self::Where => words(&["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "--show-prefix"]),
+            Self::Head => words(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]),
+            Self::Stages => words(&["ls-files", "--stage", "-z"]),
+            Self::Untracked => words(&["ls-files", "--others", "--exclude-standard", "-z"]),
+            Self::AddTracked => words(&["add", "-u"]),
+            Self::AddPaths => words(&["update-index", "--add", "--remove", "-z", "--stdin"]),
+            Self::AddInfo => words(&["update-index", "-z", "--index-info"]),
+            Self::WriteTree => words(&["write-tree"]),
+            Self::ReadTree { tree } if object_id(tree) => words(&["read-tree", tree]),
+            Self::Fill { tree } if object_id(tree) => words(&["read-tree", "--reset", "-u", tree]),
+            Self::ToHead { commit } if object_id(commit) => words(&["read-tree", "-m", commit]),
+            Self::AddCopy { branch, path, commit } if task_branch(branch) && path.is_absolute() && object_id(commit) => {
+                let mut a = words(&["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", branch]);
+                a.extend([path.into(), commit.into()]);
+                a
+            }
+            Self::RemoveCopy { path } if path.is_absolute() => {
+                let mut a = words(&["worktree", "remove", "--force"]);
+                a.push(path.into());
+                a
+            }
+            Self::Keep { branch, tree } if task_branch(branch) && object_id(tree) => words(&["update-ref", &task_keep(branch), tree]),
+            Self::Unkeep { branch } if task_branch(branch) => words(&["update-ref", "-d", &task_keep(branch)]),
+            Self::Branches => words(&["for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", "refs/heads/kaava"]),
+            Self::Beyond { base, branch } if object_id(base) && task_branch(branch) => words(&["rev-list", "--count", &format!("{base}..refs/heads/{branch}"), "--"]),
+            Self::DropBranch { branch, at } if task_branch(branch) && object_id(at) => words(&["update-ref", "-d", &format!("refs/heads/{branch}"), at]),
+            Self::Raw { from, to } => diff(&["--raw", "--no-abbrev", "--no-renames", "-z"], from, to)?,
+            Self::Names { from, to } => diff(&["--name-status", "-M", "-z"], from, to)?,
+            Self::Counts { from, to } => diff(&["--numstat", "-M", "-z"], from, to)?,
+            Self::Text { from, to } => diff(&["-p", "-M"], from, to)?,
+            Self::Patch { from, to } => diff(&["-p", "-M", "--binary", "--full-index"], from, to)?,
+            Self::ApplyCheck => words(&["apply", "--check", "-"]),
+            Self::Apply => words(&["apply", "-"]),
+            _ => return None,
+        })
+    }
+
+    /// It writes an index, so it must be told one of Kaava's own.
+    fn needs_index(&self) -> bool {
+        matches!(self, Self::AddTracked | Self::AddPaths | Self::AddInfo | Self::WriteTree | Self::ReadTree { .. })
+    }
+
+    /// It writes the copy's own files or index, so it must be told the copy's git folder: never the
+    /// project's.
+    fn needs_copy(&self) -> bool {
+        matches!(self, Self::Fill { .. } | Self::ToHead { .. })
+    }
+
+    fn takes_input(&self) -> bool {
+        matches!(self, Self::AddPaths | Self::AddInfo | Self::ApplyCheck | Self::Apply)
+    }
+
+    /// How long it may take: it reads or writes every file of a project, or it doesn't.
+    fn limit(&self) -> Duration {
+        match self {
+            Self::Where | Self::Head | Self::Keep { .. } | Self::Unkeep { .. } | Self::Branches | Self::Beyond { .. } | Self::DropBranch { .. } => Duration::from_secs(30),
+            _ => Duration::from_secs(300),
+        }
+    }
+}
+
+/// Where a [`TaskCall`] runs: in folder `dir`; for a copy, with its own git folder named (its `.git`
+/// file, which the agent there could have changed, is not read); with an index of Kaava's own.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskAt<'a> {
+    pub dir: &'a Path,
+    pub git_dir: Option<&'a Path>,
+    pub index: Option<&'a Path>,
+}
+
+/// The command for `call` (the seam the tests look at), with `git` the program and `env` the
+/// environment it would inherit: that, with every `GIT_*` variable removed but those set here. `None`
+/// if the call is refused.
+pub fn task_command(git: &Path, at: TaskAt<'_>, call: &TaskCall<'_>, env: impl IntoIterator<Item = (OsString, OsString)>) -> Option<Command> {
+    if (call.needs_index() && at.index.is_none()) || (call.needs_copy() && at.git_dir.is_none()) {
+        return None;
+    }
+    let args = call.args()?;
+    let mut c = Command::new(git);
+    c.args(SAFE).args(TASK_SAFE).args(args).current_dir(at.dir);
+    c.env_clear().envs(env.into_iter().filter(|(k, _)| !is_git_var(k) && !k.eq_ignore_ascii_case("LANGUAGE")));
+    // Nothing is fetched for a repository that holds only part of its objects; what git says is read,
+    // so it says it in English.
+    c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1").env("LC_ALL", "C");
+    if let Some(d) = at.git_dir {
+        c.env("GIT_DIR", d).env("GIT_WORK_TREE", at.dir);
+    }
+    if let Some(i) = at.index {
+        c.env("GIT_INDEX_FILE", i);
+    }
+    c.stdin(if call.takes_input() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.creation_flags(CREATE_NO_WINDOW);
+    Some(c)
+}
+
+/// What a [`TaskCall`] did.
+#[derive(Debug, Default)]
+pub struct TaskOut {
+    pub ok: bool,
+    pub out: Vec<u8>,
+    pub err: String,
+}
+
+impl TaskOut {
+    /// Its first line of complaint.
+    pub fn why(&self) -> String {
+        let l = self.err.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("warning:")).unwrap_or("it said nothing");
+        l.trim_start_matches("fatal: ").trim_start_matches("error: ").chars().take(300).collect()
+    }
+}
+
+/// Runs `call`, with `input` on its standard input, killed after its time. At most `most` bytes of its
+/// output are read: past that it is stopped, and what it wrote is `ok`. `Err`: it did not run whole.
+pub fn task_run(at: TaskAt<'_>, call: &TaskCall<'_>, input: Vec<u8>, most: usize) -> Result<TaskOut, String> {
+    use std::{io::Read, sync::mpsc};
+    let git = git_exe().ok_or("Git isn't installed on this PC, or isn't in the PATH")?;
+    let mut cmd = task_command(git, at, call, std::env::vars_os()).ok_or("Kaava refused to run that")?;
+    let mut child = cmd.spawn().map_err(|e| format!("Git didn't start: {e}"))?;
+    SPAWNS.fetch_add(1, Ordering::Relaxed);
+    let until = std::time::Instant::now() + call.limit();
+    // Each pipe on its own thread: a git waiting on one of them never waits for ever. A thread whose
+    // pipe a program of git's (a filter) still holds after the end is left behind, not waited for.
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || stdin.write_all(&input));
+    }
+    let (out_tx, out_rx) = mpsc::channel();
+    let (err_tx, err_rx) = mpsc::channel();
+    let (mut out, mut err) = (child.stdout.take().ok_or("no output")?, child.stderr.take().ok_or("no output")?);
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let r = (&mut out).take(most as u64).read_to_end(&mut v);
+        // Dropped only after it is sent: a git still writing is stopped by the kill below.
+        let _ = out_tx.send(r.map(|_| v));
+    });
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = (&mut err).take(1 << 20).read_to_end(&mut v);
+        let _ = std::io::copy(&mut err, &mut std::io::sink());
+        let _ = err_tx.send(v);
+    });
+    let mut stop = |why: &str| {
+        let _ = child.kill();
+        let _ = child.wait();
+        why.to_owned()
+    };
+    let left = || until.saturating_duration_since(std::time::Instant::now());
+    let read = out_rx.recv_timeout(left());
+    let out = match read {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(stop(&format!("Git's answer can't be read: {e}"))),
+        Err(_) => return Err(stop("Git took too long and was stopped")),
+    };
+    if out.len() >= most {
+        stop("");
+        return Ok(TaskOut { ok: true, out, err: String::new() });
+    }
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if !left().is_zero() => std::thread::sleep(Duration::from_millis(3)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Git took too long and was stopped".into());
+            }
+            Err(e) => return Err(format!("Git: {e}")),
+        }
+    };
+    let err = err_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    Ok(TaskOut { ok: status.success(), out, err: String::from_utf8_lossy(&err).into_owned() })
 }
 
 #[cfg(test)]
@@ -903,5 +1178,74 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         p.set_readonly(false);
         std::fs::set_permissions(&log, p).unwrap();
+    }
+
+    // ---- A task's own copy ----
+
+    fn task_all<'a>(path: &'a Path) -> Vec<TaskCall<'a>> {
+        let (from, to, tree, commit) = (SHA, SHA, SHA, SHA);
+        let branch = "kaava/fix-lint";
+        vec![
+            TaskCall::Where, TaskCall::Head, TaskCall::Stages, TaskCall::Untracked, TaskCall::AddTracked, TaskCall::AddPaths, TaskCall::AddInfo, TaskCall::WriteTree,
+            TaskCall::ReadTree { tree }, TaskCall::Fill { tree }, TaskCall::ToHead { commit }, TaskCall::AddCopy { branch, path, commit }, TaskCall::RemoveCopy { path }, TaskCall::Keep { branch, tree }, TaskCall::Unkeep { branch },
+            TaskCall::Branches, TaskCall::Beyond { base: SHA, branch }, TaskCall::DropBranch { branch, at: SHA }, TaskCall::Raw { from, to }, TaskCall::Names { from, to }, TaskCall::Counts { from, to },
+            TaskCall::Text { from, to }, TaskCall::Patch { from, to }, TaskCall::ApplyCheck, TaskCall::Apply,
+        ]
+    }
+
+    /// Every call: the safe flags, no hook, no `GIT_*` of the environment's, no prompt, no fetch; its
+    /// subcommand one of these, and none of the flags that would commit, half-apply or touch an index
+    /// that is not Kaava's.
+    #[test]
+    fn a_tasks_calls_are_held_to_their_list() {
+        let (copy, index) = (Path::new(r"C:\k\copies\app-1\fix"), Path::new(r"C:\k\tmp\index"));
+        let env = || [("PATH", "p"), ("GIT_DIR", "evil"), ("git_index_file", "evil"), ("GIT_CONFIG_COUNT", "1"), ("LANGUAGE", "de")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        for call in task_all(copy) {
+            let at = TaskAt { dir: Path::new(r"C:\repo"), git_dir: Some(Path::new(r"C:\g")), index: Some(index) };
+            let c = task_command(Path::new("git"), at, &call, env()).expect("allowed");
+            let args: Vec<String> = argv(&c).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args[..7], SAFE, "{call:?}");
+            assert_eq!(args[7..27], TASK_SAFE, "{call:?}");
+            let rest: Vec<&str> = args[27..].iter().map(String::as_str).collect();
+            assert!(["rev-parse", "ls-files", "add", "update-index", "write-tree", "read-tree", "worktree", "update-ref", "for-each-ref", "rev-list", "diff-tree", "apply"].contains(&rest[0]), "{rest:?}");
+            for never in ["--3way", "-3", "--reject", "--index", "--cached", "--unsafe-paths", "-A", "commit", "merge", "--textconv", "--ext-diff"] {
+                assert!(!rest.contains(&never), "{rest:?}");
+            }
+            let envs: std::collections::BTreeMap<String, String> = c.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect();
+            let names: Vec<&str> = envs.keys().map(String::as_str).collect();
+            assert_eq!(names, ["GIT_DIR", "GIT_INDEX_FILE", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_WORK_TREE", "LC_ALL", "PATH"], "{call:?}");
+            assert_eq!((envs["GIT_DIR"].as_str(), envs["GIT_WORK_TREE"].as_str()), (r"C:\g", r"C:\repo"));
+            assert_eq!(envs["GIT_INDEX_FILE"], index.to_string_lossy());
+            // Without an index of Kaava's own, what writes one is refused.
+            let bare = TaskAt { index: None, ..at };
+            assert_eq!(task_command(Path::new("git"), bare, &call, env()).is_none(), matches!(rest[0], "add" | "update-index" | "write-tree") || matches!(call, TaskCall::ReadTree { .. }), "{call:?}");
+            // What writes a copy's files or index is refused where no copy's git folder is named.
+            let project = TaskAt { git_dir: None, ..at };
+            assert_eq!(task_command(Path::new("git"), project, &call, env()).is_none(), matches!(call, TaskCall::Fill { .. } | TaskCall::ToHead { .. }), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_call_refuses_what_is_no_id_branch_or_folder() {
+        let at = TaskAt { dir: Path::new("."), git_dir: Some(Path::new("g")), index: Some(Path::new("i")) };
+        let no = |c: TaskCall<'_>| assert!(task_command(Path::new("git"), at, &c, []).is_none(), "{c:?}");
+        for bad in ["", "HEAD", "--exec=x", &SHA[..39]] {
+            no(TaskCall::ReadTree { tree: bad });
+            no(TaskCall::Fill { tree: bad });
+            no(TaskCall::ToHead { commit: bad });
+            no(TaskCall::Keep { branch: "kaava/x", tree: bad });
+            no(TaskCall::Patch { from: SHA, to: bad });
+            no(TaskCall::Names { from: bad, to: SHA });
+            no(TaskCall::DropBranch { branch: "kaava/x", at: bad });
+        }
+        for bad in ["main", "kaava/", "kaava/-x", "kaava/a/../b", "kaava/a b", "refs/heads/kaava/x", "--force"] {
+            no(TaskCall::DropBranch { branch: bad, at: SHA });
+            no(TaskCall::Beyond { base: SHA, branch: bad });
+            no(TaskCall::Keep { branch: bad, tree: SHA });
+            no(TaskCall::Unkeep { branch: bad });
+            no(TaskCall::AddCopy { branch: bad, path: Path::new(r"C:\k\x"), commit: SHA });
+        }
+        no(TaskCall::RemoveCopy { path: Path::new("--force") });
+        no(TaskCall::AddCopy { branch: "kaava/x", path: Path::new("x"), commit: SHA });
     }
 }

@@ -101,6 +101,10 @@ impl Adapter for Claude {
     fn review_args(&self, ask: &str) -> Option<Vec<String>> {
         Some(super::review::args(ask))
     }
+
+    fn task_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(vec![crate::agents::first_message(ask)])
+    }
 }
 
 /// The phase settled signals say: working while the title starts with a spinner glyph (anything

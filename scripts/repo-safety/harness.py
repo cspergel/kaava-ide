@@ -50,7 +50,7 @@ def cmd_list(_args) -> int:
         ("S1p", "PASS/FAIL", "porcelain `git --no-optional-locks diff --stat` leaves .git alone (it doesn't: use diff-index)"),
         ("S1w", "static", "the wrapper's flags and no porcelain diff, once git.rs exists"),
         ("S1c", "static", "every git.rs `Call` is an S1 read path with all its arguments (or exempt, with what covers it)"),
-        ("S1i", "static", "the wrapper's one write is New project's `git init` (INIT_ARGS, decided 2026-11-29), called only from project_new.rs"),
+        ("S1i", "static", "the wrapper's writes are New project's `git init` (INIT_ARGS, decided 2026-11-29), called only from project_new.rs, and a task's copy's (TaskCall, approved 2026-12-26)"),
         ("S2", "PASS/FAIL", "hash bracket of the global/system/sandbox git config; S2s: static half"),
         ("S3a", "static", "git spawned only by the wrapper module"),
         ("S4d/S4f", "PASS/FAIL", "reparse-point detector; the junction fixture reproduces GfW #6545"),

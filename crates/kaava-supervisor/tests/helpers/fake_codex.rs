@@ -17,7 +17,10 @@
 //!   (the folder's name), `tool <command>` (an `exec_command` call and its output), `new` (`/new`: a
 //!   new session, its rollout at its next prompt), `answer <text>` (its turn's last answer,
 //!   `|` a line break, the turn over), `exit` (exits 0). A first message on its command line (after
-//!   `--sandbox …`) starts a turn at once, as Codex's does.
+//!   `--sandbox …`, or alone, a task's) starts a turn at once, as Codex's does.
+//! - **It changes files** on `write <path>|<text>` (a file in its own folder, its folders made; `\n`
+//!   in the text is a line break: `fake-codex wrote <path>`) and `delete <path>` (`fake-codex deleted
+//!   <path>`), as an agent at work does.
 //! - **Its own state report**, as Codex CLI 0.179 sends it (recorded H-P1, 2026-12-20): OSC 7501
 //!   `state=idle:app=codex` at start and at `idle`, `working` at `busy`, `blocked` (`kind=permission`)
 //!   at `approve`, and `state=clear` as it exits.
@@ -113,10 +116,13 @@ fn main() {
     println!("fake-codex ready {}", s.id);
     title(&folder);
     report("state=idle:app=codex");
-    // A first message (a review's): its turn starts at once, as Codex's own `[PROMPT]` does.
-    if let [flag, _, _, _, ask] = args.as_slice()
-        && flag == "--sandbox"
-    {
+    // A first message (a review's, a task's): its turn starts at once, as Codex's own `[PROMPT]` does.
+    let first = match args.as_slice() {
+        [flag, _, _, _, ask] if flag == "--sandbox" => Some(ask),
+        [ask] if ask != "resume" && !ask.starts_with('-') => Some(ask),
+        _ => None,
+    };
+    if let Some(ask) = first {
         let path = rollout(&home, &cwd, &mut s);
         append(&path, &format!(r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"user_message","message":{},"local_images":[],"text_elements":[]}}}}"#, iso(now_ms()), json(ask)));
         title(&format!("\u{280b} {folder}"));
@@ -146,6 +152,17 @@ fn main() {
                 let args = serde_json::json!({ "cmd": rest }).to_string();
                 append(&path, &format!(r#"{{"timestamp":"{}","type":"response_item","payload":{{"type":"function_call","name":"exec_command","arguments":{},"call_id":"call_{}"}}}}"#, iso(now_ms()), json(&args), now_ms()));
                 println!("fake-codex tool {rest}");
+            }
+            "write" => {
+                let (path, text) = rest.split_once('|').unwrap_or((rest, ""));
+                let file = cwd.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, text.replace("\\n", "\n")).unwrap();
+                println!("fake-codex wrote {path}");
+            }
+            "delete" => {
+                std::fs::remove_file(cwd.join(rest)).unwrap();
+                println!("fake-codex deleted {rest}");
             }
             "busy" => {
                 title(&format!("\u{280b} {folder}"));

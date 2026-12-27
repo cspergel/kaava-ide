@@ -553,18 +553,22 @@ GIT_WRITES = ["init", "add", "commit", "config", "push", "fetch", "pull", "merge
 # The allow-list, narrowly: one word, the one line it may be on, and why (the user's decision).
 S1I_ALLOWED = {"init": ("pub const INIT_ARGS", "New project's `git init` in the new, empty folder Kaava just made, "
                                                  "on the user's click (decided 2026-11-29)")}
+# A task's own copy (approved 2026-12-26): these words, only inside `impl TaskCall` (TaskCall::args).
+# Who may call them is held by tests/project_create_source.rs.
+S1I_TASK_WORDS = {"add", "update-index", "write-tree", "read-tree", "worktree", "update-ref", "apply"}
 INIT_CALLER = ("crates/kaava-supervisor/src/project_new.rs", "create")
 
 
 def s1_init(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
     crit = ("The wrapper names no git subcommand that writes, except \"init\" as INIT_ARGS (decided 2026-11-29: New project's "
-            "git init, only in the folder Kaava just made); init_new_project is called only from project_new.rs `create`")
+            "git init, only in the folder Kaava just made) and a task's copy's in TaskCall (approved 2026-12-26); init_new_project is called only from project_new.rs `create`")
     p = root / wrapper
     if not p.exists():
-        return Result("S1i", "git init is the only write, and only for New project (static)", "SKIP", crit, needs=wrapper)
+        return Result("S1i", "The only writes: New project's git init, and a task's copy's (static)", "SKIP", crit, needs=wrapper)
     code, _ = rust_scan(p.read_text(encoding="utf-8", errors="replace"))
     code = re.sub(r'\.join\("[^"]*"\)', "", code)
     problems, allowed = [], []
+    task = re.search(r"\nimpl TaskCall<'_> \{.*?\n    \}\n", code, re.S)
     for m in re.finditer(r'"([^"\n]*)"', code):
         word = m.group(1).strip()
         first = word.split()[0] if word else ""
@@ -575,6 +579,8 @@ def s1_init(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
         before = code[code.rfind("\n", 0, m.start()) + 1:m.start()]
         if where and before.lstrip().startswith(where):
             allowed.append(f"{wrapper}:{line}: \"{word}\" ({why})")
+        elif task and task.start() < m.start() < task.end() and word in S1I_TASK_WORDS:
+            continue
         else:
             problems.append(f"{wrapper}:{line}: \"{word}\" names a git subcommand that writes")
     callers = []
@@ -589,5 +595,5 @@ def s1_init(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
     if not allowed:
         problems.append("no INIT_ARGS \"init\" found: has the wrapper's git init moved?")
     details = problems + allowed + [f"init_new_project called from: {', '.join(f'{r} {f}' for r, f in callers) or 'nowhere'}"]
-    return Result("S1i", "git init is the only write, and only for New project (static)", "PASS" if not problems else "FAIL", crit,
+    return Result("S1i", "The only writes: New project's git init, and a task's copy's (static)", "PASS" if not problems else "FAIL", crit,
                   details=details, numbers={"problems": len(problems)})

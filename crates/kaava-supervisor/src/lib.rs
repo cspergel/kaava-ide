@@ -76,6 +76,8 @@ pub mod server;
 pub mod session;
 pub mod signals;
 pub mod state;
+// A task given to another agent in its own copy of the project (approved 2026-12-26).
+pub mod task_copy;
 pub mod timeline;
 pub mod usage;
 pub mod vt;
