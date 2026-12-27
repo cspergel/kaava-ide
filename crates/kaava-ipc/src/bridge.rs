@@ -207,6 +207,11 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::SpawnAgent { .. }
         // A helper started for a tab: the PC's alone.
         | M::SpawnReview { .. }
+        // A task in its own copy, and what comes of it: the PC's alone.
+        | M::SpawnTask { .. }
+        | M::TaskLook { .. }
+        | M::TaskBring { .. }
+        | M::TaskRemove { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }

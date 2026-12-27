@@ -1,0 +1,58 @@
+//! The task messages' contract ([`kaava_ipc::FEATURE_TASK`]): each entry of `fixtures/task_msgs.json`
+//! parses to exactly the value here, and that value serializes to exactly the entry.
+use kaava_ipc::{ClientMsg, ServerMsg, TaskBrought, TaskChanges, TaskCopy, TaskFile, TaskFileKind};
+use serde_json::Value;
+
+const COPY: &str = r"C:\Copies\Shop\add-a-test";
+
+fn client(name: &str) -> ClientMsg {
+    let copy = || COPY.to_string();
+    match name {
+        "spawn_task" => ClientMsg::SpawnTask { agent: "codex".into(), cwd: r"C:\Work\Shop".into(), cols: 60, rows: 30, text: "Add a test.".into() },
+        "task_look" => ClientMsg::TaskLook { copy: copy(), diff: false },
+        "task_look_diff" => ClientMsg::TaskLook { copy: copy(), diff: true },
+        "task_bring" => ClientMsg::TaskBring { copy: copy(), tree: "1f0c".into() },
+        "task_remove" => ClientMsg::TaskRemove { copy: copy(), lose: false },
+        "task_remove_lose" => ClientMsg::TaskRemove { copy: copy(), lose: true },
+        other => panic!("fixture entry {other:?} has no expected value"),
+    }
+}
+
+fn server(name: &str) -> ServerMsg {
+    let copy = || COPY.to_string();
+    let brought = |brought| ServerMsg::TaskBrought { copy: copy(), brought };
+    match name {
+        "task_started" => ServerMsg::TaskStarted { session_id: 4, task: TaskCopy { copy: copy(), branch: "kaava/add-a-test".into(), from: r"C:\Work\Shop".into(), left_out: vec!["big.bin".into()] } },
+        "task_looked" => {
+            let files = vec![
+                TaskFile { path: "src/a.rs".into(), added: Some(3), removed: Some(1), ..Default::default() },
+                TaskFile { path: "new.png".into(), kind: TaskFileKind::New, ..Default::default() },
+                TaskFile { path: "b.rs".into(), old_path: Some("a.rs".into()), added: Some(0), removed: Some(0), kind: TaskFileKind::Renamed },
+            ];
+            let changes = TaskChanges { tree: "1f0c".into(), files, more: 2, added: 3, removed: 1, diff: Some("diff --git a/src/a.rs b/src/a.rs\n".into()), diff_cut: true };
+            ServerMsg::TaskLooked { copy: copy(), changes: Some(Box::new(changes)), why: None, gone: false }
+        }
+        "task_looked_gone" => ServerMsg::TaskLooked { copy: copy(), changes: None, why: Some("The copy is gone.".into()), gone: true },
+        "task_brought" => brought(TaskBrought::Done { files: 3 }),
+        "task_brought_conflict" => brought(TaskBrought::Conflict { files: vec!["src/a.rs".into()] }),
+        "task_brought_changed" => brought(TaskBrought::Changed),
+        "task_removed" => ServerMsg::TaskRemoved { copy: copy(), why: None, unbrought: false },
+        "task_removed_not" => ServerMsg::TaskRemoved { copy: copy(), why: Some("It has changes you haven't brought in.".into()), unbrought: true },
+        other => panic!("fixture entry {other:?} has no expected value"),
+    }
+}
+
+#[test]
+fn every_entry_parses_to_its_value_and_back() {
+    let raw: Value = serde_json::from_str(include_str!("../fixtures/task_msgs.json")).unwrap();
+    let side = |s: &str| raw[s].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_owned(), e["json"].clone())).collect::<Vec<_>>();
+    assert_eq!((side("client").len(), side("server").len()), (6, 8));
+    for (name, json) in side("client") {
+        assert_eq!(serde_json::from_value::<ClientMsg>(json.clone()).unwrap(), client(&name), "{name}");
+        assert_eq!(serde_json::to_value(client(&name)).unwrap(), json, "{name}");
+    }
+    for (name, json) in side("server") {
+        assert_eq!(serde_json::from_value::<ServerMsg>(json.clone()).unwrap(), server(&name), "{name}");
+        assert_eq!(serde_json::to_value(server(&name)).unwrap(), json, "{name}");
+    }
+}

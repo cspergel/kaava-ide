@@ -69,6 +69,9 @@ pub mod binders;
 pub mod profiles;
 // Agent CLIs beside Claude Code (the same plan, §4 and Part C).
 pub mod agents;
+// A task given to another agent, in its own copy.
+pub mod task;
+pub use task::{FEATURE_TASK, MAX_TASK_DIFF, MAX_TASK_FILES, TaskBrought, TaskChanges, TaskCopy, TaskFile, TaskFileKind};
 pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS, FEATURE_REVIEW_HELPER, MAX_REVIEW_ASK, review_ask_ok};
 // Shell profiles: a shell tab running cmd, WSL, Git Bash or ssh (approved 2026-11-29).
 pub mod shell;

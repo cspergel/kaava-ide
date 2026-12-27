@@ -1197,6 +1197,8 @@ impl Conn {
                     turn.send(&backlog, [reply]).await;
                 });
             }
+            // A task in its own copy: not built yet, and `task` is not in the features.
+            ClientMsg::SpawnTask { .. } | ClientMsg::TaskLook { .. } | ClientMsg::TaskBring { .. } | ClientMsg::TaskRemove { .. } => bail!("tasks are not built yet"),
             ClientMsg::Agents => {
                 let backlog = Arc::clone(&self.backlog);
                 // `installed`: whether each resolves for a new tab now (file checks in the user's

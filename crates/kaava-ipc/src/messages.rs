@@ -797,6 +797,37 @@ pub enum ClientMsg {
         rows: u16,
         text: String,
     },
+    // ---- A task in its own copy ([`crate::FEATURE_TASK`]; crates/kaava-ipc/src/task.rs) ----
+    /// Optional ([`crate::FEATURE_TASK`]): makes a copy of `cwd`'s repository as its files are now, and
+    /// starts agent `agent` there with `text` as its first message ([`crate::review_ask_ok`]): an
+    /// ordinary session with the agent's usual permissions. Answered by `spawned`, then
+    /// [`ServerMsg::TaskStarted`]; or by an `error` saying why not, with no copy left behind.
+    SpawnTask {
+        agent: String,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        text: String,
+    },
+    /// Optional ([`crate::FEATURE_TASK`]): what copy `copy` changed, `diff`: with the diff itself.
+    /// Answered by [`ServerMsg::TaskLooked`].
+    TaskLook {
+        copy: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        diff: bool,
+    },
+    /// Optional ([`crate::FEATURE_TASK`]): the user's click: the changes seen at `tree`
+    /// ([`crate::TaskChanges::tree`]) go into the project's files, all or none, uncommitted. Answered
+    /// by [`ServerMsg::TaskBrought`].
+    TaskBring { copy: String, tree: String },
+    /// Optional ([`crate::FEATURE_TASK`]): the user's click: the copy's folder goes, and its branch if
+    /// it has no commits of its own. Refused while a session runs in it, and while it holds changes not
+    /// brought in unless `lose` (the user was told). Answered by [`ServerMsg::TaskRemoved`].
+    TaskRemove {
+        copy: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        lose: bool,
+    },
     // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
     /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
     /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
@@ -1475,6 +1506,30 @@ pub enum ServerMsg {
     /// ignore Claude Code's worktrees (`.claude/worktrees/`), and the user was not asked about it
     /// yet. Ask once; the answer is [`ClientMsg::IgnoreWorktrees`].
     WorktreeIgnore { path: String },
+    /// After the `spawned` of a [`ClientMsg::SpawnTask`]: the copy session `session_id` works in.
+    TaskStarted { session_id: SessionId, task: crate::TaskCopy },
+    /// The reply to [`ClientMsg::TaskLook`]: `changes`, or `why` there are none to give (`gone`: the
+    /// folder is no longer there, or is no task's copy).
+    TaskLooked {
+        copy: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changes: Option<Box<crate::TaskChanges>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        gone: bool,
+    },
+    /// The reply to [`ClientMsg::TaskBring`].
+    TaskBrought { copy: String, brought: crate::TaskBrought },
+    /// The reply to [`ClientMsg::TaskRemove`]: `why`: it is still there; `unbrought`: because it holds
+    /// changes not brought in.
+    TaskRemoved {
+        copy: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        unbrought: bool,
+    },
     /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
     /// in order (each names a session in the `sessions` list this connection now gets), its layout
     /// (absent if none), the restore mode and retention period, and its other saved settings.

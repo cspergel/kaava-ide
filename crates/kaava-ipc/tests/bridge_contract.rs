@@ -193,9 +193,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::ShellCommands { .. } => 183,
         // A review by another model: refused.
         M::SpawnReview { .. } => 184,
+        // A task in its own copy: refused.
+        M::SpawnTask { .. } => 185, M::TaskLook { .. } => 186, M::TaskBring { .. } => 187, M::TaskRemove { .. } => 188,
     }
 }
-const VARIANTS: usize = 185;
+const VARIANTS: usize = 189;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

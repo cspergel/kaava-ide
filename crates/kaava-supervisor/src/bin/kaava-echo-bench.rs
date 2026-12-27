@@ -562,7 +562,7 @@ impl Bench {
                         }
                     }
                     ServerMsg::Error { message } => self.errors.push(message),
-                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } | ServerMsg::Signals { .. } | ServerMsg::State { .. } | ServerMsg::Flushed | ServerMsg::Cleared { .. } | ServerMsg::Link { .. } | ServerMsg::ResumeReady { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Resumed { .. } | ServerMsg::Brief { .. } | ServerMsg::WorktreeIgnore { .. } | ServerMsg::Conversations { .. } => {}
+                    ServerMsg::Welcome { .. } | ServerMsg::Sessions { .. } | ServerMsg::Kitty { .. } | ServerMsg::Activity { .. } | ServerMsg::Signals { .. } | ServerMsg::State { .. } | ServerMsg::Flushed | ServerMsg::Cleared { .. } | ServerMsg::Link { .. } | ServerMsg::ResumeReady { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Resumed { .. } | ServerMsg::Brief { .. } | ServerMsg::WorktreeIgnore { .. } | ServerMsg::TaskStarted { .. } | ServerMsg::TaskLooked { .. } | ServerMsg::TaskBrought { .. } | ServerMsg::TaskRemoved { .. } | ServerMsg::Conversations { .. } => {}
                     // The Spy (its plan, Task 4).
                     ServerMsg::Spy { .. } | ServerMsg::Spies { .. } | ServerMsg::SpyDetail { .. } => {}
                     // Repo watching (FEATURE_REPO).

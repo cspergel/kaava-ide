@@ -1,0 +1,24 @@
+{
+  "client": [
+    { "name": "spawn_task", "json": { "type": "spawn_task", "agent": "codex", "cwd": "C:\\Work\\Shop", "cols": 60, "rows": 30, "text": "Add a test." } },
+    { "name": "task_look", "json": { "type": "task_look", "copy": "C:\\Copies\\Shop\\add-a-test" } },
+    { "name": "task_look_diff", "json": { "type": "task_look", "copy": "C:\\Copies\\Shop\\add-a-test", "diff": true } },
+    { "name": "task_bring", "json": { "type": "task_bring", "copy": "C:\\Copies\\Shop\\add-a-test", "tree": "1f0c" } },
+    { "name": "task_remove", "json": { "type": "task_remove", "copy": "C:\\Copies\\Shop\\add-a-test" } },
+    { "name": "task_remove_lose", "json": { "type": "task_remove", "copy": "C:\\Copies\\Shop\\add-a-test", "lose": true } }
+  ],
+  "server": [
+    { "name": "task_started", "json": { "type": "task_started", "session_id": 4, "task": { "copy": "C:\\Copies\\Shop\\add-a-test", "branch": "kaava/add-a-test", "from": "C:\\Work\\Shop", "left_out": ["big.bin"] } } },
+    { "name": "task_looked", "json": { "type": "task_looked", "copy": "C:\\Copies\\Shop\\add-a-test", "changes": { "tree": "1f0c", "files": [
+      { "path": "src/a.rs", "added": 3, "removed": 1, "kind": "changed" },
+      { "path": "new.png", "kind": "new" },
+      { "path": "b.rs", "old_path": "a.rs", "added": 0, "removed": 0, "kind": "renamed" }
+    ], "more": 2, "added": 3, "removed": 1, "diff": "diff --git a/src/a.rs b/src/a.rs\n", "diff_cut": true } } },
+    { "name": "task_looked_gone", "json": { "type": "task_looked", "copy": "C:\\Copies\\Shop\\add-a-test", "why": "The copy is gone.", "gone": true } },
+    { "name": "task_brought", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "done", "files": 3 } } },
+    { "name": "task_brought_conflict", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "conflict", "files": ["src/a.rs"] } } },
+    { "name": "task_brought_changed", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "changed" } } },
+    { "name": "task_removed", "json": { "type": "task_removed", "copy": "C:\\Copies\\Shop\\add-a-test" } },
+    { "name": "task_removed_not", "json": { "type": "task_removed", "copy": "C:\\Copies\\Shop\\add-a-test", "why": "It has changes you haven't brought in.", "unbrought": true } }
+  ]
+}
