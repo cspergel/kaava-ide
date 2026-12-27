@@ -58,7 +58,7 @@ Top to bottom:
 | Loading | The last summary in grey with "showing 14:07". On the very first open: "Connecting to Studio PC…". Never a blank page |
 | No tabs | "No tabs open on Studio PC." and New tab |
 | Project with no tabs | Its row, "No tabs", and + |
-| Not connected | "Disconnected since 14:07 · Retrying" with **Connection help** Marks lose their colour, words stay |
+| Not connected | "Disconnected since 14:07. Retrying." with **Connection help** Marks lose their colour, words stay |
 | PC asleep | "PC asleep since 14:07. It can't be woken from here." |
 | Remote off on the PC | "Kaava Remote is off on Studio PC. Turn it on in Kaava's Settings." |
 | Phone removed | "This phone was removed on the PC." and **Pair again** |

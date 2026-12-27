@@ -144,7 +144,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const at = c.asOf === null ? '' : ` since ${new Date(c.asOf).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     return c.conn === 'asleep'
       ? h('div.strip', { role: 'status' }, h('span', null, `PC asleep${at}. It can't be woken from here.`), h('button', { type: 'button', onclick: retry }, 'Try now'))
-      : h('div.strip', { role: 'status' }, h('span', null, `Disconnected${at} ·\u00a0Retrying`), h('button', { type: 'button', onclick: () => show('why') }, 'Connection help'));
+      : h('div.strip', { role: 'status' }, h('span', null, `Disconnected${at}. Retrying.`), h('button', { type: 'button', onclick: () => show('why') }, 'Connection help'));
   }
   const retry = (): void => {
     shut();

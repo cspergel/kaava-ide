@@ -515,7 +515,7 @@ async function main() {
   await c('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   // The PC restarts its bridge: every phone's connection ends.
   say({ type: 'set_setting', key: 'phone', value: 'off' });
-  check('f_the_drop_is_said', await until('the strip', `document.querySelector('.strip')?.innerText.replace(/\\s+/g, ' ')`+`.match(/^Disconnected since \\d{1,2}:\\d\\d( [AP]M)? · Retrying Connection help$/)`, 45000), await text('.strip'));
+  check('f_the_drop_is_said', await until('the strip', `document.querySelector('.strip')?.innerText.replace(/\\s+/g, ' ')`+`.match(/^Disconnected since \\d{1,2}:\\d\\d( [AP]M)?\\. Retrying\\. Connection help$/)`, 45000), await text('.strip'));
   check('f_send_is_off_and_the_text_kept', await ev(`return document.querySelector('.send').disabled && document.querySelector('#say').value === 'echo after-the-drop'`));
   await shot('12-lost');
   say({ type: 'set_setting', key: 'phone', value: 'on' });
