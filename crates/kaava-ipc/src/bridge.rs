@@ -205,6 +205,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::AgentFilesWrite { .. }
         | M::Agents
         | M::SpawnAgent { .. }
+        // A helper started for a tab: the PC's alone.
+        | M::SpawnReview { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }

@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 /// agent's tab in [`crate::SessionInfo::agent`].
 pub const FEATURE_AGENTS: &str = "agents";
 
+/// The feature: [`crate::ClientMsg::SpawnReview`] is understood (a helper: another model asked to
+/// review a tab's answer; read-only).
+pub const FEATURE_REVIEW_HELPER: &str = "review_helper";
+
+/// The longest question a [`crate::ClientMsg::SpawnReview`] carries, in UTF-16 units: it is one
+/// argument of the agent's command line, which Windows holds to 32,767 with every quote escaped.
+pub const MAX_REVIEW_ASK: usize = 14_000;
+
+/// Whether `text` can be the first message of a review: something is said, it is not read as a flag,
+/// it holds no NUL, and it fits.
+pub fn review_ask_ok(text: &str) -> bool {
+    !text.trim().is_empty() && !text.trim_start().starts_with('-') && !text.contains('\0') && text.encode_utf16().count() <= MAX_REVIEW_ASK
+}
+
 /// One agent CLI the supervisor has an adapter for ([`crate::ServerMsg::Agents`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {

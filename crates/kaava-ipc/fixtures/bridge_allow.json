@@ -101,6 +101,7 @@
     { "rule": "refused",  "json": {"type": "push_test", "kind": "webhook"} },
     { "rule": "refused",  "json": {"type": "agents"} },
     { "rule": "refused",  "json": {"type": "spawn_agent", "agent": "codex", "cwd": "C:\\work", "cols": 120, "rows": 40} },
+    { "rule": "refused",  "json": {"type": "spawn_review", "agent": "codex", "cwd": "C:\\work", "cols": 120, "rows": 40, "text": "Review this."} },
     { "rule": "read",     "json": {"type": "start_options"} },
     { "rule": "act",      "json": {"type": "start_session", "binder_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "device": {"id": "plaintext-test", "name": "Test phone"}} },
     { "rule": "act",      "json": {"type": "resume_session", "session_id": 3, "device": {"id": "plaintext-test", "name": "Test phone"}} },

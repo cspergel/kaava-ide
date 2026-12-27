@@ -191,9 +191,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::ViewScroll { .. } => 181,
         M::TalkStep { .. } => 182,
         M::ShellCommands { .. } => 183,
+        // A review by another model: refused.
+        M::SpawnReview { .. } => 184,
     }
 }
-const VARIANTS: usize = 184;
+const VARIANTS: usize = 185;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

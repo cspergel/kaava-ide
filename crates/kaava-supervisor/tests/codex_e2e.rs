@@ -121,6 +121,27 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     let ServerMsg::Talk { talk: Some(o), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };
     assert_eq!(o.items, t.items, "another conversation's place is no place in this one");
 
+    // A review: read-only, its question its first message, whole (quotes, lines); a flag for a question
+    // starts nothing.
+    let review = |text: &str| ClientMsg::SpawnReview { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 200, rows: 30, text: text.into() };
+    let before = manager.list().len();
+    c.send(&review("--dangerously-bypass-approvals-and-sandbox")).await;
+    assert!(matches!(c.expect(|m| matches!(m, ServerMsg::Error { .. } | ServerMsg::Spawned { .. })).await, ServerMsg::Error { .. }));
+    assert_eq!(manager.list().len(), before);
+    c.send(&review("Say \"why\".\nThen stop.")).await;
+    let h = spawned(&mut c).await;
+    assert_eq!((h.program, h.agent.as_deref()), (Program::Shell, Some("codex")));
+    c.attach(h.session_id).await;
+    c.output_until(h.session_id, r#"fake-codex argv: ["--sandbox", "read-only", "--ask-for-approval", "never", "Say \"why\".\nThen stop."]"#).await;
+    // Its answer is read as any agent's: what goes back to the tab it reviews.
+    linked(&mut c, h.session_id).await;
+    c.send(&ClientMsg::Input { session_id: h.session_id, data: "answer One bug.|Line 3.\r".into() }).await;
+    c.output_until(h.session_id, "fake-codex answered").await;
+    c.send(&ClientMsg::LastAnswer { session_id: h.session_id }).await;
+    let ServerMsg::LastAnswer { answer: Some(said), .. } = c.expect(|m| matches!(m, ServerMsg::LastAnswer { .. })).await else { panic!("no answer from the review") };
+    assert_eq!(said.text, "One bug.\nLine 3.");
+    c.send(&ClientMsg::Kill { session_id: h.session_id }).await;
+
     // Held while it runs.
     c.send(&ClientMsg::ResumeCheck { session_id: a }).await;
     let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::ResumeReady { .. })).await;

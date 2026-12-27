@@ -136,6 +136,13 @@ pub trait Adapter: Send + Sync + 'static {
     /// Its own flag for an isolated session named `name`, built only in its own `worktree.rs`
     /// (AP12); `None`: it has none, and "New isolated session" is not offered.
     fn isolate_args(&self, name: &str) -> Option<Vec<String>>;
+    /// Its arguments for a review ([`kaava_ipc::ClientMsg::SpawnReview`]): it can read the folder and
+    /// change nothing, and `ask` is its first message. Built only in its own `review.rs`; `None`: it
+    /// cannot be held to reading, and is not asked.
+    fn review_args(&self, ask: &str) -> Option<Vec<String>> {
+        let _ = ask;
+        None
+    }
 }
 
 /// What a Resume runs.

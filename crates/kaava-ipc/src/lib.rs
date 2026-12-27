@@ -69,7 +69,7 @@ pub mod binders;
 pub mod profiles;
 // Agent CLIs beside Claude Code (the same plan, §4 and Part C).
 pub mod agents;
-pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS};
+pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS, FEATURE_REVIEW_HELPER, MAX_REVIEW_ASK, review_ask_ok};
 // Shell profiles: a shell tab running cmd, WSL, Git Bash or ssh (approved 2026-11-29).
 pub mod shell;
 pub use shell::{FEATURE_SHELL_COMMAND, ShellCommand, ShellSource, ShellSpec, ShellSuggestion};

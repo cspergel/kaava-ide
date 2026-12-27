@@ -124,6 +124,10 @@ impl Adapter for Codex {
     fn isolate_args(&self, name: &str) -> Option<Vec<String>> {
         super::worktree::args(name)
     }
+
+    fn review_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(super::review::args(ask))
+    }
 }
 
 /// The phase Codex's own report says: `working` Working, `blocked` (an approval, a question, the

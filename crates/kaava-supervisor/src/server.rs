@@ -207,7 +207,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
         .chain([kaava_ipc::FEATURE_SPAWN_REQ])
         // Kaava Remote (docs/design/phone-remote): understood; it does nothing until its setting is on.
-        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_ANSWER_DESK])
+        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -1001,7 +1001,7 @@ fn answer(req: Option<u64>, m: ServerMsg) -> ServerMsg {
 
 /// A message answered by `spawned` (or `error`) in its turn ([`InOrder`]).
 fn spawns(msg: &ClientMsg) -> bool {
-    matches!(msg, ClientMsg::Spawn { .. } | ClientMsg::SpawnAgent { .. } | ClientMsg::SpawnIsolated { .. } | ClientMsg::ResumeIn { .. } | ClientMsg::Reopen { .. })
+    matches!(msg, ClientMsg::Spawn { .. } | ClientMsg::SpawnAgent { .. } | ClientMsg::SpawnReview { .. } | ClientMsg::SpawnIsolated { .. } | ClientMsg::ResumeIn { .. } | ClientMsg::Reopen { .. })
 }
 
 /// A session waiting to be resynced.
@@ -1156,6 +1156,35 @@ impl Conn {
                     let spawned = tokio::task::spawn_blocking(move || {
                         let chosen = manager.choose_profile(profile.as_deref(), cwd.as_deref())?;
                         let (spec, keys) = programs::agent_spec_profiled(adapter, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        manager.spawn_agent(adapter, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
+                    })
+                    .await;
+                    drop(guard);
+                    let reply = match spawned {
+                        Ok(Ok(session)) => ServerMsg::Spawned { session },
+                        Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
+                        Err(e) => ServerMsg::Error { message: format!("spawn failed: {e}") },
+                    };
+                    turn.send(&backlog, [reply]).await;
+                });
+            }
+            // A review by another model: as `spawn_agent`, read-only by its adapter's own flags (the
+            // client names none), the question its first message.
+            ClientMsg::SpawnReview { agent, cwd, cols, rows, text } => {
+                let Some(adapter) = crate::agents::adapter(&agent) else { bail!("no agent {agent:?}") };
+                if !kaava_ipc::review_ask_ok(&text) {
+                    bail!("the review's question is empty, too long, or not plain text");
+                }
+                let Some(args) = adapter.review_args(&text) else { bail!("{} can't be held to reading, so it is not asked for a review", adapter.label()) };
+                let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
+                let (manager, backlog, turn) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.turn());
+                tokio::spawn(async move {
+                    let spawned = tokio::task::spawn_blocking(move || {
+                        let chosen = manager.choose_profile(None, cwd.as_deref())?;
+                        let model = if adapter.program() == kaava_ipc::Program::Claude { manager.project_model_vars(cwd.as_deref()) } else { Vec::new() };
+                        let (mut spec, keys) = programs::agent_spec_profiled(adapter, cwd, cols, rows, chosen.as_ref(), &manager.secrets()).map_err(|e| anyhow!(e))?;
+                        spec.args.extend(args);
+                        crate::project_model::apply(&mut spec, &model);
                         manager.spawn_agent(adapter, spec, crate::profiles::Launch::new(chosen.as_ref(), keys))
                     })
                     .await;
@@ -2932,9 +2961,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -2944,8 +2973,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "answer_desk", "review_helper"]);
     }
 
     #[test]

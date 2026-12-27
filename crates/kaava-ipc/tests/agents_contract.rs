@@ -19,8 +19,21 @@ fn client(name: &str) -> ClientMsg {
         "agents" => ClientMsg::Agents,
         "spawn_agent" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(r"C:\Work\Shop".into()), cols: 120, rows: 30, profile: None },
         "spawn_agent_profiled" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: None, cols: 80, rows: 24, profile: Some("default".into()) },
+        "spawn_review" => ClientMsg::SpawnReview { agent: "codex".into(), cwd: Some(r"C:\Work\Shop".into()), cols: 60, rows: 30, text: "Review this.".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
+}
+
+#[test]
+fn a_reviews_question_is_no_flag_and_fits_a_command_line() {
+    use kaava_ipc::{MAX_REVIEW_ASK, review_ask_ok};
+    assert!(review_ask_ok("Review this.\n- a list is fine after the first words"));
+    for bad in ["", " \n", "--dangerously-skip-permissions", "  -c x=1", "a\0b"] {
+        assert!(!review_ask_ok(bad), "{bad:?}");
+    }
+    assert!(review_ask_ok(&"x".repeat(MAX_REVIEW_ASK)));
+    assert!(!review_ask_ok(&"x".repeat(MAX_REVIEW_ASK + 1)));
+    assert!(!review_ask_ok(&"\u{1f600}".repeat(MAX_REVIEW_ASK / 2 + 1)), "counted as Windows counts");
 }
 
 fn server(name: &str) -> ServerMsg {

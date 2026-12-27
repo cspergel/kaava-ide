@@ -15,7 +15,9 @@
 //! - **On stdin lines:** `prompt <text>` (a `user_message`, the rollout made if it is not yet),
 //!   `busy` (a spinner title, `⠋ <folder>`), `approve` (`[ ! ] Action Required | <folder>`), `idle`
 //!   (the folder's name), `tool <command>` (an `exec_command` call and its output), `new` (`/new`: a
-//!   new session, its rollout at its next prompt), `exit` (exits 0).
+//!   new session, its rollout at its next prompt), `answer <text>` (its turn's last answer,
+//!   `|` a line break, the turn over), `exit` (exits 0). A first message on its command line (after
+//!   `--sandbox …`) starts a turn at once, as Codex's does.
 //! - **Its own state report**, as Codex CLI 0.179 sends it (recorded H-P1, 2026-12-20): OSC 7501
 //!   `state=idle:app=codex` at start and at `idle`, `working` at `busy`, `blocked` (`kind=permission`)
 //!   at `approve`, and `state=clear` as it exits.
@@ -111,6 +113,15 @@ fn main() {
     println!("fake-codex ready {}", s.id);
     title(&folder);
     report("state=idle:app=codex");
+    // A first message (a review's): its turn starts at once, as Codex's own `[PROMPT]` does.
+    if let [flag, _, _, _, ask] = args.as_slice()
+        && flag == "--sandbox"
+    {
+        let path = rollout(&home, &cwd, &mut s);
+        append(&path, &format!(r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"user_message","message":{},"local_images":[],"text_elements":[]}}}}"#, iso(now_ms()), json(ask)));
+        title(&format!("\u{280b} {folder}"));
+        report("state=working:app=codex");
+    }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -121,6 +132,14 @@ fn main() {
                 let path = rollout(&home, &cwd, &mut s);
                 append(&path, &format!(r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"user_message","message":{},"local_images":[],"text_elements":[]}}}}"#, iso(now_ms()), json(rest)));
                 println!("fake-codex prompt {rest}");
+            }
+            // The turn ends with this answer (`|` for a line break).
+            "answer" => {
+                let path = rollout(&home, &cwd, &mut s);
+                append(&path, &format!(r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"task_complete","turn_id":"t1","last_agent_message":{}}}}}"#, iso(now_ms()), json(&rest.replace('|', "\n"))));
+                println!("fake-codex answered");
+                title(&folder);
+                report("state=done:app=codex");
             }
             "tool" => {
                 let path = rollout(&home, &cwd, &mut s);

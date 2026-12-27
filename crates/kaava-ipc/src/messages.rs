@@ -787,6 +787,16 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
     },
+    /// Optional ([`crate::FEATURE_REVIEW_HELPER`]): a new tab running agent `agent` in folder `cwd`,
+    /// **read-only** (its adapter's own flags: the client names none), with `text` as its first
+    /// message ([`crate::review_ask_ok`]). Answered as [`ClientMsg::SpawnAgent`].
+    SpawnReview {
+        agent: String,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+        text: String,
+    },
     // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
     /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
     /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.

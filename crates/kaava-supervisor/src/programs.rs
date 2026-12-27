@@ -259,7 +259,8 @@ pub fn agent_resume_spec_profiled(
     secrets: &dyn environment::Unseal,
 ) -> Result<(SpawnSpec, Vec<environment::SecretValue>), String> {
     let (mut spec, keys) = agent_spec_profiled(agent, Some(cwd), cols, rows, profile, secrets)?;
-    spec.args = args;
+    // After the launch's own (npm's Codex is `node codex.js`: without its script nothing would start).
+    spec.args.extend(args);
     Ok((spec, keys))
 }
 

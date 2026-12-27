@@ -97,6 +97,10 @@ impl Adapter for Claude {
     fn isolate_args(&self, name: &str) -> Option<Vec<String>> {
         Some(super::worktree::args(name))
     }
+
+    fn review_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(super::review::args(ask))
+    }
 }
 
 /// The phase settled signals say: working while the title starts with a spinner glyph (anything
