@@ -76,6 +76,20 @@ class ScanATree(unittest.TestCase):
         self.assertEqual(r.status, "FAIL")
         self.assertIn("session.rs:1", " ".join(r.details))
 
+    def test_a_list_of_words_excuses_nothing_else(self):
+        for rel, decl, words in rs_static.S3_WORDS:
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            lst = decl + "\n    " + ", ".join(f'"{w}"' for w in words) + ",\n];\n"
+            spawn = f'fn f() {{ Command::new("{words[0]}"); }}\n'
+            p.write_text(lst, encoding="utf-8")
+            r = rs_static.s3_grep(root=self.root)
+            self.assertEqual(r.status, "PASS", r.details)
+            for bad in (lst + spawn, spawn + lst, lst.replace(",\n];", ', "git push",\n];'), spawn):
+                p.write_text(bad, encoding="utf-8")
+                self.assertEqual(rs_static.s3_grep(root=self.root).status, "FAIL", bad)
+            p.unlink()
+
     def test_another_wrapper_path(self):
         self.assertEqual(rs_static.s3_grep("crates/kaava-supervisor/src/vcs.rs", root=self.root).status, "FAIL")
 

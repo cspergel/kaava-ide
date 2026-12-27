@@ -197,21 +197,66 @@ fn s3_the_scanner_finds_spawns_and_skips_comments_and_tests() {
     assert!(!is_wrapper("crates/kaava-supervisor/src/gitx.rs", "crates/kaava-supervisor/src/git.rs"));
 }
 
+/// Lists of words that name git and start nothing: the file, the list's declaration (it ends at the
+/// first `];`), the literals in it (each once), and why. The same words anywhere else in the file,
+/// or another git literal in the list, are hits. `scripts/repo-safety/rs_static.py` has the same.
+const S3_WORDS: &[(&str, &str, &[&str], &str)] = &[
+    ("crates/kaava-ipc/src/label.rs", "const TOOLS: &[&str] = &[", &["git"], "programs whose subcommand a tab's label shows; the line is read, never run"),
+    (
+        "crates/kaava-supervisor/src/agents/claude/cards.rs",
+        "const WRITERS: [&str; 32] = [",
+        &["git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull", "git cherry-pick", "git revert"],
+        "commands of an agent that may change files, looked for in what it ran",
+    ),
+];
+
+/// The string literals of `rel` that name git, [`S3_WORDS`] left out; and its words that are gone.
+fn s3_hits(rel: &str, text: &str) -> Vec<String> {
+    let mut hits: Vec<(usize, String)> = scan(text).1.into_iter().filter(|(_, l)| names_git(l)).collect();
+    let mut gone = Vec::new();
+    for (_, decl, words, _) in S3_WORDS.iter().filter(|w| w.0 == rel) {
+        let lines: Vec<&str> = text.lines().collect();
+        let first = lines.iter().position(|l| l.trim() == *decl).map_or(usize::MAX, |i| i + 1);
+        let last = lines.iter().enumerate().skip(first).find(|(_, l)| l.contains("];")).map_or(0, |(i, _)| i + 1);
+        for w in *words {
+            match hits.iter().position(|(n, l)| (first..=last).contains(n) && l == w) {
+                Some(i) => drop(hits.remove(i)),
+                None => gone.push(format!("{rel}: \"{w}\" is no longer in `{decl}` (take it off S3_WORDS)")),
+            }
+        }
+    }
+    hits.into_iter().map(|(n, l)| format!("{rel}:{n}: \"{l}\"")).chain(gone).collect()
+}
+
+/// A list of words excuses itself alone: a spawn beside it, a new
+/// git word in it, and the same list in another file are each found.
+#[test]
+fn s3_a_list_of_words_excuses_nothing_else() {
+    for (rel, decl, words, _) in S3_WORDS {
+        let list = |more: &str| format!("{decl}\n    {}{more},\n];\n", words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(", "));
+        let spawn = format!("fn f() {{ Command::new(\"{}\"); }}\n", words[0]);
+        assert!(s3_hits(rel, &list("")).is_empty(), "{:?}", s3_hits(rel, &list("")));
+        for bad in [list("") + &spawn, spawn.clone() + &list(""), list(", \"git push\""), list(&format!(", \"{}\"", words[0])), spawn.clone()] {
+            assert!(!s3_hits(rel, &bad).is_empty(), "{bad}");
+        }
+        assert_eq!(s3_hits("crates/kaava-supervisor/src/session.rs", &list("")).len(), words.len());
+    }
+}
+
 #[test]
 fn s3_no_git_spawn_outside_the_wrapper() {
     let wrapper = wrapper();
     let sources = product_sources();
     assert!(sources.len() > 20, "the source walk found only {} files", sources.len());
     let mut hits = Vec::new();
+    for (rel, ..) in S3_WORDS {
+        assert!(sources.iter().any(|(f, _)| f == rel), "{rel} was not walked");
+    }
     for (rel, text) in &sources {
         if is_wrapper(rel, &wrapper) {
             continue;
         }
-        for (line, lit) in scan(text).1 {
-            if names_git(&lit) {
-                hits.push(format!("{rel}:{line}: \"{lit}\""));
-            }
-        }
+        hits.extend(s3_hits(rel, text));
     }
     assert!(hits.is_empty(), "git named outside {wrapper} (only the wrapper may spawn git, N3):\n{}", hits.join("\n"));
 }

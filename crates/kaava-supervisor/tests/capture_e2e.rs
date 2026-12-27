@@ -109,8 +109,11 @@ fn a_capture_is_one_hidden_process_and_sealed() {
         let b = std::fs::read(p).unwrap();
         assert!(!b.windows(20).any(|w| w == b"MARKER-captured-page"), "plaintext in {}", p.display());
     }
-    // Opened for its project; another project's read is refused.
-    let f2 = Fx { store: Arc::new(Store::open(&f.dir.path().join("state")).unwrap()), ..f };
+    // Opened for its project; another project's read is refused. Reopened on the test's own clock:
+    // at the real time the capture is long past its 7 days, and the open deletes it.
+    let c = Arc::clone(&f.clock);
+    let again = Store::open_with(&f.dir.path().join("state"), Arc::new(move || c.load(Ordering::SeqCst))).unwrap();
+    let f2 = Fx { store: Arc::new(again), ..f };
     let hub = Hub::new(Arc::clone(&f2.store)).unwrap();
     let roots = kaava_supervisor::mockups::image::Roots { read_root: &f2.project, folder: "docs/cos" };
     let ServerMsg::Image { data: Some(d), mime, refused: None, .. } = hub.image_read(&f2.p(), &format!("capture:{id}"), &roots) else { panic!() };

@@ -10,10 +10,11 @@ use std::{
 };
 
 use common::{Client, Frame, T};
-use kaava_ipc::{ClientMsg, Program, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, HookSignal, Program, ServerMsg, SessionId, hooks::ReportGone};
 use kaava_supervisor::{
     server::{MAX_MESSAGE_BYTES, RESYNC_CHECK, RESYNC_QUIET_BYTES, ServerConfig, serve_with},
     engine::Engine,
+    hook_scan::Taken,
     session::{Backlog, HiddenPolicy, SessionManager},
 };
 use serde_json::Value;
@@ -240,6 +241,54 @@ async fn server_understands_every_message_of_the_shared_fixture() {
         Frame::Msg(ServerMsg::Sessions { .. }) => {}
         other => panic!("client_features was answered: {other:?}"),
     }
+
+    // The hook feed, off by default: `watch_hooks` is answered by nothing, and each question by its
+    // own reply. The forwarder's test starts nothing while the feed is off.
+    send(&mut c, &mut sent, "watch_hooks", get("watch_hooks")).await;
+    c.send(&ClientMsg::List).await;
+    match c.next().await {
+        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        other => panic!("watch_hooks was answered: {other:?}"),
+    }
+    send(&mut c, &mut sent, "agent_report", get("agent_report")).await;
+    let ServerMsg::AgentReport(r) = c.expect(|m| matches!(m, ServerMsg::AgentReport(_))).await else { unreachable!() };
+    assert_eq!((r.session_id, r.agent.as_deref(), r.result, r.gone), (3, Some("a1"), None, Some(ReportGone::Ended)), "no such tab");
+    send(&mut c, &mut sent, "ask_detail", get("ask_detail")).await;
+    assert_eq!(c.expect(|m| matches!(m, ServerMsg::AskDetail { .. })).await, ServerMsg::AskDetail { session_id: 3, ask: 4, text: None, cut: false });
+    send(&mut c, &mut sent, "hooks_status", get("hooks_status")).await;
+    let ServerMsg::HooksStatus(s) = c.expect(|m| matches!(m, ServerMsg::HooksStatus(_))).await else { unreachable!() };
+    assert_eq!((s.on, s.listening, s.events), (false, false, 0));
+    send(&mut c, &mut sent, "hooks_test", get("hooks_test")).await;
+    let ServerMsg::HooksTest(t) = c.expect(|m| matches!(m, ServerMsg::HooksTest(_))).await else { unreachable!() };
+    assert_eq!((t.ran, t.arrived, t.error.as_deref()), (false, false, Some("agent signals are off")));
+
+    // Missions 1 and 2, of two tabs (titles by rule: no model is asked). The fixture's messages
+    // name them: 2 is renamed, then joins 1, which takes the user's title; session 3 gets its own.
+    let missions = srv.manager.hooks().missions();
+    missions.set_titles(false);
+    for tab in [11, 12] {
+        for event in ["UserPromptSubmit", "SubagentStart"] {
+            let agent_id = (event == "SubagentStart").then(|| "a".to_string());
+            missions.event(tab, &Taken { signal: HookSignal { event: event.into(), agent_id, ..Default::default() }, ..Default::default() }, 1_000);
+        }
+    }
+    let next = async |c: &mut Client| match c.expect(|m| matches!(m, ServerMsg::Mission(_) | ServerMsg::MissionGone { .. })).await {
+        ServerMsg::Mission(m) => (m.id, Some((m.title, m.leads))),
+        ServerMsg::MissionGone { id } => (id, None),
+        _ => unreachable!(),
+    };
+    send(&mut c, &mut sent, "watch_missions", get("watch_missions")).await;
+    let mut all = [next(&mut c).await, next(&mut c).await];
+    all.sort();
+    assert_eq!(all, [(1, Some(("Mission".into(), vec![11]))), (2, Some(("Mission".into(), vec![12])))]);
+    send(&mut c, &mut sent, "rename_mission", get("rename_mission")).await;
+    assert_eq!(next(&mut c).await, (2, Some(("Mine".into(), vec![12]))));
+    send(&mut c, &mut sent, "merge_missions", get("merge_missions")).await;
+    let mut all = [next(&mut c).await, next(&mut c).await];
+    all.sort();
+    assert_eq!(all, [(1, Some(("Mine".into(), vec![11, 12]))), (2, None)]);
+    send(&mut c, &mut sent, "split_mission", get("split_mission")).await;
+    assert_eq!(next(&mut c).await, (3, Some(("Mission".into(), vec![3]))));
 
     // Isolated sessions: pointed at a missing folder, the spawn is refused before anything starts;
     // an answer about a repository never asked about is refused, and writes nothing.

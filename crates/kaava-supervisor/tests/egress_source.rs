@@ -1,18 +1,44 @@
 //! Gate N1's source half (B2.8; no telemetry, ever): the supervisor's only way out to another
 //! machine is `src/notify/egress.rs`. No other source file of the supervisor, its protocol crate or
 //! the desktop's Rust side names an HTTP client, opens a socket to anywhere, or resolves a name.
-//! The two loopback connections that exist are named here, file by file: `kaava-supervisor stop`
-//! (to the running supervisor, `ws://127.0.0.1`) and the echo bench (to a local supervisor); and
-//! the Windows notification's test of its connection-owner lookup (`notify/win_toast.rs`, in its
-//! `#[cfg(test)]` module only: a listener on 127.0.0.1:0 and a connection to it).
+//! The loopback connections that exist are named here one by one ([`ALLOWED`]), each by its own
+//! code with the address in it: any other connection, in the same file too, fails.
 
 use std::path::{Path, PathBuf};
 
 /// What would reach the network.
-const NEEDLES: &[&str] = &["reqwest", "hyper", "ureq", "TcpStream::connect", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "ToSocketAddrs", "lookup_host", "native_tls", "schannel", "tauri_plugin_http"];
+const NEEDLES: &[&str] = &["reqwest", "hyper", "ureq", "TcpStream::connect", "TcpStream::connect_timeout", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "ToSocketAddrs", "lookup_host", "native_tls", "schannel", "tauri_plugin_http"];
 
-/// The loopback ones, by file and needle.
-const ALLOWED: &[(&str, &str)] = &[("kaava-supervisor/src/main.rs", "connect_async"), ("kaava-supervisor/src/bin/kaava-echo-bench.rs", "TcpStream::connect"), ("kaava-supervisor/src/notify/win_toast.rs", "TcpStream::connect")];
+/// The loopback ones: the file, the exact code (its lines without their indent), and why it is there.
+/// Each excuses one place, and one that is gone from its file fails the test.
+const ALLOWED: &[(&str, &str, &str)] = &[
+    ("kaava-supervisor/src/main.rs", "use tokio_tungstenite::{connect_async, tungstenite::Message};", "`kaava-supervisor stop`: the import"),
+    ("kaava-supervisor/src/main.rs", r#"connect_async(format!("ws://127.0.0.1:{}", ep.port))"#, "`kaava-supervisor stop`, to the running supervisor"),
+    ("kaava-supervisor/src/bin/kaava-echo-bench.rs", r#"TcpStream::connect(("127.0.0.1", port))"#, "the echo bench, to a local supervisor"),
+    ("kaava-supervisor/src/notify/win_toast.rs", "TcpStream::connect(listener.local_addr().unwrap())", "its test of the connection-owner lookup, to its own listener on 127.0.0.1:0"),
+    ("kaava-supervisor/src/hook_intake.rs", "TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_millis(200))", "the hook intake wakes its own listening thread to stop it"),
+    ("kaava-supervisor/src/hook_intake.rs", r#"let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();"#, "its tests: a post to the intake under test"),
+    ("kaava-supervisor/src/hook_intake.rs", r#"let mut c = TcpStream::connect(("127.0.0.1", intake.port())).unwrap();"#, "its tests: a raw request to the intake under test"),
+    ("kaava-supervisor/src/hook_intake.rs", r#"let mut stuck = TcpStream::connect(("127.0.0.1", intake.port())).unwrap();"#, "its tests: a client that never finishes"),
+    ("kaava-supervisor/src/hook_intake.rs", "TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300))", "its tests: the stopped intake's port is closed"),
+    ("kaava-supervisor/src/hook_hub.rs", "TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300))", "its tests: a post to the intake under test"),
+    ("kaava-ipc/src/endpoint.rs", "let addr = SocketAddr::from(([127, 0, 0, 1], port));\nTcpStream::connect_timeout(&addr, Duration::from_millis(300))", "whether a supervisor listens on its port"),
+    ("kaava-hook/src/main.rs", "let addr = SocketAddr::from(([127, 0, 0, 1], tab.port));\nlet mut c = TcpStream::connect_timeout(&addr, CONNECT).ok()?;", "the hook forwarder, to the supervisor's intake"),
+];
+
+/// The names of what would reach the network in `rel`'s `text`, [`ALLOWED`]'s places left out;
+/// and [`ALLOWED`]'s places that are not in it.
+fn network_code(rel: &str, text: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let mut gone = Vec::new();
+    for (_, code, _) in ALLOWED.iter().filter(|(f, ..)| *f == rel) {
+        match text.find(code) {
+            Some(i) => text.replace_range(i..i + code.len(), ""),
+            None => gone.push(*code),
+        }
+    }
+    (NEEDLES.iter().copied().filter(|n| hits(&text, n)).collect(), gone)
+}
 
 /// The one file allowed an HTTP client.
 const EGRESS: &str = "kaava-supervisor/src/notify/egress.rs";
@@ -43,30 +69,51 @@ fn hits(text: &str, needle: &str) -> bool {
 fn only_the_egress_module_reaches_the_network() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
-    for dir in ["kaava-supervisor/src", "kaava-ipc/src", "kaava-statusline/src", "../apps/desktop/src-tauri/src"] {
+    for dir in ["kaava-supervisor/src", "kaava-ipc/src", "kaava-statusline/src", "kaava-hook/src", "kaava-hook-record/src", "../apps/desktop/src-tauri/src"] {
         rust_files(&crates.join(dir), &mut files);
     }
     assert!(files.len() > 50, "the walk found only {} files", files.len());
-    let mut found = Vec::new();
+    let (mut found, mut gone) = (Vec::new(), Vec::new());
     let mut egress_has_client = false;
     for f in &files {
         let rel = f.strip_prefix(crates).unwrap_or(f).to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(f).unwrap();
-        for n in NEEDLES {
-            if !hits(&text, n) {
-                continue;
-            }
-            if rel == EGRESS {
-                egress_has_client |= *n == "reqwest";
-                continue;
-            }
-            if !ALLOWED.contains(&(rel.as_str(), *n)) {
-                found.push(format!("{rel}: {n}"));
+        let (names, missing) = network_code(&rel, &text);
+        gone.extend(missing.iter().map(|c| format!("{rel}: {c}")));
+        if rel == EGRESS {
+            egress_has_client = names.contains(&"reqwest");
+        } else {
+            found.extend(names.iter().map(|n| format!("{rel}: {n}")));
+        }
+    }
+    for (file, ..) in ALLOWED {
+        assert!(files.iter().any(|f| f.ends_with(file.rsplit('/').next().unwrap())), "{file} was not walked");
+    }
+    assert!(gone.is_empty(), "allowed places no longer in the code (take them off the list): {gone:?}");
+    assert!(found.is_empty(), "network code outside notify/egress.rs: {found:?}");
+    assert!(egress_has_client, "the walk never saw the egress module's client: the test would pass on nothing");
+}
+
+/// An allowed place excuses itself alone: the same file's next connection, a second copy of the
+/// allowed one, and the allowed one with another address are each found.
+#[test]
+fn an_allowed_place_excuses_nothing_else() {
+    for (file, code, _) in ALLOWED {
+        let all: String = ALLOWED.iter().filter(|(f, ..)| f == file).map(|(_, c, _)| format!("    {c}\n")).collect();
+        assert_eq!(network_code(file, &all), (vec![], vec![]), "{file}");
+        assert!(!network_code(file, &format!("{all}{code}\n")).0.is_empty(), "{file}: a second copy of {code}");
+        assert!(!network_code("kaava-supervisor/src/other.rs", code).0.is_empty(), "{code} in another file");
+        for (other, needle) in [(r#"TcpStream::connect("example.com:443")"#, "TcpStream::connect"), ("TcpStream::connect_timeout(&far, T)", "TcpStream::connect_timeout"), ("connect_async(url)", "connect_async"), ("reqwest::get(url)", "reqwest")] {
+            assert_eq!(network_code(file, &format!("{all}let x = {other};\n")).0, [needle], "{file}: {other}");
+        }
+        for (here, far) in [("127.0.0.1", "10.0.0.1"), ("[127, 0, 0, 1]", "[10, 0, 0, 1]")] {
+            if code.contains(here) {
+                let moved = all.replacen(code, &code.replace(here, far), 1);
+                let (names, gone) = network_code(file, &moved);
+                assert!(!names.is_empty() && gone == [*code], "{file}: {code} to {far}");
             }
         }
     }
-    assert!(found.is_empty(), "network code outside notify/egress.rs: {found:?}");
-    assert!(egress_has_client, "the walk never saw the egress module's client: the test would pass on nothing");
 }
 
 /// The manifests agree: only the supervisor depends on an HTTP client, and only with Windows' TLS.
@@ -94,7 +141,7 @@ fn the_bridge_has_no_http_client_of_its_own() {
     let mut files = Vec::new();
     rust_files(&crates.join("kaava-bridge/src"), &mut files);
     assert!(files.len() > 8, "the walk found only {} files", files.len());
-    let needles = ["reqwest", "ureq", "TcpStream::connect", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "lookup_host", "native_tls", "schannel", "client::conn", "hyper_util::client", "HttpConnector"];
+    let needles = ["reqwest", "ureq", "TcpStream::connect", "TcpStream::connect_timeout", "UdpSocket", "connect_async", "WinHttp", "InternetOpen", "lookup_host", "native_tls", "schannel", "client::conn", "hyper_util::client", "HttpConnector"];
     let mut found = Vec::new();
     for f in &files {
         let rel = f.strip_prefix(crates).unwrap_or(f).to_string_lossy().replace('\\', "/");

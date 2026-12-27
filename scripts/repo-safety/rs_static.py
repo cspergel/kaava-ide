@@ -197,18 +197,48 @@ def is_wrapper(rel: str, wrapper: str) -> bool:
     return rel == w or rel.startswith(stem + "/")
 
 
+# Lists of words that name git and start nothing: (file, the list's declaration (it ends at the first
+# `];`), its git words, each once). Kept as S3_WORDS in crates/kaava-supervisor/tests/repo_safety_static.rs.
+S3_WORDS = [
+    # Programs whose subcommand a tab's label shows; the line is read, never run.
+    ("crates/kaava-ipc/src/label.rs", "const TOOLS: &[&str] = &[", ["git"]),
+    # Commands of an agent that may change files, looked for in what it ran.
+    ("crates/kaava-supervisor/src/agents/claude/cards.rs", "const WRITERS: [&str; 32] = [",
+     ["git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull",
+      "git cherry-pick", "git revert"]),
+]
+
+
+def s3_hits(rel: str, lits, root: Path = REPO) -> list[str]:
+    """`rel`'s literals that name git, S3_WORDS left out, and its words that are gone."""
+    found, gone = [(ln, t) for ln, t in lits if names_git(t)], []
+    for f, decl, words in S3_WORDS:
+        if f != rel:
+            continue
+        lines = (root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
+        first = next((i for i, s in enumerate(lines, 1) if s.strip() == decl), len(lines) + 1)
+        last = next((i for i, s in enumerate(lines, 1) if i > first and "];" in s), 0)
+        for w in words:
+            at = next((h for h in found if first <= h[0] <= last and h[1] == w), None)
+            if at:
+                found.remove(at)
+            else:
+                gone.append(f'{rel}: "{w}" is no longer in `{decl}` (take it off S3_WORDS)')
+    return [f"{rel}:{ln}: \"{t[:60]}\"" for ln, t in found] + gone
+
+
 def s3_grep(wrapper: str = DEFAULT_WRAPPER, root: Path = REPO) -> Result:
     hits, files = [], 0
     for rel, _code, lits in scanned(root):
         files += 1
         if is_wrapper(rel, wrapper):
             continue
-        hits += [f"{rel}:{ln}: \"{t[:60]}\"" for ln, t in lits if names_git(t)]
+        hits += s3_hits(rel, lits, root)
     wrapper_exists = (root / wrapper).exists()
     r = Result(
         "S3a", "No git spawn outside the wrapper module (grep)", "PASS" if not hits else "FAIL",
         f'No string literal naming git ("git", "git.exe", a path to it, "git <args>") in product code '
-        f"outside {wrapper}",
+        f"outside {wrapper}, but for the lists of words in S3_WORDS",
         details=[f"{files} product source files scanned; wrapper {wrapper} "
                  f"{'present' if wrapper_exists else 'not on this branch yet (no git spawns allowed anywhere)'}"] + hits[:20],
         numbers={"files": files, "hits": len(hits)},

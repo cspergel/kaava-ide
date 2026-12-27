@@ -1424,7 +1424,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let store = Arc::new(Store::open_with(&state, crate::state::system_clock()).unwrap());
+        // The store on the records' own time: at the real one, days later, the expiry of the open
+        // below deletes the very rows this test counts (`buckets::KEEP_MS`).
+        let at = clock::parse("2026-11-26T10:08:00.000Z").unwrap() as i64;
+        let store = Arc::new(Store::open_with(&state, Arc::new(move || at)).unwrap());
         let mut w = world("2026-11-26T10:08:00.000Z", Some(Arc::clone(&store)), None);
         w.hub.watch(&w.b, false);
         until(&w.b, |u| u.five_hour.level_tokens == MAIN_TOKENS + SDK_TOKENS);
@@ -1435,7 +1438,7 @@ mod tests {
         assert!(store.is_closed());
         drop(w);
         drop(store);
-        let again = Store::open_with(&state, crate::state::system_clock()).unwrap();
+        let again = Store::open_with(&state, Arc::new(move || at)).unwrap();
         assert!(rows(&again) > 0, "the last flush was saved before the close");
         drop(claude);
     }
