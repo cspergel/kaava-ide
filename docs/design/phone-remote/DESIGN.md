@@ -58,7 +58,7 @@ Top to bottom:
 | Loading | The last summary in grey with "showing 14:07". On the very first open: "Connecting to Studio PC…". Never a blank page |
 | No tabs | "No tabs open on Studio PC." and New tab |
 | Project with no tabs | Its row, "No tabs", and + |
-| Not connected | "Can't reach the PC since 14:07. Trying again." with **Why?** Marks lose their colour, words stay |
+| Not connected | "Disconnected since 14:07 · Retrying" with **Connection help** Marks lose their colour, words stay |
 | PC asleep | "PC asleep since 14:07. It can't be woken from here." |
 | Remote off on the PC | "Kaava Remote is off on Studio PC. Turn it on in Kaava's Settings." |
 | Phone removed | "This phone was removed on the PC." and **Pair again** |
@@ -166,7 +166,7 @@ So: automatic, no question on return, and taking back never sticks.
 **Rules**
 
 1. Each tab has one size and one holder: the PC, or one phone.
-2. **Automatic** fits a tab when its Screen is open on the phone and the PC has had no keyboard or mouse input for 5 minutes, or is locked. Otherwise the tab keeps the PC's size and **Fit to phone** is one tap.
+2. **Automatic** fits a tab when its Screen is open on the phone and the PC has had no keyboard or mouse input for 5 minutes, or is locked. Otherwise the tab keeps the PC's size and **Fit phone** is one tap.
 3. Read never resizes. A tab with an open question is never resized until it is answered.
 4. The PC takes the size back with any key, click or scroll in that tab. The strip on the PC says: "Phone connected. This tab is 49 wide for it. Click or type here and it's yours again." No dialog.
 5. After that the tab is ordinary again. The next visit follows the same rule. Nothing is remembered as "PC only".
@@ -174,7 +174,7 @@ So: automatic, no question on return, and taking back never sticks.
 7. If the supervisor restarts, the PC's size applies.
 8. Two phones: the last one to fit has it. The other shows that size and can pan.
 9. The size is measured with the keyboard closed. Opening the keyboard covers rows; it does not resize the program. Turning the phone fits again after 500 ms.
-10. The user can pick **PC size** or **Phone size** instead of Automatic.
+10. The user can pick **PC width** or **Fit phone** instead of Automatic (**Auto** in Settings, under Terminal width).
 
 **What it costs.** Output printed while a tab is narrow stays wrapped narrow in shells. Claude's classic
 renderer redraws its history on each size change. Rules 3, 6 and 9 keep changes few. Measure the redraw on a long session before building.
@@ -293,7 +293,7 @@ On an iPhone that spends the code in Safari. Safari must not pair: it shows step
 - The manifest has only an SVG icon. Add a 180 px PNG `apple-touch-icon`; check the icon on the phone.
 
 **Tailscale off** is the most common dead end: the installed app opens from its cache, so it can explain.
-**Why?** lists, in order: Tailscale is off on this phone; no internet; the PC is asleep or off; Remote was turned off. The app can't tell which one it is, and says "Check these in order".
+**Connection help** lists, in order: Tailscale is off on this phone; no internet; the PC is asleep or off; Remote was turned off. The app can't tell which one it is, and says "Check these in order".
 
 ---
 
@@ -685,7 +685,7 @@ The user agreed to all four; plain shells as blocks come after they have used th
 - **A step opens to what it printed or changed** (`talk_step`, feature `phone_steps`; `agents/step.rs`). Asked for when opened, never sent with the conversation, so a chat stays light. This changes the rule that tool output stays on the PC: it goes to a paired phone, for one call, on a tap. Secrets are masked before the text is cut (a cut secret would be missed), then at most 8 KB of output (a command's end, anything else's start) and 24 KB of changes.
 - **An edit is its lines**, green and red with `+` and `-`, so colour is not the only sign. A failed edit shows its error and no change.
 - **Tables are tables**, swiped sideways. Without its rule line it is no table and stays text.
-- **Quick replies** under a finished answer, gone while anything is typed, asked or running. Yes and Continue send at once; `/compact` and `/clear` are only written, since they change the conversation.
+- **Quick replies** under a finished answer, gone while anything is typed, asked or running. Yes and Continue send at once, and have Send's arrow and a fill; `/compact` and `/clear` are only written, since they change the conversation.
 - **Codex tells a command twice:** the script it wrote, and what that really ran (`exec-…` items, with the exit code). The second replaces the first, so a helper script no longer reads "exec" and a failed command says so.
 
 ### 2026-12-23, sixth round: shells as commands (`phone-shells`)

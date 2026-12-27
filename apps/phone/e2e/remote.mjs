@@ -213,6 +213,8 @@ async function main() {
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await c('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
   const shows = (t) => `document.querySelector('.grid')?.innerText.replace(/\\u00a0/g, ' ').includes(${JSON.stringify(t)})`;
+  /** What is under 44 px or over the edge now, in words; '' for nothing. */
+  const audit = () => ev(`const bad = []; for (const e of document.querySelectorAll('#remote button, #remote textarea, #remote input')) { if (!e.offsetParent) continue; const r = e.getBoundingClientRect(); if (r.width < 43.9 || r.height < 43.9) bad.push((e.getAttribute('aria-label') || e.innerText || e.id) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); } const over = document.documentElement.scrollWidth - innerWidth; if (over > 0) bad.push('over the edge by ' + over); return bad.join('; ')`);
   /** A tab's row in its project, the project opened first when it is folded (nothing goes on in it). */
   const row = async (name) => {
     if (!(await ev(`return [...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes(${JSON.stringify(name)}))`))) {
@@ -312,12 +314,12 @@ async function main() {
   // Its size: the phone's, and the PC told; then the PC's again when it is used there.
   heard.length = 0;
   await tap('.back.opt');
-  await tap('.opts button', 'Phone size');
+  await tap('.opts button', 'Fit phone');
   const sized = await hear((m) => m.type === 'sized' || (m.type === 'error'), 3000).catch(() => null);
   check('the_phone_fits_the_tab', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`), JSON.stringify(sized));
   await shot('08-fitted');
   say({ type: 'size_release', session_id: plainTab });
-  check('used_at_the_pc_it_is_wide_again', await until('the PC width', `document.querySelector('.pill.l')?.innerText.includes('Fit to phone')`));
+  check('used_at_the_pc_it_is_wide_again', await until('the PC width', `document.querySelector('.pill.l')?.innerText === 'Fit phone'`));
   await shot('09-pc-width');
 
   // (d) A flood, stopped.
@@ -405,7 +407,7 @@ async function main() {
     await tap('.back');
     await until('Home', `document.querySelector('.hbody')`);
   };
-  await setSize('Phone size');
+  await setSize('Fit phone');
   const hooked = await shell(`. ([scriptblock]::Create([IO.File]::ReadAllText('${path.join(bin, 'kaava-shell-integration.ps1')}')))`);
   say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: [...names, [hooked, 'hooked']].map(([session_id, name]) => ({ session_id, name })) }] });
   // The PC is told of a tab's size in that tab's stream.
@@ -421,7 +423,7 @@ async function main() {
   check('h_its_terminal_fits_when_asked_for', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`) && width() !== '', width());
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
-  await setSize('Automatic');
+  await setSize('Auto');
   say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }] });
 
   // (g) An agent's tab opened from its project is its conversation, live: what was said, what it did.
@@ -451,6 +453,18 @@ async function main() {
   check('g_an_edit_shows_what_went_and_came', await until('the change', `document.querySelector('.diff .m')?.innerText.includes('let x = 1;') && document.querySelector('.diff .p')?.innerText.includes('let _x = 1;')`));
   add('event_msg', { type: 'task_complete', last_agent_message: 'Two warnings are **gone**.' });
   check('g_quick_replies_wait_under_a_finished_answer', await until('the replies', `document.querySelector('.quick')?.offsetParent && document.querySelector('.quick').innerText.includes('Continue')`));
+  const sends = await ev(`return [...document.querySelectorAll('.quick button')].map((e) => [e.innerText, e.getAttribute('aria-label'), !!e.querySelector('svg')].join('|')).join()`);
+  check('g_a_quick_reply_says_whether_it_sends', sends === 'Yes|Send Yes now|true,Continue|Send Continue now|true,/compact|Insert /compact into draft|false,/clear|Insert /clear into draft|false', sends);
+  for (const [w, hgt] of [[320, 568], [375, 667], [430, 932], [844, 390], [390, 797]]) {
+    await metrics(w, hgt);
+    await wait(700);
+    const a = await audit();
+    check(`targets_and_edges_replies_${w}`, a === '', a);
+    await shot(`11a-replies-${w}`);
+  }
+  await tap('.title');
+  check('g_the_title_opens_the_tabs_and_says_so', (await ev(`return !!document.querySelector('.title .n svg') && document.querySelector('.title').getAttribute('aria-label').startsWith('Switch tabs, current tab Lint fixes, ')`)) && (await until('the tabs', `document.querySelector('.sheet h2')?.innerText === 'Tabs'`)));
+  await tap('.sheet .ib');
   await tap('.quick button', '/clear');
   check('g_a_command_is_written_not_sent', (await until('it written', `document.querySelector('#say').value === '/clear' && !document.querySelector('.quick').offsetParent`)) && !(await text()).includes('Sent'));
   await ev(`(() => { const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new Event('input')); })()`);
@@ -501,7 +515,7 @@ async function main() {
   await c('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   // The PC restarts its bridge: every phone's connection ends.
   say({ type: 'set_setting', key: 'phone', value: 'off' });
-  check('f_the_drop_is_said', await until('the strip', `document.querySelector('.strip')?.innerText.includes("Can't reach the PC")`, 45000));
+  check('f_the_drop_is_said', await until('the strip', `document.querySelector('.strip')?.innerText.replace(/\\s+/g, ' ')`+`.match(/^Disconnected since \\d{1,2}:\\d\\d( [AP]M)? · Retrying Connection help$/)`, 45000), await text('.strip'));
   check('f_send_is_off_and_the_text_kept', await ev(`return document.querySelector('.send').disabled && document.querySelector('#say').value === 'echo after-the-drop'`));
   await shot('12-lost');
   say({ type: 'set_setting', key: 'phone', value: 'on' });
@@ -527,8 +541,7 @@ async function main() {
   check('a_question_opens_its_card_where_you_are', await until('the card', `document.querySelector('.qt')?.innerText.includes('rm -r build')`));
   await wait(600);
 
-  // Sizes: nothing under 44 px, nothing over the edge, on each phone and turned sideways.
-  const audit = () => ev(`const bad = []; for (const e of document.querySelectorAll('#remote button, #remote textarea, #remote input')) { if (!e.offsetParent) continue; const r = e.getBoundingClientRect(); if (r.width < 43.9 || r.height < 43.9) bad.push((e.getAttribute('aria-label') || e.innerText || e.id) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); } const over = document.documentElement.scrollWidth - innerWidth; if (over > 0) bad.push('over the edge by ' + over); return bad.join('; ')`);
+  // The question and its keys, on each phone and turned sideways.
   for (const [w, hgt, name] of [[375, 667, 'small'], [430, 932, 'large'], [844, 390, 'sideways'], [390, 797, 'usual']]) {
     await metrics(w, hgt);
     await wait(700);
@@ -536,7 +549,7 @@ async function main() {
     check(`targets_and_edges_question_${name}`, a === '', a);
     await shot(`13-question-${name}`);
   }
-  await tap('.plain');
+  await tap('.plain', 'Use terminal keys');
   for (const [w, hgt, name] of [[375, 667, 'small'], [844, 390, 'sideways'], [390, 797, 'usual']]) {
     await metrics(w, hgt);
     await wait(700);
@@ -545,7 +558,8 @@ async function main() {
     await shot(`14-keys-${name}`);
   }
   check('send_is_off_while_it_asks', await ev(`return document.querySelector('.send').disabled`));
-  await tap('.noteat button', 'Show');
+  check('the_pause_is_said', (await text('.noteat')).replace(/\s+/g, ' ') === 'Enter selects the highlighted answer. Message sending is paused. Show choices', await text('.noteat'));
+  await tap('.noteat button', 'Show choices');
   await wait(700);
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
@@ -554,6 +568,16 @@ async function main() {
   const a = await audit();
   check('targets_and_edges_settings', a === '', a);
   await shot('15-settings');
+  const nowSize = () => text('.opts .now');
+  const small = await nowSize();
+  await tap('.opts .big');
+  check('the_text_size_is_said', small.replace(/\s+/g, ' ') === 'Text 17 Terminal 13' && (await nowSize()).replace(/\s+/g, ' ') === 'Text 19 Terminal 15', `${small} ${await nowSize()}`);
+  await metrics(320, 568);
+  await wait(700);
+  const narrow = await audit();
+  check('targets_and_edges_settings_320', narrow === '', narrow);
+  await shot('15-settings-320');
+  await metrics(390, 797);
 
   // The PIN: set, then asked of the phone once it has been away... by a supervisor that never saw it.
   await tap('.li', 'Ask for a PIN');

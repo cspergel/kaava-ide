@@ -141,10 +141,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   function strip(): HTMLElement | null {
     if (c.conn === 'live' || c.conn === 'off' || c.conn === 'old') return null;
     if (c.conn === 'connecting') return h('div.strip.calm', { role: 'status' }, h('span', null, `Connecting to ${c.pcName}…`));
-    const since = c.asOf === null ? '' : ` since ${hhmm(c.asOf)}`;
+    const at = c.asOf === null ? '' : ` since ${new Date(c.asOf).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     return c.conn === 'asleep'
-      ? h('div.strip', { role: 'status' }, h('span', null, `PC asleep${since}. It can't be woken from here.`), h('button', { type: 'button', onclick: retry }, 'Try now'))
-      : h('div.strip', { role: 'status' }, h('span', null, `Can't reach the PC${since}. Trying again.`), h('button', { type: 'button', onclick: () => show('why') }, 'Why?'));
+      ? h('div.strip', { role: 'status' }, h('span', null, `PC asleep${at}. It can't be woken from here.`), h('button', { type: 'button', onclick: retry }, 'Try now'))
+      : h('div.strip', { role: 'status' }, h('span', null, `Disconnected${at} ·\u00a0Retrying`), h('button', { type: 'button', onclick: () => show('why') }, 'Connection help'));
   }
   const retry = (): void => {
     shut();
@@ -297,7 +297,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const key = (k: Key | string, words: string, label: string, cls = ''): HTMLElement => h(`button${cls}`, { type: 'button', 'aria-label': label, 'data-key': k, onclick: (e: Event) => press(k, e.currentTarget as HTMLElement) }, h('span', null, words));
     dock.append(
       h('div.noteat'),
-      h('div.quick', { role: 'group', 'aria-label': 'Quick replies' }, ...QUICK.map(([words, now]) => h('button', { type: 'button', 'data-now': now ? '1' : '', onclick: () => quick(words, now) }, words))),
+      h('div.quick', { role: 'group', 'aria-label': 'Quick replies' }, ...QUICK.map(([words, now]) => h('button', { type: 'button', 'data-now': now ? '1' : '', 'aria-label': now ? `Send ${words} now` : `Insert ${words} into draft`, onclick: () => quick(words, now) }, words, now ? icon('up') : null))),
       h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l, only]) => key(k, w, l, `${k === 'ctrl_c' ? '.stop' : w.length === 1 ? '.arrow' : ''}${only ? `.for-${only === 'shell' ? 'shell' : 'agent'}` : ''}`))),
       h('div.comp', null, h('button.side', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('keys')), h('div.box', null, box), h('button.send', { type: 'button', onclick: () => (stopping() ? c.key(tabId, 'esc', `Asked ${c.tab(tabId)!.name} to stop`) : send()) }, h('span', null, icon('up')))),
       h('div.more', null, ...MORE.map(([k, w, l]) => key(k, w, l)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
@@ -426,9 +426,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const word = t ? stateWord(t) : 'Starting';
     const project = t?.project ?? starting!.project;
     const runs = kind === 'shell' ? '' : `${PROGRAM[kind]} · `;
-    fill(q('.title .n'), name, () => [name]);
+    fill(q('.title .n'), name, () => [h('span', null, name), icon('fold')]);
     fill(q('.title .d'), runs + word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${runs}${word} · ${project}`), spot(t?.color ?? null)]);
-    q('.title').setAttribute('aria-label', `${name}, ${project}, ${runs}${word}. Switch tab`);
+    q('.title').setAttribute('aria-label', `Switch tabs, current tab ${name}, ${project}, ${runs}${word}`);
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     // A conversation just begun in a tab started from here: from now on it is a chat.
     if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';
@@ -767,7 +767,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const back = !r.hidden && r.classList.contains('chatting') && r.scrollTop + r.clientHeight < r.scrollHeight - 200;
     fill(q('.pills'), [on, held, wide, l.stick, back].join(), () =>
       !on ? [back ? h('button.pill.end', { type: 'button', 'aria-label': 'Latest', onclick: () => r.scrollTo({ top: 1e7, behavior: smooth ? 'smooth' : 'auto' }) }, icon('down')) : null] : [
-        held ? h('button.pill.l', { type: 'button', onclick: () => (getSelection()?.removeAllRanges(), tabFill()) }, 'Paused while you select') : wide ? h('button.pill.l', { type: 'button', onclick: () => fit() }, icon('fit'), 'Fit to phone') : null,
+        held ? h('button.pill.l', { type: 'button', onclick: () => (getSelection()?.removeAllRanges(), tabFill()) }, 'Paused while you select') : wide ? h('button.pill.l', { type: 'button', onclick: () => fit() }, icon('fit'), 'Fit phone') : null,
         !held && !l.stick ? h('button.pill.end', { type: 'button', 'aria-label': 'Latest', onclick: () => ((l.stick = true), q('.term').scrollTo({ top: 1e7 }), pills()) }, icon('down')) : null,
       ],
     );
@@ -815,7 +815,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         : c.conn !== 'live' && box.value.trim()
           ? ['kept', () => h('div.note', null, h('p', null, 'Your text is kept here. It is never sent by itself.'))]
           : need
-            ? ['need', () => h('div.note.warn', null, h('p', null, `${PROGRAM[kind]} is asking. Send is off, because Enter would pick the marked answer.`), act('Show', () => ((l.keysOnly = false), tabFill(true))))]
+            ? ['need', () => h('div.note.warn', null, h('p', null, 'Enter selects the highlighted answer. Message sending is paused.'), act('Show choices', () => ((l.keysOnly = false), tabFill(true))))]
             : slow > 400
               ? [`slow${Math.floor(slow / 500)}`, () => h('div.note', null, h('p', null, `Sending… ${(slow / 1000).toFixed(1)} s`))]
               : c.screen?.fast
@@ -883,7 +883,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         null,
         m ? null : h('p', null, "Kaava can't tell these choices apart, so it shows no buttons for them. Move with the arrows, then Enter."),
         m ? null : h('div.duo', null, btn('up', '↑', 'Up'), btn('down', '↓', 'Down'), btn('esc', 'Esc', 'Escape'), btn('enter', 'Enter', 'Enter', '.gold')),
-        h('button.plain', { type: 'button', onclick: () => ((l.keysOnly = true), (l.view = 'screen'), tabFill(true)) }, m ? 'Type an answer instead' : 'All the keys'),
+        h('button.plain', { type: 'button', onclick: () => ((l.keysOnly = true), (l.view = 'screen'), tabFill(true)) }, m ? 'Use terminal keys' : 'All the keys'),
       ),
     );
     next.dataset.k = key;
@@ -1034,13 +1034,16 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   const field = (words: string): HTMLElement => h('div.fld', null, words);
   const opts = (list: Array<[string, string]>, cur: string, f: (v: string) => void): HTMLElement => h('div.opts', { role: 'group' }, ...list.map(([v, w]) => h('button', { type: 'button', 'aria-pressed': String(v === cur), onclick: () => f(v) }, w)));
-  const sizes = (): HTMLElement => h('div.opts', null, h('button', { type: 'button', 'aria-label': 'Smaller text', onclick: () => step(-1) }, 'A−'), h('button.big', { type: 'button', 'aria-label': 'Larger text', onclick: () => step(1) }, 'A+'));
+  /** The two sizes A− and A+ step together: a chat's or a command list's text, and the terminal's. */
+  const sizesNow = (): HTMLElement[] => [h('span', null, `Text ${READ[readStep]}`), h('span', null, `Terminal ${GRID[gridStep][0]}`)];
+  const sizes = (): HTMLElement => h('div.opts', null, h('button', { type: 'button', 'aria-label': 'Smaller text', onclick: () => step(-1) }, 'A−'), h('span.now', { role: 'status' }, ...sizesNow()), h('button.big', { type: 'button', 'aria-label': 'Larger text', onclick: () => step(1) }, 'A+'));
   function step(by: number): void {
     gridStep = Math.min(GRID.length - 1, Math.max(0, gridStep + by));
     readStep = Math.min(READ.length - 1, Math.max(0, readStep + by));
     put('grid', String(gridStep));
     put('read', String(readStep));
     textSizes();
+    app.querySelector('.now')?.replaceChildren(...sizesNow());
     if (top().v !== 'tab') return;
     if (c.screen?.phone) fit(true);
     tabFill(true);
@@ -1071,8 +1074,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       return [
         t?.name ?? 'Tab',
         [
-          field('Size'),
-          opts([['phone', 'Phone size'], ['pc', "PC's size"]], s?.phone ? 'phone' : 'pc', (v) => {
+          field('Terminal width'),
+          opts([['pc', 'PC width'], ['phone', 'Fit phone']], s?.phone ? 'phone' : 'pc', (v) => {
             shut();
             if (v === 'phone') {
               Object.assign(look(), { view: 'screen', chosen: true });
@@ -1080,7 +1083,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
               fit();
             } else {
               c.unfit(tabId);
-              say("Back to the PC's size.");
+              say("Back to the PC's width.");
             }
           }),
           field('Text size'),
@@ -1132,18 +1135,18 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   function settings(): void {
     const on = c.push?.on === true;
     const row = (title: string, sub: string, state: boolean, f: () => void, disabled = false): HTMLElement => h('button.li', { type: 'button', role: 'switch', 'aria-checked': String(state), disabled, onclick: f }, h('span.t', null, title, h('small', null, sub)), h('span.sw'));
-    const key = JSON.stringify([policy, on, c.live, c.pinSet, words, gridStep, c.pcName]);
+    const key = JSON.stringify([policy, on, c.live, c.pinSet, words, gridStep, readStep, c.pcName]);
     fill(view, key, () => [
       h('header.thead', null, h('button.back', { type: 'button', 'aria-label': 'Back', onclick: back }, icon('back')), h('div.title', null, h('h1.n', null, 'Settings'))),
       h(
         'main.scroll.set',
         null,
-        h('h2.sec', null, 'When I open a tab'),
+        h('h2.sec', null, 'Terminal width'),
         h(
           'div.in16',
           null,
-          opts([['auto', 'Automatic'], ['pc', "PC's size"], ['phone', 'Phone size']], policy, (v) => ((policy = v as Policy), put('size', v), draw())),
-          h('p', null, { auto: `Fits a tab to this phone when nobody has used the PC for ${AWAY_MS / 60_000} minutes. Otherwise it keeps the PC's width.`, pc: "Keeps the PC's width. You can still fit one tab at a time.", phone: 'Always fits the tab to this phone, even while someone is at the PC. The PC shows it narrow too.' }[policy]),
+          opts([['auto', 'Auto'], ['pc', 'PC width'], ['phone', 'Fit phone']], policy, (v) => ((policy = v as Policy), put('size', v), draw())),
+          h('p', null, { auto: `Fits a tab to this phone as you open it, when nobody has used the PC for ${AWAY_MS / 60_000} minutes. Otherwise it keeps the PC's width.`, pc: "Keeps the PC's width. You can still fit one tab at a time.", phone: 'Always fits the tab to this phone, even while someone is at the PC. The PC shows it narrow too.' }[policy]),
         ),
         h('h2.sec', null, 'Text size'),
         h('div.in16', null, sizes()),
