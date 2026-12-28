@@ -498,3 +498,34 @@ async fn a_shells_commands_come_with_known_keys_masked_and_only_while_remote_is_
     }
     kaava_supervisor::state::redact::global().release(held);
 }
+
+/// What changed in a project may hold a key a tab was started with: it is masked before it goes to another
+/// agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_between_agents_comes_with_known_keys_masked() {
+    const KEY: &str = "kaava-work-key-0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&work).status().unwrap();
+    assert!(init.success());
+    std::fs::write(work.join("config.ts"), format!("const key = '{KEY}'\n")).unwrap();
+    common::bundled_conpty();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let store = Arc::new(kaava_supervisor::state::Store::open(&state).unwrap());
+    let manager = Arc::new(SessionManager::new(1 << 20).with_store(store).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
+    let mut c = Client::connect(port, TOKEN).await;
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
+    let ServerMsg::Spawned { session } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+    let held = kaava_supervisor::state::redact::global().hold(&[kaava_supervisor::environment::SecretValue::new(KEY.into())]).unwrap();
+    c.send(&ClientMsg::Work { session_id: session.session_id, since: None, diff: true }).await;
+    let ServerMsg::Work { work: Some(w), .. } = c.expect(|m| matches!(m, ServerMsg::Work { .. })).await else { panic!("no work") };
+    let diff = w.changes.diff.unwrap();
+    assert!(diff.contains(&format!("+const key = '{}'", "\u{2022}".repeat(KEY.len()))) && !diff.contains(KEY), "{diff}");
+    kaava_supervisor::state::redact::global().release(held);
+    manager.kill_all();
+}
