@@ -17,7 +17,8 @@
 //!   aside as `state.db.corrupt-<Unix ms>` (with its `-wal` and `-shm`), and a new one is created.
 //!   Any other failure (busy, locked, an I/O error, a file that cannot be opened) sets nothing
 //!   aside: the open fails, the supervisor runs with nothing saved, and the file is kept as it is.
-//!   What can still be read of a set-aside file comes into the new one ([`super::salvage`]).
+//!   What can still be read of a set-aside file comes into the new one ([`super::salvage`]), which is
+//!   made whole, as `state.db.new`, before the damaged one is moved: cut short, it is tried again.
 //!   Set-aside files are deleted once what they hold is [`policy::CORRUPT_KEEP`] old (by their last
 //!   write, not the set-aside), and by Clear all.
 //!
@@ -164,6 +165,7 @@ impl Db {
             remove_old_set_aside(dir, now);
         }
         let mut opened = Opened::default();
+        finish_replacing(path, &mut opened)?;
         let existed = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
         if existed {
             match peek_version(path) {
@@ -177,7 +179,7 @@ impl Db {
                 Ok(_) => {}
                 Err(e) if is_damage(&e) => {
                     eprintln!("state.db cannot be read ({}): setting it aside", sqlite_code(&e));
-                    opened.set_aside = Some(set_aside(path, now)?);
+                    replace(path, now, steps, &mut opened)?;
                 }
                 Err(e) => return Err(not_now(&e)),
             }
@@ -188,28 +190,15 @@ impl Db {
             if !quick_check_passes(&conn).map_err(|e| not_now(&e))? {
                 drop(conn);
                 eprintln!("state.db failed its integrity check after an unclean end: setting it aside");
-                opened.set_aside = Some(set_aside(path, now)?);
+                replace(path, now, steps, &mut opened)?;
                 conn = open_rw(path)?;
             }
         }
         let creating = user_version(&conn)? == 0 && table_count(&conn)? == 0;
         apply_pragmas(&conn, creating)?;
-        // What the damaged file still says of the tabs comes along, read at its own schema version. A
-        // rescue that fails leaves the new file empty, as it was.
-        let old = opened.set_aside.as_deref().filter(|_| creating).and_then(|p| Some((p, super::salvage::version(p)?)));
-        if let Some((from, v)) = old.filter(|(_, v)| (1..=steps.len() as u32).contains(v)) {
-            migrate(&mut conn, &steps[..v as usize])?;
-            match super::salvage::take(from, &mut conn) {
-                Ok(n) => {
-                    opened.salvaged = n;
-                    eprintln!("state.db: {n} sessions were read from the damaged file");
-                }
-                Err(e) => eprintln!("state.db: nothing could be read from the damaged file: {e:#}"),
-            }
-        }
-        opened.migrated_from = migrate(&mut conn, steps)?;
+        opened.migrated_from = migrate(&mut conn, steps)?.or(opened.migrated_from);
         opened.version = user_version(&conn)?;
-        opened.created = creating;
+        opened.created = creating || opened.set_aside.is_some();
         conn.execute("DELETE FROM settings WHERE key = ?1", [CLEAN]).context("clear the clean-shutdown mark")?;
         // Project binders (their plan, Task 1): the first open after migration 0007 fills them from
         // the projects, once. A failure leaves its mark for the next open, and this one goes on.
@@ -313,6 +302,87 @@ fn sqlite_code(e: &rusqlite::Error) -> String {
     }
 }
 
+/// The name of the file that is to take a damaged one's place, while it is made.
+const NEW: &str = ".new";
+
+/// A new file in the place of the damaged one at `path`, with what can still be read of it, at the
+/// newest schema version. It is made whole beside it first; then the damaged one is set aside, and the
+/// new one takes its name. So as long as a file is at `path`, a new one beside it is not finished, or not
+/// known to be: it is started over. Once none is, the new one is whole ([`finish_replacing`]).
+fn replace(path: &Path, now: i64, steps: &[&str], opened: &mut Opened) -> Result<()> {
+    let new = with_suffix(path, NEW);
+    remove_new(path)?;
+    let mut conn = open_rw(&new)?;
+    // One file, on the disk at each commit: nothing beside it is needed when it is renamed.
+    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY;")?;
+    // Read at the damaged file's own schema version.
+    if let Some(v) = super::salvage::version(path).filter(|v| (1..=steps.len() as u32).contains(v)) {
+        migrate(&mut conn, &steps[..v as usize])?;
+        match super::salvage::take(path, &mut conn) {
+            Ok(n) => {
+                opened.salvaged = n;
+                eprintln!("state.db: {n} sessions were read from the damaged file");
+            }
+            // The new file's trouble, not the damaged one's: tried again at the next start.
+            Err(e) if e.downcast_ref::<rusqlite::Error>().is_some_and(no_room) => return Err(e.context("write what the damaged state.db still holds")),
+            Err(e) => eprintln!("state.db: nothing could be read from the damaged file: {e:#}"),
+        }
+    }
+    opened.migrated_from = migrate(&mut conn, steps)?;
+    conn.close().map_err(|(_, e)| e).context("close the new state.db")?;
+    opened.set_aside = Some(set_aside(path, now)?);
+    std::fs::rename(&new, path).context("put the new state.db in place")
+}
+
+/// [`replace`], if it was cut short once the damaged file was moved. Whatever else is left of one goes.
+fn finish_replacing(path: &Path, opened: &mut Opened) -> Result<()> {
+    let new = with_suffix(path, NEW);
+    if path.exists() || !new.exists() {
+        // Tried again when it is needed.
+        let _ = remove_new(path);
+        return Ok(());
+    }
+    let whole = open_rw(&new).ok().is_some_and(|c| user_version(&c).is_ok_and(|v| v > 0) && quick_check_passes(&c).unwrap_or(false));
+    if !whole {
+        return remove_new(path);
+    }
+    // The damaged file's own WAL, not moved yet, never stays beside the new one.
+    let aside = newest_set_aside(path);
+    for suffix in ["-wal", "-shm"] {
+        let left = with_suffix(path, suffix);
+        if left.exists() && !aside.as_ref().map(|a| with_suffix(a, suffix)).is_some_and(|to| !to.exists() && std::fs::rename(&left, to).is_ok()) {
+            std::fs::remove_file(&left).with_context(|| format!("take away {}", left.display()))?;
+        }
+    }
+    std::fs::rename(&new, path).context("put the new state.db in place")?;
+    eprintln!("state.db: the new file made from a damaged one is in place now");
+    opened.set_aside = aside;
+    Ok(())
+}
+
+/// Takes away a new file that was not finished, with what SQLite keeps beside it.
+fn remove_new(path: &Path) -> Result<()> {
+    let new = with_suffix(path, NEW);
+    for suffix in ["-journal", "-wal", "-shm", ""] {
+        let p = with_suffix(&new, suffix);
+        match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("take away {}", p.display())),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn newest_set_aside(path: &Path) -> Option<PathBuf> {
+    let at = |e: &std::fs::DirEntry| e.file_name().to_str()?.strip_prefix(&format!("{FILE}.corrupt-"))?.parse::<i64>().ok();
+    std::fs::read_dir(path.parent()?).ok()?.flatten().filter_map(|e| Some((at(&e)?, e.path()))).max().map(|(_, p)| p)
+}
+
+/// Whether `e` is of a disk that takes no more now.
+pub(super) fn no_room(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull | rusqlite::ErrorCode::SystemIoFailure))
+}
+
 fn open_rw(path: &Path) -> Result<Connection> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .with_context(|| format!("open {}", path.display()))
@@ -383,9 +453,9 @@ fn set_aside_name(now: i64) -> String {
     format!("{FILE}.corrupt-{now}")
 }
 
-/// Moves `path` (and its `-wal` and `-shm`, first: a WAL left beside a new file could be replayed
-/// into it) to its set-aside name. Returns where the file went. If any move fails, the ones done
-/// are undone, so the file is never left without its WAL.
+/// Moves `path`, then its `-wal` and `-shm`, to its set-aside name. Returns where the file went. If any
+/// move fails, the ones done are undone, so the file is never left without its WAL. Cut short, the file
+/// is moved and its WAL is not: [`finish_replacing`] sees to that before another file has its name.
 fn set_aside(path: &Path, now: i64) -> Result<PathBuf> {
     let to = path.with_file_name(set_aside_name(now));
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -394,7 +464,7 @@ fn set_aside(path: &Path, now: i64) -> Result<PathBuf> {
             let _ = std::fs::rename(to, from);
         }
     };
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm"] {
         let from = with_suffix(path, suffix);
         if from.exists() {
             let dest = with_suffix(&to, suffix);
@@ -404,10 +474,6 @@ fn set_aside(path: &Path, now: i64) -> Result<PathBuf> {
             }
             moved.push((from, dest));
         }
-    }
-    if let Err(e) = std::fs::rename(path, &to) {
-        undo(&moved);
-        return Err(e).with_context(|| format!("set aside {}", path.display()));
     }
     Ok(to)
 }
@@ -610,6 +676,84 @@ mod tests {
         }
     }
 
+    /// Three tabs and a layout in a file with one bad page of something else. Its bytes.
+    fn damaged_with_tabs(dir: &Path) -> Vec<u8> {
+        use super::super::records;
+        let (mut db, _) = open(dir);
+        let uuid = |n: u32| format!("0b6f2c1e-8d1a-4c3e-9f00-{n:012}");
+        for n in 0..3 {
+            let new = records::NewSession { uuid: uuid(n), run_id: "r".into(), program: kaava_ipc::Program::Shell, cwd: r"C:\p".into(), cols: 80, rows: 24, cmdline: "x".into() };
+            records::session_spawned(&mut db, &new).unwrap();
+        }
+        let tabs: Vec<_> = (0..3).map(|n| kaava_ipc::TabRecord { position: n, session_key: uuid(n), project: None }).collect();
+        records::save_layout(&mut db, "native", &tabs, &serde_json::json!({ "v": 1 })).unwrap();
+        drop(db);
+        damaged(dir, false);
+        std::fs::read(dir.join(FILE)).unwrap()
+    }
+
+    fn tabs(db: &mut Db) -> usize {
+        super::super::records::load_state(db, "native").unwrap().tabs.len()
+    }
+
+    /// 2026-12-28, must fail: the damaged file was set aside before the new one held what it gave back: a
+    /// supervisor killed between the two started with nothing, for good. Here at each point it can be.
+    #[test]
+    fn a_rescue_cut_short_anywhere_is_finished_at_the_next_start() {
+        let from = tempfile::tempdir().unwrap();
+        let bytes = damaged_with_tabs(from.path());
+        // The file it makes, finished, as it is before it takes the other's place.
+        let done = {
+            std::fs::write(from.path().join(FILE), &bytes).unwrap();
+            let (mut db, _) = open(from.path());
+            db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+            drop(db);
+            std::fs::read(from.path().join(FILE)).unwrap()
+        };
+        let (new, aside) = (format!("{FILE}.new"), set_aside_name(T0 - 5));
+        let at = |files: &[(&str, &[u8])]| {
+            let dir = tempfile::tempdir().unwrap();
+            for (n, b) in files {
+                std::fs::write(dir.path().join(n), b).unwrap();
+            }
+            let (mut db, opened) = open(dir.path());
+            assert_eq!(tabs(&mut db), 3, "{:?}", files.iter().map(|f| f.0).collect::<Vec<_>>());
+            assert_eq!(pragma::<String>(&mut db, "integrity_check"), "ok");
+            assert!(opened.created && opened.set_aside.as_ref().is_some_and(|p| std::fs::read(p).unwrap() == bytes), "{opened:?}");
+            drop(db);
+            let left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".new")).collect();
+            assert!(left.is_empty(), "{left:?}");
+            let (mut db, opened) = open(dir.path());
+            assert_eq!((tabs(&mut db), opened.set_aside, opened.created), (3, None, false), "and it is over");
+        };
+        // While it is made: whatever is there of it is started over.
+        at(&[(FILE, &bytes)]);
+        at(&[(FILE, &bytes), (&new, &done[..5000]), (&format!("{new}-journal"), b"half"), (&format!("{new}-wal"), b"half")]);
+        at(&[(FILE, &bytes), (&new, &done)]);
+        // The damaged file moved, its WAL not yet; then that too.
+        at(&[(&aside, &bytes), (&format!("{FILE}-wal"), b"the damaged file's"), (&new, &done)]);
+        at(&[(&aside, &bytes), (&new, &done)]);
+    }
+
+    /// A new file that can't be made or put in place leaves the damaged one where it is, for the next start.
+    #[test]
+    fn a_rescue_that_cannot_be_finished_now_keeps_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = damaged_with_tabs(dir.path());
+        let path = dir.path().join(FILE);
+        std::fs::create_dir(dir.path().join(format!("{FILE}.new"))).unwrap();
+        assert!(Db::open(dir.path(), clock_at(T0)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_dir(dir.path().join(format!("{FILE}.new"))).unwrap();
+        // Held by another program: readable, not movable.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap();
+        assert!(Db::open(dir.path(), clock_at(T0)).is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(tabs(&mut open(dir.path()).0), 3);
+    }
+
     #[test]
     fn a_clean_end_skips_the_check() {
         let dir = tempfile::tempdir().unwrap();
@@ -674,6 +818,11 @@ mod tests {
         // Held without FILE_SHARE_DELETE: it cannot be renamed while this is open.
         const FILE_SHARE_READ: u32 = 1;
         let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        assert!(set_aside(&path, T0).is_err());
+        assert!(!with_suffix(&dir.path().join(set_aside_name(T0)), "").exists());
+        drop(held);
+        // The same when it is the WAL that can't be moved.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(with_suffix(&path, "-wal")).unwrap();
         assert!(set_aside(&path, T0).is_err());
         drop(held);
         for (suffix, bytes) in [("", &b"main"[..]), ("-wal", b"wal"), ("-shm", b"shm")] {

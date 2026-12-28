@@ -1,5 +1,5 @@
-//! What can still be read of a damaged `state.db`, taken into the new one ([`super::db`] sets the
-//! damaged file aside first, and it is only read here). One bad page, most often in a saved screen,
+//! What can still be read of a damaged `state.db`, taken into the new one that [`super::db`] makes
+//! beside it (it is only read here). One bad page, most often in a saved screen,
 //! used to lose every tab, project and layout with it.
 //!
 //! - **Only what brings the tabs back** ([`TABLES`]), and the settings. Not the phones paired with this
@@ -62,7 +62,12 @@ fn take_all(old: &Connection, into: &mut Connection) -> Result<usize> {
                     Ok(Some(r)) => {
                         let values: rusqlite::Result<Vec<Value>> = (0..columns.len()).map(|i| r.get(i)).collect();
                         if let Ok(v) = values {
-                            let _ = put.execute(params_from_iter(v));
+                            // A row the new file refuses is left out; a disk that takes no more ends it.
+                            if let Err(e) = put.execute(params_from_iter(v))
+                                && super::db::no_room(&e)
+                            {
+                                return Err(e.into());
+                            }
                         }
                     }
                     Ok(None) => break true,
