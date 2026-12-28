@@ -557,3 +557,94 @@ describe('an Enter the agent lost', () => {
     expect(pc.take('remote_input')).toHaveLength(1);
   });
 });
+
+describe('tasks', () => {
+  const works = (o: object = {}, tasks: object[] = [{ id: 12, session_id: 2, lead: 1, title: 'Add tests', agent: 'codex', stage: 'working' }, { id: 13, lead: 1, title: 'Docs', agent: 'claude', stage: 'ready', files: 1, added: 2 }]): void =>
+    pc.say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', tabs: [{ session_id: 1, name: 'Checkout', gives: ['codex', 'nonsense', 'claude'] }, { session_id: 2, name: 'Add tests' }] }], tasks, open: true, ...o });
+  beforeEach(() => {
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_tasks'] });
+    works();
+    pc.sent = [];
+  });
+
+  it('come only from a Kaava that can tell them', () => {
+    expect(c.tasks().map((t) => [t.id, t.stage])).toEqual([[12, 'working'], [13, 'ready']]);
+    expect([c.tab(1)!.gives, c.tab(2)!.gives]).toEqual([['codex', 'claude'], []]);
+    pc.say(welcome);
+    expect(c.tasks()).toEqual([]);
+    c.lookAt({ id: 12 } as any);
+    expect(c.give(1, 'codex', 'Add tests', () => {})).toBe(false);
+    expect([pc.take('task_see'), pc.take('task_give')]).toEqual([[], []]);
+  });
+
+  it("follow their agent's own tab once the PC's window is closed", () => {
+    works({ open: false });
+    expect(c.tasks().map((t) => t.stage)).toEqual(['rested', 'ready']);
+    pc.say({ type: 'tab_state', session_id: 2, agent: 'codex', state: 'needs_you', since: 5 });
+    expect(c.tasks()[0].stage).toBe('needs_you');
+    works();
+    expect(c.tasks()[0].stage).toBe('working');
+  });
+
+  it('are read one at a time, again only when they changed or when asked', () => {
+    const [a, b] = c.tasks();
+    c.lookAt(a);
+    c.lookAt(a);
+    c.lookAt(b);
+    expect(pc.take('task_see').map((m) => m.task)).toEqual([12]);
+    pc.say({ type: 'task_seen', task: 12, changes: { tree: '', files: [{ path: 'a.rs', added: 1, removed: 0, kind: 'new' }], added: 1, removed: 0 } });
+    expect(c.looked.get(12)!.files[0].path).toBe('a.rs');
+    expect(pc.take('task_see').map((m) => m.task)).toEqual([13]);
+    pc.say({ type: 'task_seen', task: 13, why: 'No', gone: false });
+    c.lookAt(a);
+    expect(pc.take('task_see')).toEqual([]);
+    c.lookAt({ ...a, stage: 'ready' });
+    expect(pc.take('task_see')).toHaveLength(1);
+    pc.pass(30_000);
+    expect([c.looking, c.looked.get(12)!.why]).toEqual([null, "The PC hasn't answered"]);
+    c.lookAt({ ...a, stage: 'ready' }, true);
+    expect(pc.take('task_see')).toHaveLength(1);
+    // Gone from the PC's list: nothing kept of it.
+    works({}, []);
+    expect(c.looked.size).toBe(0);
+  });
+
+  it('are given once, and why not is said', () => {
+    const said: unknown[] = [];
+    const give = (text = ' Add tests\u0007 '): boolean => c.give(1, 'codex', text, (w) => said.push(w));
+    expect(give('  ')).toBe(false);
+    expect(give()).toBe(true);
+    expect(give()).toBe(false);
+    const [m] = pc.take('task_give');
+    expect(m).toMatchObject({ session_id: 1, agent: 'codex', text: 'Add tests' });
+    pc.say({ type: 'task_given', id: 'another', task: 3 });
+    expect(said).toEqual([]);
+    pc.say({ type: 'task_given', id: m.id, refused: 'no_window' });
+    pc.say({ type: 'task_given', id: m.id, task: 3 });
+    expect([said, c.giving]).toEqual([['no_window'], false]);
+    // Settled: the same words are a new task.
+    give();
+    const [n] = pc.take('task_give');
+    expect(n.id).not.toBe(m.id);
+    // Not answered: the same words go under the same number while the PC remembers it, then a new one.
+    pc.pass(10_000);
+    expect(said).toEqual(['no_window', 'late']);
+    give();
+    expect(pc.take('task_give')[0].id).toBe(n.id);
+    pc.drop();
+    expect(said).toEqual(['no_window', 'late', 'late']);
+    c.attach(pc.transport());
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_tasks'] });
+    expect(pc.take('task_give')).toEqual([]);
+    pc.pass(60_000);
+    c.attach(pc.transport());
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_tasks'] });
+    give();
+    const [o] = pc.take('task_give');
+    expect(o.id).not.toBe(n.id);
+    // The answer comes after all.
+    pc.pass(10_000);
+    pc.say({ type: 'task_given', id: o.id, task: 5 });
+    expect(pc.said.at(-1)).toBe('The PC has the task after all.');
+  });
+});

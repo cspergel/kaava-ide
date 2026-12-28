@@ -8,6 +8,7 @@
 import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
 import { merge, type Shell } from './shell';
+import { agents, cleanTask, seen as seenOf, tasks as tasksOf, type Agent, type Seen, type Task } from './tasks';
 import { boxHolds, gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
@@ -31,6 +32,10 @@ const SHELL_MOST = 60;
 const STEPS_MOST = 40;
 const ANSWER_MS = 4_000;
 const REPLY_MS = 10_000;
+/** A task's copy is read whole before it is answered. */
+const SEE_MS = 30_000;
+/** The PC remembers a task it was given this long: the same one again is not given twice. */
+const GIVEN_MS = 60_000;
 /** How long an agent has to take an Enter before the screen is looked at. */
 const ENTER_MS = 800;
 
@@ -40,7 +45,7 @@ export type Key =
   | 'enter' | 'esc' | 'tab' | 'shift_tab' | 'up' | 'down' | 'left' | 'right' | 'home' | 'end' | 'page_up' | 'page_down'
   | 'backspace' | 'delete' | 'ctrl_c' | 'ctrl_d' | 'ctrl_l' | 'ctrl_o' | 'ctrl_r' | 'ctrl_z';
 export type Kind = 'shell' | 'claude' | 'codex';
-export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed';
+export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed' | 'no_window' | 'no_task';
 type Item = { kind: 'text'; text: string } | { kind: 'paste'; text: string; enter?: true; lines?: true } | { kind: 'key'; name: Key };
 type Guard = { rows?: Array<{ row: number; text: string }>; not_asking?: true };
 
@@ -63,6 +68,8 @@ export interface Tab {
   mark: Mark;
   /** Done or failed, and not opened since. */
   unseen: boolean;
+  /** The agents that can be given a task from it now. */
+  gives: Agent[];
   /** Unseen and done: how its answer starts, once the PC has sent it. */
   gist: string;
 }
@@ -165,6 +172,16 @@ export class Client {
   unsure: number | null = null;
   /** The choice being picked. */
   picking: number | null = null;
+  /** The PC's Kaava window is open: how far a task is comes from there, and only it takes a new one. */
+  windowOpen = false;
+  /** The PC can tell tasks, and be given one. */
+  canTask = false;
+  /** What tasks changed, by their numbers, as last read. */
+  looked = new Map<number, Seen>();
+  /** The task being read now. */
+  looking: number | null = null;
+  /** The task being given. */
+  giving = false;
   onChange: () => void = () => {};
   /** One true thing to say, once. */
   onSay: (words: string) => void = () => {};
@@ -180,7 +197,14 @@ export class Client {
   private states = new Map<number, { agent: string | null; state: AgentState | null; since: number }>();
   private asks = new Map<number, string>();
   private missions = new Map<number, { title: string; leads: number[]; last: number }>();
-  private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string }> }> = [];
+  private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string; gives: Agent[] }> }> = [];
+  private taskList: Task[] = [];
+  /** How each task stood when it was last read, and the one to read next. */
+  private lookedAt = new Map<number, string>();
+  private lookNext: Task | null = null;
+  private lookN = 0;
+  /** The last task given: its number is asked again, not a new one, while the PC remembers it. */
+  private gave: { id: string; what: string; at: number; done: ((why: Refusal | 'late' | null) => void) | null } | null = null;
   /** The turn (by its `since`) whose answer was asked for, per tab. */
   private asked = new Map<number, number>();
   /** The last text sent to each agent tab, and how many Enters were followed there. */
@@ -257,6 +281,9 @@ export class Client {
       this.onDraft(p.tab);
     }
     this.waits.clear();
+    if (this.looking !== null) this.lookedAt.delete(this.looking);
+    this.looking = this.lookNext = null;
+    this.given('late');
     this.idle = [];
     this.picking = null;
     this.onChange();
@@ -326,6 +353,7 @@ export class Client {
         this.scrolls = features.includes('phone_scroll');
         this.canStep = features.includes('phone_steps');
         this.canShell = features.includes('phone_shells');
+        this.canTask = features.includes('phone_tasks');
         this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
@@ -379,7 +407,10 @@ export class Client {
         if (this.sessions.has(id)) Object.assign(this.sessions.get(id)!, { alive: false, exitCode: num(m.exit_code) ? m.exit_code : null });
         break;
       case 'workspace':
-        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), color: str(p.color) ? p.color.toLowerCase() : null, tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name) })) }));
+        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), color: str(p.color) ? p.color.toLowerCase() : null, tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name), gives: agents(t.gives) })) }));
+        this.taskList = tasksOf(m.tasks);
+        this.windowOpen = m.open === true;
+        for (const n of this.looked.keys()) if (!this.taskList.some((t) => t.id === n)) this.looked.delete(n), this.lookedAt.delete(n);
         this.send({ type: 'list' });
         break;
       case 'tab_state':
@@ -423,6 +454,21 @@ export class Client {
         this.shells.set(id, merge(this.shells.get(id), m.shell));
         if (this.shellMoved) this.shellSoon();
         break;
+      case 'task_seen': {
+        const n = Number(m.task);
+        if (this.taskList.some((t) => t.id === n)) this.looked.set(n, seenOf(m));
+        if (this.looking === n) this.lookDone();
+        break;
+      }
+      case 'task_given':
+        if (this.gave?.id !== m.id) break;
+        if (this.gave!.done) this.given(str(m.refused) ? (m.refused as Refusal) : null);
+        else {
+          // After it was said to be in doubt.
+          this.gave = null;
+          this.onSay(str(m.refused) ? refusalWords(m.refused as Refusal) : 'The PC has the task after all.');
+        }
+        break;
       case 'pc_use':
         this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
         return;
@@ -439,7 +485,7 @@ export class Client {
         this.sessions.set(tab, { alive: true, exitCode: null, title: str(s?.title) ? s.title : '', agent: str(s?.agent) ? s.agent : s?.program === 'claude' ? 'claude' : null, key: str(s?.key) ? s.key : null });
         const p = this.workspace.find((w) => w.id === m.project);
         // The desktop names it when it has made the tab; until then the phone's own word.
-        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell' });
+        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell', gives: [] });
         this.onStarted(String(m.id), tab);
         break;
       }
@@ -513,11 +559,11 @@ export class Client {
   // ---- finding a tab ----
 
   tab(id: number): Tab | null {
-    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name, p.color);
+    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name, p.color, t.gives);
     return this.sessions.has(id) ? this.make(id, this.sessions.get(id)!.title.replace(/^S\d+ · /, ''), 'Other tabs') : null;
   }
 
-  private make(id: number, name: string, project: string, color: string | null = null): Tab | null {
+  private make(id: number, name: string, project: string, color: string | null = null, gives: Agent[] = []): Tab | null {
     const s = this.sessions.get(id);
     if (!s) return null;
     const st = this.states.get(id);
@@ -527,7 +573,7 @@ export class Client {
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
     const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
-    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gist: unseen && mark === 'done' ? gist(this.answers.get(id)?.text ?? '') : '' };
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, gist: unseen && mark === 'done' ? gist(this.answers.get(id)?.text ?? '') : '' };
   }
 
   projects(): Project[] {
@@ -535,7 +581,7 @@ export class Client {
     const out = this.workspace.map((p) => {
       const tabs = p.tabs.flatMap((t) => {
         placed.add(t.id);
-        return this.make(t.id, t.name, p.name, p.color) ?? [];
+        return this.make(t.id, t.name, p.name, p.color, t.gives) ?? [];
       });
       return { id: p.id, name: p.name, color: p.color, groups: this.grouped(tabs) };
     });
@@ -562,6 +608,77 @@ export class Client {
     return this.tabs()
       .filter((t) => t.mark === 'need')
       .sort((a, b) => a.since - b.since);
+  }
+
+  // ---- tasks ----
+
+  /** The tasks open on the PC. With its window closed, what an agent does since is its tab's word. */
+  tasks(): Task[] {
+    if (!this.canTask) return [];
+    return this.windowOpen ? this.taskList : this.taskList.map((t) => ({ ...t, stage: this.stageSince(t) }));
+  }
+  private stageSince(t: Task): Task['stage'] {
+    const tab = t.tab === null ? null : this.tab(t.tab);
+    if (tab?.mark === 'work') return 'working';
+    if (tab?.mark === 'need') return 'needs_you';
+    return ['making', 'working', 'needs_you', 'counting', 'bringing'].includes(t.stage) ? 'rested' : t.stage;
+  }
+  /** Reads what `t` changed, unless it was read as it stands; `again`: whatever was read. One at a time. */
+  lookAt(t: Task, again = false): void {
+    if (!this.live || !this.canTask) return;
+    const now = [t.stage, t.files, t.added, t.removed].join();
+    if (!again && this.lookedAt.get(t.id) === now) return;
+    if (this.looking !== null) {
+      if (this.looking !== t.id || !again) this.lookNext = t;
+      return;
+    }
+    this.lookedAt.set(t.id, now);
+    this.looking = t.id;
+    const n = (this.lookN += 1);
+    this.send({ type: 'task_see', task: t.id });
+    this.clock.after(() => {
+      if (this.looking !== t.id || this.lookN !== n) return;
+      this.looked.set(t.id, seenOf({ why: "The PC hasn't answered" }));
+      this.lookDone();
+      this.onChange();
+    }, SEE_MS);
+  }
+  private lookDone(): void {
+    this.looking = null;
+    const next = this.lookNext;
+    this.lookNext = null;
+    if (next) this.lookAt(next);
+  }
+  /**
+   * Gives `agent` a task from tab `lead`. `done`: null once the PC has it, why not, or 'late' when it is
+   * not known: the same words again within a minute are the same task to the PC, never a second one.
+   */
+  give(lead: number, agent: Agent, text: string, done: (why: Refusal | 'late' | null) => void): boolean {
+    const words = cleanTask(text);
+    if (!this.live || !this.canTask || this.giving || !words) return false;
+    const now = this.clock.now();
+    const what = JSON.stringify([lead, agent, words]);
+    const same = this.gave && this.gave.what === what && now - this.gave.at < GIVEN_MS ? this.gave : null;
+    this.n += 1;
+    const g = (this.gave = { id: same?.id ?? `t${now.toString(36)}-${this.n}`, what, at: same?.at ?? now, done });
+    this.giving = true;
+    this.send({ type: 'task_give', id: g.id, session_id: lead, agent, text: words });
+    this.clock.after(() => {
+      if (this.gave !== g) return;
+      this.given('late');
+      this.onChange();
+    }, REPLY_MS);
+    this.onChange();
+    return true;
+  }
+  private given(why: Refusal | 'late' | null): void {
+    const done = this.gave?.done;
+    if (!this.gave || !done) return;
+    this.gave.done = null;
+    this.giving = false;
+    // Settled: the same words later are a new task.
+    if (why !== 'late') this.gave = null;
+    done(why);
   }
 
   sawTab(id: number): void {
@@ -896,9 +1013,13 @@ export function refusalWords(why: Refusal | undefined): string {
     case 'no_project':
       return 'That project is not on the PC any more.';
     case 'limit':
-      return 'Too many tabs started in the last hour. Start it at the PC.';
+      return 'Too many started from the phone in the last hour. Start it at the PC.';
     case 'failed':
       return "The PC couldn't start it.";
+    case 'no_window':
+      return "Kaava's window is closed on the PC. Open it there first.";
+    case 'no_task':
+      return "This tab can't be given a task now.";
     default:
       return 'The PC refused this.';
   }

@@ -104,11 +104,15 @@ async function main() {
     }
   }
   if (!ep) throw new Error('the supervisor did not start');
-  const pc = new WebSocket(`ws://127.0.0.1:${ep.port}`);
-  pc.binaryType = 'arraybuffer';
+  let pc = null;
   const heard = [];
-  pc.onmessage = (e) => typeof e.data === 'string' && heard.push(JSON.parse(e.data));
-  await new Promise((r) => (pc.onopen = r));
+  const connect = async () => {
+    pc = new WebSocket(`ws://127.0.0.1:${ep.port}`);
+    pc.binaryType = 'arraybuffer';
+    pc.onmessage = (e) => typeof e.data === 'string' && heard.push(JSON.parse(e.data));
+    await new Promise((r) => (pc.onopen = r));
+  };
+  await connect();
   const say = (m) => pc.send(JSON.stringify(m));
   const hear = async (f, ms = 15000) => {
     for (let t = 0; t < ms; t += 25) {
@@ -210,6 +214,8 @@ async function main() {
   const shot = async (name) => {
     if (!shots) return;
     await wait(250);
+    // No picture names the PC it was taken on.
+    await ev(`const h = document.querySelector('.hhead h1'); if (h) h.textContent = 'Studio'`);
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await c('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
   const shows = (t) => `document.querySelector('.grid')?.innerText.replace(/\\u00a0/g, ' ').includes(${JSON.stringify(t)})`;
@@ -532,6 +538,162 @@ async function main() {
   say({ type: 'kill', session_id: forgetful });
   tabsNow(names);
   await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Forgetful'))`);
+
+  // (j) Tasks: real copies in a real repository, two stand-ins for Codex at work in them; this script is
+  // the PC's window, which tells how each stands and opens the ones the phone gives.
+  const repo = path.join(dir, 'clock');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src', 'time.rs'), 'fn now() {\n    0\n}\n');
+  for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.name', 'Test'], ['config', 'user.email', 'test@example.com'], ['config', 'core.autocrlf', 'false'], ['add', '.'], ['commit', '-q', '-m', 'first']]) spawnSync('git', args, { cwd: repo, stdio: 'ignore' });
+  heard.length = 0;
+  say({ type: 'spawn_agent', agent: 'codex', cwd: repo, cols: 120, rows: 30 });
+  const lead = (await hear((m) => m.type === 'spawned')).session.session_id;
+  const task = async (text, writes) => {
+    say({ type: 'spawn_task', agent: 'codex', cwd: repo, cols: 120, rows: 30, text });
+    const m = await hear((x) => x.type === 'task_started' || x.type === 'error');
+    if (m.type === 'error') throw new Error(m.message);
+    await wait(1200);
+    for (const w of writes) {
+      say({ type: 'input', session_id: m.session_id, data: `write ${w}\r` });
+      await wait(400);
+    }
+    return { session: m.session_id, copy: m.task.copy };
+  };
+  const one = await task('Show seconds on the clock', ['src/time.rs|fn now() {\\n    1000\\n}\\n', 'src/seconds.rs|pub fn seconds() {}\\n']);
+  const two = await task('Read the time zone', ['src/time.rs|fn now() {\\n    zone()\\n}\\n']);
+  const both = (title) => [{ title, files: ['src/time.rs'] }];
+  const list = [
+    { id: 71, session_id: one.session, lead, title: 'Show seconds on the clock', agent: 'codex', stage: 'ready', files: 2, added: 2, removed: 1, same: both('Read the time zone'), copy: one.copy },
+    { id: 72, session_id: two.session, lead, title: 'Read the time zone', agent: 'codex', stage: 'working', copy: two.copy },
+  ];
+  const window_ = (tasks, gives = ['codex', 'claude']) =>
+    say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }, { id: 'p2', name: 'clock', folder: repo, tabs: [{ session_id: lead, name: 'Clock face', gives }, ...tasks.filter((t) => t.session_id).map((t) => ({ session_id: t.session_id, name: t.title }))] }], tasks });
+  window_(list);
+  check('j_home_says_how_the_tasks_stand', await until('the tasks', `document.querySelector('.tasksrow')?.innerText.replace(/\\s+/g, ' ').includes('2 tasks 1 ready · 1 working')`));
+  await shot('17-home-tasks');
+  taps = 0;
+  await tap('.tasksrow .row');
+  const rowsNow = async () => (await text('.tbody .card .row')).replace(/\s+/g, ' ');
+  check('j_each_has_its_title_agent_state_and_tab', await until('the list', `document.querySelectorAll('.tbody .row').length === 2`) && /^Show seconds on the clock Ready to look at · Codex · from Clock face .*\+2 −1.*Read the time zone Working · Codex · from Clock face$/.test(await rowsNow()), await rowsNow());
+  check('j_the_same_files_are_said_in_the_list', (await rowsNow()).includes('Same files as “Read the time zone”'), await rowsNow());
+  await shot('18-tasks');
+  await tap('.tbody .row', 'Show seconds');
+  check('j_what_it_changed_is_read_from_its_copy', await until('its files', `document.querySelectorAll('.tfile').length === 2 && document.querySelector('.tbody').innerText.includes('2 files changed')`));
+  check('j_two_taps', taps === 2, String(taps));
+  check('j_the_file_both_changed_says_so', await ev(`const f = [...document.querySelectorAll('.tfile')]; const of = (n) => f.find((e) => e.innerText.includes(n)).innerText; return of('time.rs').includes('Also changed by “Read the time zone”') && !of('seconds.rs').includes('Also')`));
+  check('j_the_pc_keeps_the_rest', await ev(`return document.querySelector('.tbody').innerText.includes('use Kaava on the PC') && ![...document.querySelectorAll('button')].some((e) => /bring|remove/i.test(e.innerText))`));
+  await shot('19-task');
+  await tap('.tfile summary', 'time.rs');
+  check('j_a_file_opens_to_its_lines', await until('its lines', `document.querySelector('.diff .m')?.innerText.includes('0') && document.querySelector('.diff .p')?.innerText.includes('1000')`));
+  await shot('20-task-diff');
+  check('j_no_folder_is_told', !(await ev(`return document.documentElement.innerHTML`)).includes('copies'));
+  for (const [w, hgt] of [[320, 568], [375, 667], [390, 844], [844, 390], [390, 797]]) {
+    await metrics(w, hgt);
+    await wait(500);
+    const a = await audit();
+    check(`targets_and_edges_task_${w}x${hgt}`, a === '', a);
+  }
+  await tap('.home-actions .btn', 'Open its chat');
+  check('j_its_chat_is_one_tap_away', await until('its chat', `document.querySelector('.title .n')?.innerText.includes('Show seconds') && document.querySelector('.tstrip')?.innerText.includes('Ready to look at · 2 files')`));
+  await shot('21-task-chat');
+  await tap('.back');
+  check('j_back_is_the_task_as_it_was', await until('the task', `document.querySelectorAll('.tfile').length === 2 && document.querySelector('.tfile[open] .diff')`));
+  await tap('.back');
+  await until('the list', `document.querySelectorAll('.tbody .row').length === 2`);
+  await tap('.tbody .row .n', 'Read the time zone');
+  check('j_one_at_work_opens_as_its_chat', await until('its chat', `document.querySelector('.title .n')?.innerText.includes('Read the time zone') && document.querySelector('#say')`));
+  // It ends its turn; what stands on the page follows.
+  await tap('.back');
+  list[1] = { ...list[1], stage: 'needs_you' };
+  window_(list);
+  check('j_what_needs_you_comes_first', await until('it first', `document.querySelector('.tbody .row')?.innerText.includes('Read the time zone') && document.querySelector('.tbody .row').innerText.includes('Needs you')`));
+
+  // Given from the phone: the window opens it, and it is in the list.
+  heard.length = 0;
+  await tap('.home-actions .btn', 'Give a task');
+  check('j_give_waits_for_words', await until('the sheet', `document.querySelector('#gift')`) && (await ev(`return document.querySelector('.sheet .btn.gold').disabled`)));
+  await tap('#gift');
+  await type('--help me');
+  check('j_a_flag_is_no_task', (await ev(`return document.querySelector('.sheet .btn.gold').disabled`)) && (await text('.gnote')).includes('dash'));
+  await ev(`const b = document.querySelector('#gift'); b.value = ''; b.dispatchEvent(new Event('input'))`);
+  await type('Round the corners of the clock');
+  await tap('.sheet .opts button', 'Claude');
+  // The keyboard takes the lower part of the screen: all that is needed is still in sight.
+  for (const [w, hgt, kb] of [[375, 667, 375], [390, 844, 500], [390, 797, 797]]) {
+    await metrics(w, hgt);
+    await wait(300);
+    await shot(`22-give-${w}x${hgt}`);
+    await metrics(w, kb);
+    await wait(500);
+    const a = await audit();
+    const seenAll = await ev(`return ['#gift', '.sheet .opts', '.sheet .btn.gold'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })`);
+    check(`targets_and_edges_give_${w}x${kb}`, a === '' && seenAll, `${a} all in sight: ${seenAll}`);
+    if (kb < hgt) await shot(`22-give-keyboard-${w}x${hgt}`);
+  }
+  await tap('.sheet .btn.gold', 'Give the task');
+  const asked = await hear((m) => m.type === 'task_asked');
+  check('j_the_window_is_asked_for_just_that', asked.session_id === lead && asked.agent === 'claude' && asked.text === 'Round the corners of the clock', JSON.stringify(asked));
+  check('j_it_says_it_is_being_given', (await text('.sheet .btn.gold')) === 'Giving it…');
+  list.push({ id: 73, lead, title: 'Round the corners', agent: 'claude', stage: 'making' });
+  window_(list);
+  say({ type: 'task_taken', ask: asked.ask, task: 73 });
+  check('j_then_it_is_in_the_list', await until('the new one', `!document.querySelector('.sheet') && [...document.querySelectorAll('.tbody .row')].some((e) => e.innerText.includes('Round the corners') && e.innerText.includes('Making its copy'))`));
+  const did = await hear((m) => m.type === 'remote_did');
+  check('j_the_pcs_record_has_it_without_its_words', did.act === 'started' && did.phone === 'Test iPhone' && did.tab === 'a task from Clock face' && !JSON.stringify(did).includes('corners'), JSON.stringify(did));
+  await shot('23-given');
+
+  // No answer: said in ten seconds, the words kept, and the same task when it is given again.
+  await tap('.home-actions .btn', 'Give a task');
+  await tap('#gift');
+  await type('Add an alarm');
+  await tap('.sheet .btn.gold', 'Give the task');
+  const lost = await hear((m) => m.type === 'task_asked');
+  check('j_no_answer_is_said', await until('the doubt', `document.querySelector('.gnote')?.innerText.includes('has not answered') && document.querySelector('#gift').value === 'Add an alarm'`, 13000));
+  await tap('.sheet .btn.gold', 'Give the task');
+  await wait(800);
+  check('j_given_again_it_is_still_one', !heard.some((m) => m.type === 'task_asked'));
+  say({ type: 'task_taken', ask: lost.ask, task: null });
+  check('j_the_pcs_no_is_said', await until('why not', `document.querySelector('.gnote')?.innerText.includes("can't be given a task")`), await text('.sheet'));
+
+  // Kaava's window closed on the PC: said, nothing waits for it, and what is there can still be looked at.
+  pc.close();
+  check('j_the_closed_window_is_said', await until('it said', `document.querySelector('.gnote')?.innerText.includes('window is closed') && document.querySelector('.sheet .btn.gold').disabled`));
+  await tap('.sheet .ib');
+  check('j_and_no_task_can_be_given', await ev(`return document.querySelector('.tnote').innerText.includes('window is closed') && document.querySelector('.home-actions .btn').disabled`));
+  await shot('24-window-closed');
+  await tap('.tbody .row', 'Show seconds');
+  check('j_but_what_changed_is_still_read', await until('its files', `document.querySelectorAll('.tfile').length === 2`));
+  await connect();
+  say({ type: 'hello', token: ep.token });
+  await hear((m) => m.type === 'welcome');
+  // A copy taken away on the PC.
+  window_(list.slice(1));
+  check('j_a_task_removed_on_the_pc_is_said', await until('it gone', `document.querySelector('.tbody')?.innerText.includes('no longer open on the PC') && !document.querySelector('.tnote')`));
+  await tap('.back');
+  await until('the list', `document.querySelectorAll('.tbody .row').length === 2`);
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+
+  // From the lead's own chat: its tasks, and one more.
+  await tap('.home-actions .btn', 'All tabs');
+  await tap('.sheet .row', 'Clock face');
+  check('j_a_leads_chat_says_its_tasks', await until('the strip', `document.querySelector('.tstrip')?.innerText.includes('2 tasks · 1 needs you · 1 working')`));
+  await shot('25-lead-chat');
+  await tap('.back.opt');
+  await tap('.sheet .btn', 'Give a task');
+  check('j_a_task_from_this_tab', await until('the sheet', `document.querySelector('.gfrom')?.innerText === 'From Clock face, in its own copy of clock.'`));
+  window_([2, 3, 4, 5, 6, 7].map((n) => ({ id: 70 + n, lead, title: `Part ${n}`, agent: 'codex', stage: 'working' })), []);
+  check('j_six_is_the_most_and_said', await until('the most', `document.querySelector('.gnote')?.innerText.includes('6 tasks open') && document.querySelector('.sheet .btn.gold').disabled`));
+  await tap('.sheet .ib');
+  await tap('.tstrip');
+  await until('its tasks', `document.querySelectorAll('.tbody .row').length === 6`);
+  await tap('.back');
+  check('j_back_is_the_chat_it_was_opened_from', await until('the chat', `document.querySelector('.title .n')?.innerText.includes('Clock face') && document.querySelector('#say')`));
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  for (const id of [lead, one.session, two.session]) say({ type: 'kill', session_id: id });
+  tabsNow(names);
+  await until('the tasks gone', `!document.querySelector('.tasksrow')`);
 
   // (f) The connection drops mid-typing: the text stays, nothing is sent by itself, then Send works.
   await row('dev server');

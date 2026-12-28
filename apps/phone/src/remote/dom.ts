@@ -54,6 +54,7 @@ const ICONS = {
   term: [22, '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H16"/>'],
   chat: [22, '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>'],
   copy: [18, '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6a2 2 0 0 1 2-2h8a1.5 1.5 0 0 1 1.5 1.5"/>'],
+  task: [22, '<rect x="3.5" y="8.5" width="12" height="12" rx="3"/><path d="M8.5 5.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2"/><path d="M7 14.5l2 2 3.5-4"/>'],
   fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
 } as const;
 export const icon = (k: keyof typeof ICONS): SVGElement => svg(ICONS[k][0], 24, ICONS[k][1]);
@@ -226,6 +227,10 @@ export function answerEl(md: string): HTMLElement {
   }
   return el;
 }
+/** Changed lines, what went and what came told apart; `@@`: another place in the file. */
+export const diffEl = (path: string, lines: string[]): HTMLElement =>
+  h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))));
+export const linesEl = (added: number, removed: number): HTMLElement => h('span.dn', { 'aria-label': `${added} added, ${removed} removed` }, h('i.p', null, `+${added}`), ' ', h('i.m', null, `−${removed}`));
 /** What a call printed and changed, once its line is opened. `null`: the PC no longer has it. */
 export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
   if (s === undefined) return h('div.out', null, h('p.rsrc', null, 'Getting it from the PC…'));
@@ -235,9 +240,9 @@ export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
     const lines = c.diff ? c.diff.split('\n') : [];
     const n = (m: string): number => lines.filter((l) => l.startsWith(m)).length;
     el.append(
-      h('p.dfile', null, h('span', null, c.path), c.cut ? null : h('span.dn', null, h('i.p', null, `+${n('+')}`), ' ', h('i.m', null, `−${n('-')}`))),
+      h('p.dfile', null, h('span', null, c.path), c.cut ? null : linesEl(n('+'), n('-'))),
       lines.length > 0
-        ? h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${c.path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))))
+        ? diffEl(c.path, lines)
         : h('p.rsrc', null, 'Deleted, or nothing to show.'),
     );
     if (c.cut) el.append(h('p.rsrc', null, 'The rest is on the PC.'));

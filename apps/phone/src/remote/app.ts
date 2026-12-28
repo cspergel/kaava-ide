@@ -2,11 +2,12 @@
 // (Read, Screen, the question card, the keys and the text box), the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
 import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Tab } from './client';
-import { commandEl, answerEl, codeEl, copyEl, fill, h, hanging, icon, inlineText, mark, rowEl, spot, stepEl, tabMark, tile, wordsEl } from './dom';
+import { commandEl, answerEl, codeEl, copyEl, diffEl, fill, h, hanging, icon, inlineText, linesEl, mark, rowEl, spot, stepEl, tabMark, tile, wordsEl } from './dom';
 import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
 import { promptLine, type Shell } from './shell';
+import { alsoBy, inOrder, MAX_TASK, notATask, stageMark, stageMore, stageWords, summary, type Agent, type Changed, type Task } from './tasks';
 import { bits, callMore, callWords, sumWords, type Bit, type Call, type Step } from './talk';
 import type { Link } from '../channel/run';
 
@@ -17,8 +18,8 @@ export interface Env {
   camera: boolean;
   kept: Storage | null;
 }
-type View = { v: 'home' } | { v: 'tab' } | { v: 'settings' } | { v: 'pin'; first: boolean };
-type SheetName = 'tabs' | 'new' | 'menu' | 'close' | 'quit' | 'link' | 'why' | 'lines';
+type View = { v: 'home' } | { v: 'tab'; id?: number } | { v: 'tasks'; lead: number | null } | { v: 'task'; id: number } | { v: 'settings' } | { v: 'pin'; first: boolean };
+type SheetName = 'tabs' | 'new' | 'menu' | 'close' | 'quit' | 'link' | 'why' | 'lines' | 'give';
 type Policy = 'auto' | 'pc' | 'phone';
 /** How a tab is shown; kept while the app runs. */
 interface Look {
@@ -42,6 +43,8 @@ const KEYS: Array<[Key, string, string, Kind?]> = [['ctrl_c', 'Ctrl C', 'Control
 const QUICK: Array<[string, boolean]> = [['Yes', true], ['Continue', true], ['/compact', false], ['/clear', false]];
 const MORE: Array<[Key | string, string, string]> = [['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'], ['left', '←', 'Left'], ['right', '→', 'Right'], ['/', '/', 'Slash'], [' ', 'Space', 'Space'], ['y', 'y', 'y'], ['n', 'n', 'n'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'], ['4', '4', '4'], ['page_up', 'PgUp', 'Page up'], ['page_down', 'PgDn', 'Page down'], ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['backspace', '⌫', 'Backspace'], ['delete', 'Del', 'Delete'], ['shift_tab', '⇧Tab', 'Shift Tab'], ['ctrl_d', '^D', 'Control D'], ['ctrl_z', '^Z', 'Control Z'], ['ctrl_l', '^L', 'Control L'], ['ctrl_r', '^R', 'Control R'], ['ctrl_o', '^O', 'Control O']];
 const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Shell' };
+/** The most tasks a tab may have open (`MAX_TAB_TASKS`, crates/kaava-ipc/src/remote.rs). */
+const MOST_TASKS = 6;
 const WORD = { need: 'Needs you', work: 'Working', done: 'Done', fail: 'Failed', idle: 'Idle' };
 const hhmm = (ms: number | null): string => (ms === null ? '' : new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
 /** When something was said: the time, and the day when it isn't today. */
@@ -91,6 +94,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     return l;
   };
   const push = (v: View): void => {
+    // A tab left for something above it is opened again by Back.
+    const under = top();
+    if (under.v === 'tab' && tabId > 0) {
+      under.id = tabId;
+      leave();
+    }
     stack.push(v);
     history.pushState({ kaava: 1 }, '');
     draw(true);
@@ -103,6 +112,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     } else if (stack.length > 1) {
       const left = stack.pop()!;
       if (left.v === 'tab') leave();
+      const now = top();
+      if (now.v === 'tab' && now.id !== undefined && tabId === 0) {
+        if (!c.tab(now.id)) return back();
+        enter(now.id);
+        draw(true);
+        return autoFit();
+      }
     }
     draw(true);
   });
@@ -193,11 +209,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     const projects = c.projects();
     const needs = c.needs();
+    const all = c.tasks();
     const tabs = projects.flatMap((p) => p.groups.flatMap((g) => g.tabs));
     const working = tabs.filter((t) => t.mark === 'work');
     const failures = tabs.filter((t) => t.unseen && t.mark === 'fail');
     const fresh = tabs.filter((t) => t.unseen && t.mark === 'done');
-    const key = JSON.stringify([projects, c.live, folds, Math.floor(Date.now() / 60_000)]);
+    const key = JSON.stringify([projects, all, c.live, folds, Math.floor(Date.now() / 60_000)]);
     body.classList.toggle('old', c.conn !== 'live');
     fill(body, key, () => {
       const out: HTMLElement[] = [];
@@ -206,15 +223,21 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (failures.length) out.push(heading('Failed', failures.length), h('div.card.failures', null, ...failures.map(activityRow)));
       if (working.length > 0) out.push(heading('Working', working.length), h('div.card.running', null, ...working.map(activityRow)));
       if (fresh.length > 0) out.push(heading('Finished', fresh.length), h('div.card.fresh', null, ...fresh.map(activityRow)));
+      if (all.length > 0)
+        out.push(
+          h('div.card.tasksrow', null,
+            h('button.row', { type: 'button', onclick: () => push({ v: 'tasks', lead: null }) }, mark(stageMark(inOrder(all)[0])), h('span.t', null, h('span.n', null, all.length === 1 ? '1 task' : `${all.length} tasks`), h('span.d', null, summary(all))), icon('fold')),
+          ),
+        );
       // Activity is a shortcut. The project directory always retains every tab and its mission.
       if (projects.length) out.push(heading('All projects', projects.length));
       for (const p of projects) {
         const { groups } = p;
-        const all = groups.flatMap((g) => g.tabs);
-        const failed = all.filter((t) => t.mark === 'fail').length;
-        const hasOtherTabs = all.some((t) => t.mark !== 'work' && t.mark !== 'need' && !t.unseen);
+        const inIt = groups.flatMap((g) => g.tabs);
+        const failed = inIt.filter((t) => t.mark === 'fail').length;
+        const hasOtherTabs = inIt.some((t) => t.mark !== 'work' && t.mark !== 'need' && !t.unseen);
         const isOpen = folds[p.id] ?? (hasOtherTabs && (projects.length === 1 || failed > 0));
-        const count = all.length === 0 ? 'No tabs' : `${all.length} ${all.length === 1 ? 'tab' : 'tabs'}`;
+        const count = inIt.length === 0 ? 'No tabs' : `${inIt.length} ${inIt.length === 1 ? 'tab' : 'tabs'}`;
         const summary = failed ? `${failed} failed` : count;
         const flip = (): void => {
           folds = { ...folds, [p.id]: !isOpen };
@@ -237,12 +260,184 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     (q('.fab') as HTMLButtonElement).disabled = !c.live;
   }
 
+  // ---- tasks ----
+  const from = (t: Task): string => {
+    const lead = t.lead === null ? null : c.tab(t.lead);
+    return lead ? ` · from ${lead.name}` : '';
+  };
+  /** As on the PC: one with something to look at opens what it changed; else its chat. */
+  function openTask(t: Task): void {
+    if (t.tab !== null && c.tab(t.tab) && t.files === 0 && ['making', 'working', 'needs_you', 'unknown'].includes(t.stage)) open(t.tab);
+    else push({ v: 'task', id: t.id });
+  }
+  /** `of`: the list is one tab's, and says so above. */
+  const taskRow = (t: Task, of: boolean): HTMLElement =>
+    h('button.row', { type: 'button', onclick: () => openTask(t) },
+      mark(stageMark(t)),
+      h('span.t', null,
+        h('span.n', null, t.title),
+        h('span.d', null, h(`span.c-${stageMark(t)}`, null, stageWords(t)), `${t.agent ? ` · ${PROGRAM[t.agent]}` : ''}${of ? '' : from(t)}`),
+        t.same.length > 0 ? h('span.d.also', null, `Same files as ${named(t.same.map((s) => s.title))}`) : null,
+      ),
+      t.files > 0 ? linesEl(t.added, t.removed) : null,
+    );
+  const named = (titles: string[]): string => {
+    const q = [...new Set(titles)].map((x) => `“${x}”`);
+    return q.length < 2 ? (q[0] ?? '') : `${q.slice(0, -1).join(', ')} and ${q[q.length - 1]}`;
+  };
+  const givers = (): Tab[] => c.tabs().filter((t) => t.gives.length > 0);
+  /** A screen above Home or a tab: its header, and a body of its own scroll. */
+  function page(title: string, sub: string): HTMLElement {
+    let body = view.querySelector<HTMLElement>('.tbody');
+    if (!body) view.replaceChildren(h('header.thead', null, h('button.back', { type: 'button', 'aria-label': 'Back', onclick: back }, icon('back')), h('div.title', null, h('h1.n'), h('p.d'))), h('div.off'), (body = h('main.scroll.tbody')), h('div.foot'));
+    q('.title .n').textContent = title;
+    q('.title .d').textContent = sub;
+    q('.title .d').hidden = sub === '';
+    fill(q('.off'), c.conn + c.asOf, () => [strip()]);
+    body.classList.toggle('old', c.conn !== 'live');
+    return body;
+  }
+  /** What the closed window means here; the phone can't open it. */
+  const closedNote = (): HTMLElement | null => (c.live && !c.windowOpen ? h('p.tnote', { role: 'status' }, "Kaava's window is closed on the PC. Agents go on, but counts may be old, and a new task needs the window open.") : null);
+  function tasksView(lead: number | null): void {
+    const all = inOrder(c.tasks().filter((t) => lead === null || t.lead === lead));
+    const l = lead === null ? null : c.tab(lead);
+    const body = page('Tasks', l ? `From ${l.name}` : '');
+    fill(body, JSON.stringify([all, all.map(from), c.windowOpen, c.live]), () => [
+      closedNote(),
+      all.length > 0 ? h('div.card', null, ...all.map((t) => taskRow(t, l !== null))) : h('p.empty', null, 'No tasks open.'),
+      h('p.tfoot', null, 'Each task is worked on in its own copy of the project. Bringing work into your folder, and removing a copy, is done on the PC.'),
+    ]);
+    const can = c.live && c.windowOpen && givers().some((t) => lead === null || t.id === lead);
+    fill(q('.foot'), `${can}`, () => [h('div.home-actions', null, btn('Give a task', () => show('give', lead === null ? undefined : String(lead)), '.gold', !can))]);
+  }
+  const KIND: Record<Changed['kind'], string> = { changed: '', new: 'New', deleted: 'Deleted', renamed: 'Renamed' };
+  const fileEl = (t: Task, f: Changed): HTMLElement => {
+    const cut = f.path.lastIndexOf('/') + 1;
+    const also = alsoBy(t, f.path);
+    const words = [KIND[f.kind] && (f.was ? `Renamed from ${f.was}` : KIND[f.kind]), f.path.slice(0, cut).replace(/\/$/, '')].filter(Boolean).join(' · ');
+    const el = fold(`f${t.id}/${f.path}`, h('details.tfile', null, h('summary', null, h('span.t', null, h('span.n', null, f.path.slice(cut)), words ? h('span.d', null, words) : null, also.length > 0 ? h('span.d.also', null, `Also changed by ${named(also)}`) : null), f.added === null ? null : linesEl(f.added, f.removed ?? 0), icon('fold')))) as HTMLDetailsElement;
+    // Its lines are drawn when it is opened: a diff can be long.
+    const more = (): void => {
+      if (!el.open || el.childElementCount > 1) return;
+      el.append(f.diff && f.diff.length > 0 ? diffEl(f.path, f.diff) : h('p.rsrc', null, f.added === null ? 'Not text, so there are no lines to show.' : f.kind === 'renamed' || f.added + (f.removed ?? 0) === 0 ? 'No lines changed.' : 'Its lines are too long to send. They are on the PC.'));
+    };
+    el.addEventListener('toggle', more);
+    more();
+    return el;
+  };
+  function taskView(id: number): void {
+    const t = c.tasks().find((x) => x.id === id);
+    if (!t) {
+      // Removed on the PC. Said once the PC is there to say it.
+      const body = page('Task', '');
+      fill(body, `gone${c.live}`, () => [h('p.empty', null, c.live ? 'This task is no longer open on the PC.' : 'Nothing to show yet.')]);
+      fill(q('.foot'), 'gone', () => []);
+      return;
+    }
+    if (t.stage !== 'making') c.lookAt(t);
+    const s = c.looked.get(id);
+    const body = page(t.title, `${t.agent ? PROGRAM[t.agent] : 'Task'}${from(t)}`);
+    const chat = t.tab !== null && c.tab(t.tab) ? t.tab : null;
+    const reading = c.looking === id;
+    const also = t.same.length > 0 ? `${named(t.same.map((x) => x.title))} changed some of the same files. Whichever is brought in second may not fit.` : '';
+    const more = stageMore(t);
+    const at = body.scrollTop;
+    const drew = fill(body, JSON.stringify([t, s, c.live, c.windowOpen, chat, reading && !s]), () => {
+      const n = s ? s.files.length + s.more : 0;
+      return [
+        closedNote(),
+        h('section.tstate', null, h(`p.c-${stageMark(t)}`, null, mark(stageMark(t)), h('b', null, stageWords(t))), more ? h('p', null, more) : null, also ? h('p', null, also) : null),
+        !s
+          ? h('p.empty', { role: 'status' }, t.stage === 'making' ? 'What it changes shows up here.' : c.live ? 'Reading what it changed…' : 'What it changed is read once the PC answers.')
+          : s.why
+            ? h('div.tnone', null, h('p', null, `${s.why}.`), s.gone ? null : h('button.plain', { type: 'button', disabled: !c.live, onclick: () => c.lookAt(t, true) }, 'Try again'))
+            : n === 0
+              ? h('p.empty', null, t.stage === 'brought_in' ? 'Everything it changed is in your folder.' : 'Nothing changed so far.')
+              : h('section', { 'aria-label': 'What it changed' }, h('h2.sec', null, n === 1 ? '1 file changed' : `${n} files changed`), h('div.card', null, ...s.files.map((f) => fileEl(t, f))), s.more > 0 || s.cut ? h('p.tfoot', null, s.more > 0 ? `${s.more} more files are on the PC.` : 'Part of the changes is only on the PC.') : null),
+        h('p.tfoot', null, 'To bring this into your folder or remove the copy, use Kaava on the PC.'),
+      ];
+    });
+    if (drew) body.scrollTop = at;
+    fill(q('.foot'), `${chat}`, () => (chat === null ? [] : [h('div.home-actions', null, btn('Open its chat', () => open(chat), '.gold'))]));
+  }
+  /** Over a chat: the tasks given from it, or the task it is. */
+  function taskStrip(): HTMLElement | null {
+    if (land() || app.classList.contains('kbopen')) return null;
+    const all = c.tasks();
+    const own = all.find((t) => t.tab === tabId);
+    const given = all.filter((t) => t.lead === tabId);
+    const line = (m: Task, words: string, to: () => void): HTMLElement => h('button.strip.calm.tstrip', { type: 'button', onclick: to }, mark(stageMark(m)), h('span', null, words), icon('fold'));
+    if (own) return line(own, `${stageWords(own)}${own.files > 0 ? ` · ${own.files === 1 ? '1 file' : `${own.files} files`}` : ''}`, () => push({ v: 'task', id: own.id }));
+    if (given.length > 0) return line(inOrder(given)[0], `${given.length === 1 ? '1 task' : `${given.length} tasks`} · ${summary(given)}`, () => push({ v: 'tasks', lead: tabId }));
+    return null;
+  }
+
+  // Giving one. What is written stays until it is given, whatever closes the sheet.
+  let gift: { lead: number; agent: Agent; text: string } = { lead: 0, agent: 'codex', text: '' };
+  let giftNote = '';
+  let giftFill: () => void = () => {};
+  function giveSheet(from?: string): [string, HTMLElement[], string?] {
+    const only = from === undefined ? null : Number(from);
+    if (only !== null) gift.lead = only;
+    giftNote = '';
+    const box = h('textarea.words', { id: 'gift', rows: 3, maxlength: MAX_TASK, 'aria-label': 'What should it do?', placeholder: 'What should it do?', autocapitalize: 'sentences' }) as HTMLTextAreaElement;
+    box.value = gift.text;
+    const [who, which, note] = [h('div'), h('div'), h('div', { role: 'status' })];
+    const go = btn('Give the task', give, '.gold.full1') as HTMLButtonElement;
+    box.addEventListener('input', () => ((gift.text = box.value), (giftNote = ''), giftFill()));
+    function give(): void {
+      const { lead, agent, text } = gift;
+      const open = c.give(lead, agent, text, (why) => {
+        if (why === null) {
+          if (gift.text === text) gift.text = '';
+          shut();
+          const t = top();
+          say(`${PROGRAM[agent]} has the task.`, t.v === 'tasks' ? undefined : ['See tasks', () => push({ v: 'tasks', lead: null })]);
+          return;
+        }
+        giftNote = why === 'late' ? 'The PC has not answered, so it may have the task. Look at the list of tasks before you give it again.' : why === 'bad' ? "The PC didn't take these words." : refusalWords(why);
+        if (sheet?.name === 'give') giftFill();
+        else say(giftNote);
+      });
+      if (open) giftNote = '';
+      giftFill();
+    }
+    giftFill = (): void => {
+      const can = givers();
+      const lead = can.find((t) => t.id === gift.lead) ?? (only === null ? (can.find((t) => t.id === tabId) ?? can[0]) : undefined);
+      if (lead) {
+        gift.lead = lead.id;
+        if (!lead.gives.includes(gift.agent)) gift.agent = lead.gives[0];
+      }
+      const has = only === null ? 0 : c.tasks().filter((t) => t.lead === only).length;
+      fill(who, JSON.stringify([can.map((t) => [t.id, t.name, t.project]), gift.lead, only]), () =>
+        only !== null || can.length < 2 ? [lead ? h('p.gfrom', null, `From ${lead.name}, in its own copy of ${lead.project}.`) : null] : [field('From'), h('div.chips', null, ...can.map((t) => h('button', { type: 'button', 'aria-pressed': String(t.id === gift.lead), onclick: () => ((gift.lead = t.id), giftFill()) }, t.name)))],
+      );
+      fill(which, JSON.stringify([lead?.gives, gift.agent]), () => (lead ? [opts(lead.gives.map((a): [string, string] => [a, PROGRAM[a]]), gift.agent, (a) => ((gift.agent = a as Agent), giftFill()))] : []));
+      const stop = !c.live ? "The PC can't be reached. Your words are kept here." : !c.windowOpen ? "Kaava's window is closed on the PC. Open it there to give a task." : !lead ? (has >= MOST_TASKS ? `This tab has ${MOST_TASKS} tasks open, the most it can. Remove one on the PC first.` : 'No open agent tab can be given a task now.') : notATask(gift.text);
+      const words = stop ?? giftNote;
+      fill(note, words, () => (words ? [h('p.gnote', null, words)] : []));
+      go.disabled = stop !== null || c.giving || !gift.text.trim();
+      go.textContent = c.giving ? 'Giving it…' : 'Give the task';
+    };
+    giftFill();
+    return ['Give a task', [box, which, who, note, go], 'gift'];
+  }
+
   // ---- a tab ----
   function open(id: number): void {
-    const t = c.tab(id);
-    if (!t) return;
+    if (!c.tab(id)) return;
     wanted = null;
     if (tabId === id && top().v === 'tab') return;
+    enter(id);
+    if (top().v === 'tab') draw(true);
+    else push({ v: 'tab' });
+    autoFit();
+  }
+  /** Makes `id` the tab shown. */
+  function enter(id: number): void {
+    const t = c.tab(id)!;
     tabId = id;
     visit += 1;
     starting = null;
@@ -252,9 +447,6 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fitted = false;
     c.view(id);
     c.sawTab(id);
-    if (top().v === 'tab') draw(true);
-    else push({ v: 'tab' });
-    autoFit();
   }
   let fitted = false;
   const land = (): boolean => app.classList.contains('land');
@@ -421,7 +613,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const l = look();
     if (!t && !starting) {
       // It is gone (closed here or at the PC).
-      if (c.conn === 'live' && tabId !== 0) back();
+      if (c.conn === 'live' && tabId !== 0) {
+        leave();
+        back();
+      }
       return;
     }
     const kind = t?.kind ?? starting!.kind;
@@ -438,7 +633,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.title .n'), name, () => [h('span', null, name), icon('fold')]);
     fill(q('.title .d'), runs + word + project + (t?.mark ?? '') + (t?.color ?? ''), () => [t ? tabMark(t) : mark('idle'), h('span', null, `${runs}${word} · ${project}`), spot(t?.color ?? null)]);
     q('.title').setAttribute('aria-label', `Switch tabs, current tab ${name}, ${project}, ${runs}${word}`);
-    fill(q('.off'), c.conn + c.asOf, () => [strip()]);
+    const [off, task] = [strip(), taskStrip()];
+    fill(q('.off'), `${c.conn}${c.asOf}${task?.textContent ?? ''}${task?.firstElementChild?.getAttribute('class') ?? ''}`, () => [off, task]);
     // A conversation just begun in a tab started from here: from now on it is a chat.
     if (kind !== 'shell' && !l.chosen && l.view === 'screen' && chatOf()) l.view = 'read';
     // A shell is its commands, except while one of them has the whole screen.
@@ -1074,6 +1270,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   const btn = (words: string, f: () => void, cls = '', disabled = false): HTMLElement => h(`button.btn${cls}`, { type: 'button', disabled, onclick: f }, words);
   const SHEETS: Record<SheetName, (data?: string) => [string, HTMLElement[], string?]> = {
+    give: giveSheet,
     tabs: () => ['Tabs', [...[...c.needs(), ...c.tabs().filter((t) => t.mark !== 'need')].map((t) => tabRow(t, t.id === tabId)), h('div.pad1', null, btn('New tab', () => show('new'), '.full1', !c.live))], 'flush'],
     new: (p) => {
       const projects = c.projects().filter((x) => x.id !== '');
@@ -1081,7 +1278,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (!cur) return ['New tab', [h('p', null, 'Open Kaava on the PC once, so this phone knows your projects.')]];
       return [
         'New tab',
-        [field('Project'), h('div.chips', null, ...projects.map((x) => h('button', { type: 'button', 'aria-pressed': String(x.id === cur), onclick: () => show('new', x.id) }, x.name))), field('Start'), h('div.kind', null, ...([['shell', 'Shell', "In this project's folder"], ['claude', 'Claude', 'Runs claude'], ['codex', 'Codex', 'Runs codex']] as Array<[Kind, string, string]>).map(([k, n, d]) => h('button.btn', { type: 'button', disabled: !c.live, onclick: () => start(cur, k) }, h('span', null, n, h('small', null, d)))))],
+        [field('Project'), h('div.chips', null, ...projects.map((x) => h('button', { type: 'button', 'aria-pressed': String(x.id === cur), onclick: () => show('new', x.id) }, x.name))), field('Start'), h('div.kind', null, ...([['shell', 'Shell', "In this project's folder"], ['claude', 'Claude', 'Runs claude'], ['codex', 'Codex', 'Runs codex']] as Array<[Kind, string, string]>).map(([k, n, d]) => h('button.btn', { type: 'button', disabled: !c.live, onclick: () => start(cur, k) }, h('span', null, n, h('small', null, d)))), givers().length > 0 ? h('button.btn', { type: 'button', disabled: !c.live, onclick: () => show('give') }, h('span', null, 'A task', h('small', null, 'An agent in its own copy of the project'))) : null)],
       ];
     },
     menu: () => {
@@ -1107,6 +1304,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
           sizes(),
           field('Copy'),
           h('div.duo', null, btn('Last answer', () => a && copy(a.text), '', !a), btn('Screen', () => copy(allRows().map(rowText).join('\n').trim()), '', !s)),
+          ...(t && c.canTask && t.kind !== 'shell' && !c.tasks().some((x) => x.tab === t.id) ? [field('Task'), btn('Give a task…', () => show('give', String(t.id)), '.full1', !c.live)] : []),
           field('Tab'),
           btn('Close tab…', () => show('close'), '.bad.full1', !c.live || !t),
         ],
@@ -1240,7 +1438,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     }
     const v = top();
     const whole = c.conn === 'off' || c.conn === 'old' ? 'word' : c.locked !== null ? 'locked' : v.v;
-    const key = whole + (whole === 'tab' ? visit : '');
+    const key = whole + (whole === 'tab' ? visit : whole === 'task' ? (v as { id: number }).id : '');
     if (key !== shown || (fresh && whole !== 'home')) {
       if (key !== shown) {
         view.replaceChildren();
@@ -1258,11 +1456,14 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (c.locked === 0) fill(view, 'out', () => [h('main.full.mid', null, h('h1', null, 'This phone is locked out'), h('p', null, "Too many wrong PINs. Remove the PIN in Kaava's Settings on the PC, then try again."), h('div.sp'), btn('Try again', () => location.reload(), '.gold'))]);
       else pinPad('Enter your PIN', c.locked === 5 ? `To open ${c.pcName}.` : `Wrong PIN. ${c.locked} ${c.locked === 1 ? 'try' : 'tries'} left.`, (p) => c.unlock(p));
     } else if (v.v === 'home') home();
+    else if (v.v === 'tasks') tasksView(v.lead);
+    else if (v.v === 'task') taskView(v.id);
     else if (v.v === 'settings') settings();
     else if (v.v === 'pin') setPin(v.first);
     else tabFill(fresh);
     // A tab's own sheets go with it; the list of tabs is Home's too.
     if (sheet && whole !== 'tab' && (['menu', 'close'].includes(sheet.name) || (sheet.name === 'tabs' && whole !== 'home'))) shut();
+    if (sheet?.name === 'give') giftFill();
     if (wanted !== null && c.live && c.tab(wanted)) open(wanted);
     sizeUp();
   }

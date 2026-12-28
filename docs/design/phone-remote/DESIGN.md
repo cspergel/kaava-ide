@@ -700,6 +700,17 @@ The user: "why don't we just do the shells next", before trying the fifth round.
 - **Never fitted by itself:** a shell seen as cards keeps the PC's width, since what a narrow one prints is cut for good (PowerShell's tables). Its terminal, when asked for, is fitted as before.
 - **A full screen program** gets the terminal while it runs, and the cards come back after it, unless the user picked a view.
 
+### 2026-12-28: tasks from the phone (`phone-tasks`)
+
+A task is an agent at work in its own copy of the project (`kaava-ipc/src/task.rs`).
+
+- **See:** Home says how many there are and how they stand; the Tasks view lists them, what waits for you first. One with changes opens what it changed, one at work its chat. A chat says its own tasks in one line under its head.
+- **Look:** a task's files, their lines, and which other task changed the same file. Read from the copy when opened and whenever its state or counts change. The diff is cut at 96 KB; the rest is on the PC.
+- **Give:** words, Claude or Codex, and the tab it is from. The PC's limits hold (six a tab), and it counts toward the 20 starts an hour. The desktop opens it, in a tab of its own that is not shown.
+- **Not here:** bringing work in and removing a copy. The page says so, and the bridge refuses the messages.
+- **How** (feature `phone_tasks`, rule Drive): the desktop lists its tasks in `workspace`; phones get them without folders. `task_see { task }` names the desktop's number, never a folder. `task_give` goes to the desktop as `task_asked`, answered `task_taken`. An id is given once, so a task whose answer was lost can be given again.
+- **The desktop's window closed** (`open` is missing): said at once. What an agent does since comes from its tab's state; counts may be old; a copy can still be read; nothing can be given.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.
