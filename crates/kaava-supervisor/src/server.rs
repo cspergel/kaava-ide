@@ -1243,13 +1243,21 @@ impl Conn {
                     turn.send(&backlog, msgs).await;
                 });
             }
-            ClientMsg::TaskLook { copy, diff } => self.task_reply(move |manager| {
-                let looked = data_dir(manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, diff));
-                match looked {
-                    Ok(changes) => ServerMsg::TaskLooked { copy, changes: Some(Box::new(changes)), why: None, gone: false },
-                    Err(n) => ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone },
-                }
-            }),
+            ClientMsg::TaskLook { copy, diff } => {
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || {
+                    let looked = data_dir(&manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, diff).map(|c| (d, c)));
+                    match looked {
+                        Ok((d, changes)) => {
+                            backlog.send(ServerMsg::TaskLooked { copy: copy.clone(), changes: Some(Box::new(changes)), why: None, gone: false });
+                            if let Some((files, more)) = crate::task_copy::ignored(&d, &copy) {
+                                backlog.send(ServerMsg::TaskIgnored { copy, files, more });
+                            }
+                        }
+                        Err(n) => _ = backlog.send(ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone }),
+                    }
+                });
+            }
             ClientMsg::TaskBring { copy, tree } => self.task_reply(move |manager| {
                 let brought = match data_dir(manager) {
                     Ok(d) => crate::task_copy::bring(&d, &copy, &tree),

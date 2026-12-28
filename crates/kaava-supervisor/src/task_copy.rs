@@ -55,6 +55,15 @@ pub const MAX_MADE: u64 = 100 << 20;
 /// At most this many left-out files, and conflicting files, are named.
 const NAMED_LEFT_OUT: usize = 20;
 const NAMED_CONFLICTS: usize = 50;
+/// At most this many ignored files are named.
+const NAMED_IGNORED: usize = 3;
+/// Folders and files that builds, package managers and editors make again: not worth a word when a copy
+/// goes. Lower case.
+const MADE_AGAIN: &[&str] = &[
+    "node_modules", "target", "dist", "build", "out", "bin", "obj", "debug", "release", "coverage", "tmp", "temp", "vendor", "venv", ".venv", ".tox", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".gradle", ".vs", ".idea", ".vscode",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".eslintcache", ".coverage", ".ds_store", "thumbs.db", "desktop.ini",
+];
+const MADE_AGAIN_ENDS: &[&str] = &[".pyc", ".o", ".obj", ".pdb", ".class", ".log", ".tmp", ".tsbuildinfo", ".egg-info"];
 /// The words of a copy's name.
 const MAX_SLUG: usize = 24;
 /// How long a folder still held by a program that is ending is waited for.
@@ -583,6 +592,39 @@ pub fn look(data: &Path, copy: &str, diff: bool) -> Result<TaskChanges, Not> {
     let scratch = Scratch::new(&copies)?;
     let snap = c.snapshot(&scratch)?;
     Ok(changes(&c, &snap.tree, diff)?)
+}
+
+/// The files git ignores that are in copy `copy`: some, and how many more. It was made without any, so its
+/// agent made them. `None`: it can't be told, or not soon. Takes no turn: nothing waits for it.
+pub fn ignored(data: &Path, copy: &str) -> Option<(Vec<String>, u32)> {
+    let c = open(&copies_root(data).ok()?, copy).ok()?;
+    let index = c.git_dir.join(INDEX);
+    let out = ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::Ignored, Vec::new()).ok()?;
+    let mut left = 2_000;
+    let mut files: Vec<String> = fields(&out).filter(|p| !p.to_lowercase().starts_with(AGENTS_OWN) && !p.split('/').any(made_again) && (!p.ends_with('/') || holds_other(&c.dir.join(win(p)), &mut left))).collect();
+    let more = files.len().saturating_sub(NAMED_IGNORED) as u32;
+    files.truncate(NAMED_IGNORED);
+    Some((files, more))
+}
+
+fn made_again(name: &str) -> bool {
+    let n = name.to_lowercase();
+    MADE_AGAIN.contains(&n.as_str()) || MADE_AGAIN_ENDS.iter().any(|e| n.ends_with(e))
+}
+
+/// Whether a file that is not [`made_again`] is in folder `dir` (git names a folder that holds only
+/// ignored files as one); so it is taken once `left` entries were looked at.
+fn holds_other(dir: &Path, left: &mut u32) -> bool {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if *left == 0 {
+            return true;
+        }
+        *left -= 1;
+        if !made_again(&e.file_name().to_string_lossy()) && (!e.file_type().is_ok_and(|t| t.is_dir()) || holds_other(&e.path(), left)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn changes(c: &Copy, tree: &str, diff: bool) -> Result<TaskChanges, String> {

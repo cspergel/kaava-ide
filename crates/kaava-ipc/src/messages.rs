@@ -1530,6 +1530,16 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         gone: bool,
     },
+    /// After a [`ServerMsg::TaskLooked`] with its changes, when it could be told soon: the files git
+    /// ignores that were made in the copy, which are not brought in and go with it (`files`: some, a
+    /// folder's name for all in it, `/` at its end; `more`: how many beyond). Not what builds make.
+    TaskIgnored {
+        copy: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+    },
     /// The reply to [`ClientMsg::TaskBring`].
     TaskBrought { copy: String, brought: crate::TaskBrought },
     /// The reply to [`ClientMsg::TaskRemove`]: `why`: it is still there; `unbrought`: because it holds

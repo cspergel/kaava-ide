@@ -615,6 +615,9 @@ pub enum TaskCall<'a> {
     Stages,
     /// Files in no index and not ignored, NUL-ended (a repository inside it ends with `/`).
     Untracked,
+    /// Files in no index that are ignored, NUL-ended, a folder that is ignored whole as one (`/` at its
+    /// end).
+    Ignored,
     /// The index's files as they are on disk now, deletions too.
     AddTracked,
     /// The files named on standard input (NUL-ended) as they are on disk now.
@@ -691,6 +694,7 @@ impl TaskCall<'_> {
             Self::Head => words(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]),
             Self::Stages => words(&["ls-files", "--stage", "-z"]),
             Self::Untracked => words(&["ls-files", "--others", "--exclude-standard", "-z"]),
+            Self::Ignored => words(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]),
             Self::AddTracked => words(&["add", "-u"]),
             Self::AddPaths => words(&["update-index", "--add", "--remove", "-z", "--stdin"]),
             Self::AddInfo => words(&["update-index", "-z", "--index-info"]),
@@ -743,6 +747,8 @@ impl TaskCall<'_> {
     fn limit(&self) -> Duration {
         match self {
             Self::Where | Self::Head | Self::Keep { .. } | Self::Unkeep { .. } | Self::Branches | Self::Beyond { .. } | Self::DropBranch { .. } => Duration::from_secs(30),
+            // Only said beside the rest: never waited for long.
+            Self::Ignored => Duration::from_secs(3),
             _ => Duration::from_secs(300),
         }
     }
@@ -1186,7 +1192,7 @@ mod tests {
         let (from, to, tree, commit) = (SHA, SHA, SHA, SHA);
         let branch = "kaava/fix-lint";
         vec![
-            TaskCall::Where, TaskCall::Head, TaskCall::Stages, TaskCall::Untracked, TaskCall::AddTracked, TaskCall::AddPaths, TaskCall::AddInfo, TaskCall::WriteTree,
+            TaskCall::Where, TaskCall::Head, TaskCall::Stages, TaskCall::Untracked, TaskCall::Ignored, TaskCall::AddTracked, TaskCall::AddPaths, TaskCall::AddInfo, TaskCall::WriteTree,
             TaskCall::ReadTree { tree }, TaskCall::Fill { tree }, TaskCall::ToHead { commit }, TaskCall::AddCopy { branch, path, commit }, TaskCall::RemoveCopy { path }, TaskCall::Keep { branch, tree }, TaskCall::Unkeep { branch },
             TaskCall::Branches, TaskCall::Beyond { base: SHA, branch }, TaskCall::DropBranch { branch, at: SHA }, TaskCall::Raw { from, to }, TaskCall::Names { from, to }, TaskCall::Counts { from, to },
             TaskCall::Text { from, to }, TaskCall::Patch { from, to }, TaskCall::ApplyCheck, TaskCall::Apply,

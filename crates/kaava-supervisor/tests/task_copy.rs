@@ -653,3 +653,27 @@ fn a_copy_that_cannot_be_read_is_not_called_gone() {
     std::fs::remove_dir_all(&m.task.copy).unwrap();
     assert!(task_copy::look(w.data.path(), &m.task.copy, false).unwrap_err().gone);
 }
+
+/// 2026-12-28: files git ignores go with a copy that is removed, and nothing said so.
+#[test]
+fn the_ignored_files_an_agent_made_are_named_and_what_builds_make_is_not() {
+    let w = World::new(&[(".gitignore", b".env\ndata/\nnode_modules/\ntarget\n*.log\n*.db\nkept.cfg\n"), ("a.txt", b"a\n")], false);
+    // The project holds one though it ignores it, and has others of its own, which no copy gets.
+    w.r.write("kept.cfg", b"1");
+    w.r.git(&["add", "-f", "kept.cfg"]);
+    w.r.write(".env", b"the project's");
+    let m = w.make("Try it");
+    let ignored = || task_copy::ignored(w.data.path(), &m.task.copy);
+    assert_eq!(ignored(), Some((vec![], 0)));
+    for p in ["node_modules/x/index.js", "target/debug/a.exe", "run.log", "src/node_modules/y.db"] {
+        put(&m, p, b"x");
+    }
+    assert_eq!(ignored(), Some((vec![], 0)), "every build makes them");
+    for p in [".env", "data/a.csv", "data/b.csv", "src/local.db", "z.db"] {
+        put(&m, p, b"x");
+    }
+    assert_eq!(ignored(), Some(([".env", "data/", "src/"].map(String::from).to_vec(), 1)));
+    assert!(w.look(&m).files.is_empty(), "none is a change");
+    w.remove(&m.task.copy, false).unwrap();
+    assert_eq!(ignored(), None);
+}
