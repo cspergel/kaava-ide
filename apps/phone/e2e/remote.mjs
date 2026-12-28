@@ -254,6 +254,11 @@ async function main() {
   const placed = `${await homes('Checkout form')} ${await homes('dev server')}`;
   check('what_asks_is_above_and_in_its_project_once_each', placed === '1,1,2 0,1,1', placed);
   await shot('04-home');
+  // Home is drawn again each second: the list of tabs stays open over it.
+  await tap('.home-actions .btn', 'All tabs');
+  await wait(1600);
+  check('home_keeps_all_tabs_open', await ev(`return document.querySelector('.sheet h2')?.innerText === 'Tabs'`));
+  await tap('.sheet .ib');
 
   // (a) Answer a question: from Home here, one tap to the tab (as an alert's tap opens it) and one to answer.
   taps = 0;

@@ -1261,7 +1261,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     else if (v.v === 'settings') settings();
     else if (v.v === 'pin') setPin(v.first);
     else tabFill(fresh);
-    if (sheet && ['tabs', 'menu', 'close'].includes(sheet.name) && whole !== 'tab') shut();
+    // A tab's own sheets go with it; the list of tabs is Home's too.
+    if (sheet && whole !== 'tab' && (['menu', 'close'].includes(sheet.name) || (sheet.name === 'tabs' && whole !== 'home'))) shut();
     if (wanted !== null && c.live && c.tab(wanted)) open(wanted);
     sizeUp();
   }
