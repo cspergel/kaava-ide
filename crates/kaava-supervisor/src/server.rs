@@ -1834,6 +1834,9 @@ impl Conn {
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
                 self.state_client = true;
                 self.client = Some(client.clone());
+                if self.role.is_none() && client.starts_with("native") {
+                    store.saving().watch(&self.backlog);
+                }
                 // A desktop (not the bridge): told of each start from the phone, to make its tab.
                 if self.role.is_none() {
                     self.shared.starts.desktop(&self.backlog);
@@ -1866,7 +1869,10 @@ impl Conn {
             ClientMsg::SaveLayout { client, tabs, layout } => {
                 records::check_client(&client)?;
                 records::check_layout(&tabs, &layout)?;
-                self.store()?.submit(move |db| log_failure("the layout", records::save_layout(db, &client, &tabs, &layout)));
+                if self.role.is_none() && client.starts_with("native") {
+                    self.store()?.saving().watch(&self.backlog);
+                }
+                self.store()?.save("the layout", move |db| records::save_layout(db, &client, &tabs, &layout));
                 // Project binders: the tabs moved this run keep their binder in their new rows.
                 if let Some(b) = &self.shared.binders {
                     b.tabs_saved();

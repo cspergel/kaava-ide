@@ -1110,7 +1110,7 @@ impl SaveTimers {
             }
         }
         let (Some(key), Some(snap)) = (s.info.key.clone(), snap) else { return };
-        self.store.submit(move |db| log_failure("a saved screen", snapshots::store(db, &key, &snap).map(|_| ())));
+        self.store.save("a saved screen", move |db| snapshots::store(db, &key, &snap).map(|_| ()));
     }
 
     fn run(&self) {
