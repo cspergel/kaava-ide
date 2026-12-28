@@ -125,7 +125,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const boxOf = (): Both => {
     const id = (top() as { project: string }).project;
     let b = boxes.get(id);
-    if (!b) boxes.set(id, (b = { draft: '', to: 'both', narrowed: false, note: '' }));
+    if (!b) boxes.set(id, (b = { draft: '', /* Never both unasked: two agents would do the same work in one folder. */ to: 'claude', narrowed: false, note: '' }));
     return b;
   };
   /** Whom the message box goes to. */
@@ -1621,7 +1621,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     to: () => {
       const b = boxOf();
       const pick = (to: Both['to']): void => (Object.assign(b, { to, narrowed: false }), shut(), tabFill());
-      return ['Send to', [line(null, 'Both', () => pick('both'), { sub: 'Each answers on its own', on: b.to === 'both' }), ...AGENTS.map((a) => line(null, PROGRAM[a], () => pick(a), { on: b.to === a }))], 'list'];
+      return ['Send to', [...AGENTS.map((a) => line(null, PROGRAM[a], () => pick(a), { on: b.to === a })), line(null, 'Both', () => pick('both'), { sub: 'Best for questions. Asked for a change, both would make it.', on: b.to === 'both' })], 'list'];
     },
     more: () => {
       const t = c.tab(tabId);

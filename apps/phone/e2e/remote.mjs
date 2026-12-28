@@ -638,6 +638,10 @@ async function main() {
     await wait(500);
     await tap('.send');
   };
+  // Two agents never get the same work by default: both is a choice.
+  check('k_it_starts_with_one_of_them', (await text('.to')).trim() === 'To Claude' && (await ev(`return document.querySelector('#say').placeholder`)) === 'Message Claude');
+  await tap('.to');
+  await tap('.sheet .o', 'Both');
   check('k_it_says_whom_it_goes_to', (await text('.to')).trim() === 'To both' && (await ev(`return document.querySelector('#say').placeholder`)) === 'Message both');
   await sendIt('is the total right');
   for (let k = 0; k < 60 && claudeHas('is the total right') === 0; k += 1) await wait(100);
