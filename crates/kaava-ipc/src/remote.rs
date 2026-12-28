@@ -175,6 +175,8 @@ pub struct RemoteSame {
 pub enum RemoteStage {
     /// Its copy is being made, or its agent starts.
     Making,
+    /// Its agent is there and not seen to have begun: it may ask something of its own first.
+    NotBegun,
     Working,
     NeedsYou,
     /// Its turn ended; its changes are being counted.

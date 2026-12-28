@@ -267,7 +267,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   /** As on the PC: one with something to look at opens what it changed; else its chat. */
   function openTask(t: Task): void {
-    if (t.tab !== null && c.tab(t.tab) && t.files === 0 && ['making', 'working', 'needs_you', 'unknown'].includes(t.stage)) open(t.tab);
+    if (t.tab !== null && c.tab(t.tab) && t.files === 0 && ['making', 'not_begun', 'working', 'needs_you', 'unknown'].includes(t.stage)) open(t.tab);
     else push({ v: 'task', id: t.id });
   }
   /** `of`: the list is one tab's, and says so above. */

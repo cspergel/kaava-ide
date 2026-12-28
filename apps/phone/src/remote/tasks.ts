@@ -5,7 +5,7 @@ import type { Mark } from './client';
 
 type Obj = Record<string, unknown>;
 /** `rested`: this page's own, when the PC's window is closed and the agent has stopped since. */
-export type Stage = 'making' | 'working' | 'needs_you' | 'counting' | 'nothing' | 'ready' | 'bringing' | 'brought_in' | 'conflict' | 'failed' | 'gone' | 'rested' | 'unknown';
+export type Stage = 'making' | 'not_begun' | 'working' | 'needs_you' | 'counting' | 'nothing' | 'ready' | 'bringing' | 'brought_in' | 'conflict' | 'failed' | 'gone' | 'rested' | 'unknown';
 export type Agent = 'claude' | 'codex';
 
 export interface Task {
@@ -50,7 +50,7 @@ export interface Seen {
 /** The longest task, in UTF-16 units: `MAX_REVIEW_ASK` in crates/kaava-ipc/src/agents.rs. */
 export const MAX_TASK = 14_000;
 
-const STAGES: Stage[] = ['making', 'working', 'needs_you', 'counting', 'nothing', 'ready', 'bringing', 'brought_in', 'conflict', 'failed', 'gone'];
+const STAGES: Stage[] = ['making', 'not_begun', 'working', 'needs_you', 'counting', 'nothing', 'ready', 'bringing', 'brought_in', 'conflict', 'failed', 'gone'];
 const KINDS: Array<Changed['kind']> = ['changed', 'new', 'deleted', 'renamed'];
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
 const id = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -132,6 +132,7 @@ export function byFile(diff: string): Map<string, string[]> {
 
 const WORDS: Record<Stage, string> = {
   making: 'Making its copy',
+  not_begun: 'Not started',
   working: 'Working',
   needs_you: 'Needs you',
   counting: 'Reading its changes',
@@ -173,6 +174,8 @@ export function stageMore(t: Task): string {
       return 'Your project changed in the same places, so nothing of it was brought in. Look at it on the PC.';
     case 'failed':
       return t.why ? `${t.why}.` : '';
+    case 'not_begun':
+      return 'Its agent may be asking something first. Open its chat to see.';
     case 'gone':
       return 'The folder it worked in is no longer on the PC.';
     default:
@@ -188,7 +191,7 @@ export function summary(all: Task[]): string {
   const n = (...s: Stage[]): number => all.filter((t) => s.includes(t.stage)).length;
   const part = (k: number, one: string, many = one): string => (k === 0 ? '' : `${k} ${k === 1 ? one : many}`);
   return (
-    [part(n('needs_you'), 'needs you', 'need you'), part(n('failed', 'gone'), 'failed'), part(n('conflict'), "couldn't be brought in"), part(n('ready'), 'ready'), part(n('making', 'working', 'counting', 'bringing'), 'working'), part(n('nothing', 'rested', 'brought_in', 'unknown'), 'finished')].filter(Boolean).join(' · ')
+    [part(n('needs_you'), 'needs you', 'need you'), part(n('failed', 'gone'), 'failed'), part(n('conflict'), "couldn't be brought in"), part(n('ready'), 'ready'), part(n('making', 'working', 'counting', 'bringing'), 'working'), part(n('not_begun'), 'not started'), part(n('nothing', 'rested', 'brought_in', 'unknown'), 'finished')].filter(Boolean).join(' · ')
   );
 }
 /** The tasks that changed `path` too. */

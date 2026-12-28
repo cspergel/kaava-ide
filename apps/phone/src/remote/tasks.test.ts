@@ -16,6 +16,9 @@ describe("the PC's tasks", () => {
     expect(inOrder(all).map((t) => t.id)).toEqual([2, 4, 1, 5, 0, 3]);
     expect(summary(all)).toBe('1 needs you · 1 failed · 2 ready · 1 working · 1 finished');
     expect(stageMark(all[2])).toBe('need');
+    const [idle] = tasks([{ id: 1, stage: 'not_begun' }]);
+    expect([summary([idle]), stageMark(idle)]).toEqual(['1 not started', 'idle']);
+    expect(stageMore(idle)).toContain('Open its chat');
     expect(tasks([{ id: 1, stage: 'failed', why: "The PC's disk is full" }, { id: 2, stage: 'failed' }]).map(stageMore)).toEqual(["The PC's disk is full.", '']);
   });
 });
