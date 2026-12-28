@@ -54,16 +54,16 @@ describe('whom a message went to', () => {
     expect(to(l, 'Continue')).toEqual([[1], [2]]);
   });
   it('sent from here to both is one message however late the other took it up, and never an older one with the same words', () => {
-    const rounds = [{ text: 'Continue', tabs: new Map([[1, 5_000], [2, 6_000]]) }];
+    const rounds = [{ text: 'Continue', to: [1, 2], tabs: new Map([[1, 5_000], [2, 6_000]]) }];
     const l = both([you('Continue', 1_000), you('Continue', 10_000)], [you('Continue', 900_000)], rounds);
     expect(told(l)).toEqual(['1:Continue', '1:Continue']);
     expect(to(l, 'Continue')).toEqual([[1], [1, 2]]);
   });
   it('is both as soon as one of them has taken it up', () => {
-    expect(to(both([you('q', 10)], [], [{ text: 'q', tabs: new Map([[1, 1], [2, 1]]) }]), 'q')).toEqual([[1, 2]]);
+    expect(to(both([you('q', 10)], [], [{ text: 'q', to: [1, 2], tabs: new Map([[1, 1], [2, 1]]) }]), 'q')).toEqual([[1, 2]]);
   });
   it('is only the one that got it, when the other did not', () => {
-    expect(to(both([you('q', 10)], [], [{ text: 'q', tabs: new Map([[1, 1]]) }]), 'q')).toEqual([[1]]);
+    expect(to(both([you('q', 10)], [], [{ text: 'q', to: [1, 2], tabs: new Map([[1, 1]]) }]), 'q')).toEqual([[1]]);
   });
 });
 
@@ -92,13 +92,16 @@ describe("a project's chats", () => {
     const l = [tab(1, { since: 9 }), tab(2, { mark: 'work' }), tab(3, { mark: 'done', unseen: true }), tab(4, { mark: 'fail', unseen: true }), tab(5, { mark: 'need', since: 8 }), tab(6, { mark: 'need', since: 3 }), tab(7, { since: 2 }), tab(8, { mark: 'done', since: 10 })];
     expect(ids(pressing(l))).toEqual([6, 5, 4, 3, 2, 8, 1, 7]);
   });
-  it('the current one is the one picked, unless another asks as the project is opened', () => {
+  it('the current one is the one picked, unless another asks or answered as the project is opened', () => {
     const l = [tab(1), tab(2, { since: 5 }), tab(3, { mark: 'need', since: 1 }), tab(4, { kind: 'codex' })];
     expect(current(l, 'claude', [], 1)?.id).toBe(1);
     expect(current(l, 'claude', [], 1, true)?.id).toBe(3);
     expect(current(l.slice(0, 2), 'claude', [], 1, true)?.id).toBe(1);
     expect(current(l, 'codex', [], undefined, true)?.id).toBe(4);
     expect(current(l, 'shell', [])).toBeNull();
+    const unread = [tab(1), tab(2, { mark: 'done', unseen: true })];
+    expect([current(unread, 'claude', [], 1)?.id, current(unread, 'claude', [], 1, true)?.id]).toEqual([1, 2]);
+    expect(current(unread, 'claude', [{ tab: 2 } as Task], 1, true)?.id, 'a task has its card').toBe(1);
   });
   it("a task's own chat is not it, while there is another", () => {
     const l = [tab(1), tab(2, { mark: 'work' })];

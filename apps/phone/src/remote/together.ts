@@ -17,13 +17,17 @@ const rank = (t: Tab): number => (t.unseen ? (t.mark === 'fail' ? 4 : 3) : RANK[
 export const pressing = (tabs: Tab[]): Tab[] => [...tabs].sort((a, b) => rank(b) - rank(a) || (a.mark === 'need' && b.mark === 'need' ? a.since - b.since : b.since - a.since));
 
 /**
- * The project's chat of one kind: the one that asks, if `ask`; the one picked, while it is there; else
- * the most pressing that is not a task's own (those have their cards).
+ * The project's chat of one kind: the one picked, while it is there; else the most pressing that is not
+ * a task's own (those have their cards). `opening` the project, one that asks, or answered unread, goes
+ * before the one picked: it is what Home told of.
  */
-export function current(tabs: Tab[], kind: Kind, tasks: Task[], picked?: number, ask = false): Tab | null {
+export function current(tabs: Tab[], kind: Kind, tasks: Task[], picked?: number, opening = false): Tab | null {
   const all = pressing(tabs.filter((t) => t.kind === kind));
-  if (ask && all[0]?.mark === 'need' && all.find((t) => t.id === picked)?.mark !== 'need') return all[0];
-  return all.find((t) => t.id === picked) ?? all.find((t) => !tasks.some((x) => x.tab === t.id)) ?? all[0] ?? null;
+  const own = all.filter((t) => !tasks.some((x) => x.tab === t.id));
+  const was = all.find((t) => t.id === picked);
+  const first = all[0]?.mark === 'need' ? all[0] : own[0];
+  if (opening && first && rank(first) >= 3 && (!was || rank(was) < rank(first))) return first;
+  return was ?? own[0] ?? all[0] ?? null;
 }
 
 /** A project's line on Home: its most pressing chat's. `answered`: whether that one ever answered, as far as is known. */
@@ -47,6 +51,8 @@ export interface One {
 /** A message sent to several at once, and the last time each one's chat told then, by the PC's clock. */
 export interface Round {
   text: string;
+  /** Whom it was meant for; `tabs` are those that got it. */
+  to: number[];
   tabs: Map<number, number>;
 }
 export type Line =

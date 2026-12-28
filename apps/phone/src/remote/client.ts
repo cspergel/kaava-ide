@@ -907,10 +907,13 @@ export class Client {
    */
   sendAll(ids: number[], text: string, done: (went: Array<{ tab: number; how: How }>) => void): boolean {
     if (!this.live || !text || ids.length === 0 || ids.some((id) => this.going.has(id))) return false;
-    const round: Round = { text, tabs: new Map() };
+    // The one that didn't get the last message, now sent the same: still one message to all.
+    const last = this.rounds.at(-1);
+    const rest = last && last.text === text && ids.every((id) => last.to.includes(id) && !last.tabs.has(id)) ? last : null;
+    const round: Round = rest ?? { text, to: ids, tabs: new Map() };
     const told = new Map(ids.map((id) => [id, lastAt(this.chats.get(id))]));
     const went = new Map<number, How>();
-    if (ids.length > 1) this.rounds = [...this.rounds.slice(-49), round];
+    if (!rest && ids.length > 1) this.rounds = [...this.rounds.slice(-49), round];
     for (const id of ids)
       this.sendText(id, text, {
         done: (how) => {

@@ -710,6 +710,12 @@ describe('two chats shown as one', () => {
     expect([c.sent.get(1)?.length, c.sent.get(2)]).toEqual([1, undefined]);
     expect([...c.rounds[0].tabs.keys()]).toEqual([1]);
     expect([c.drafts.get(2) ?? '', c.unsure, pc.said], 'no tab of its own is told').toEqual(['', null, []]);
+    c.sendAll([2], 'Is it clear?', () => {});
+    reply(2);
+    expect([c.rounds.length, [...c.rounds[0].tabs.keys()]], 'sent the rest, it is one message to both').toEqual([1, [1, 2]]);
+    c.sendAll([2], 'Is it clear?', () => {});
+    reply(2);
+    expect(c.rounds, 'again to one alone is another').toHaveLength(1);
   });
 
   it('one that never answers may have it, and so may what a drop cut off; nothing is sent again', () => {
