@@ -268,13 +268,20 @@ fn a_copys_git_is_reachable_only_from_the_task_messages() {
     assert_eq!(git.matches("task_run(").count(), 1, "git.rs only defines it");
     assert_eq!(files("TaskCall"), [GIT_RS, TASK_RS]);
     let server = code_of(SERVER_RS);
-    for (door, times, message) in [("make", 1, "SpawnTask"), ("undo", 1, "SpawnTask"), ("look", 1, "TaskLook"), ("bring", 1, "TaskBring"), ("remove", 1, "TaskRemove")] {
+    for (door, times, message) in [("make", 1, "SpawnTask"), ("undo", 1, "SpawnTask"), ("look", 2, "TaskLook"), ("bring", 1, "TaskBring"), ("remove", 1, "TaskRemove")] {
         let needle = format!("task_copy::{door}(");
         assert_eq!(uses(&needle).into_iter().map(|(rel, _)| rel).collect::<Vec<_>>(), vec![SERVER_RS; times], "{needle}");
         let before = &server[..server.find(&needle).unwrap()];
         let arm = &before[before.rfind("            ClientMsg::").unwrap()..];
         assert!(arm.trim_start().starts_with(&format!("ClientMsg::{message} {{")), "{needle} in {}", arm.lines().next().unwrap());
     }
+    // The second look is a phone's (`task_see`): by the desktop's number for a task, never a folder.
+    assert_eq!(uses("task_copy::look(").into_iter().map(|(_, at)| at).collect::<Vec<_>>(), ["handle", "task_see"]);
+    assert_eq!(uses("self.task_see(").len(), 1);
+    let line = server[..server.find("self.task_see(").unwrap()].rsplit('\n').next().unwrap();
+    assert_eq!(line.trim(), "ClientMsg::TaskSee { task } =>");
+    let see = body(&server, "fn task_see(&self, id: u64)", "\n    }\n");
+    assert!(see.find("phone_remote()").unwrap() < see.find("desk.copy_of(id)").unwrap() && see.find("desk.copy_of(id)").unwrap() < see.find("task_copy::look(").unwrap());
 }
 
 /// `git init` is reachable only from `project_create`, one caller at each step.
