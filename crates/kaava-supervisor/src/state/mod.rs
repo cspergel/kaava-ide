@@ -27,6 +27,7 @@ pub mod project_models;
 pub mod redact;
 pub mod records;
 pub mod restore;
+pub(crate) mod salvage;
 pub mod saver;
 pub mod seal;
 pub mod secrets;
