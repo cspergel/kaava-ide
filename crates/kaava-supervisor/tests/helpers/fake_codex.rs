@@ -237,10 +237,10 @@ fn main() {
                         play::draw(&s["ask"]);
                         title(&format!("[ ! ] Action Required | {folder}"));
                         report("state=blocked:app=codex:kind=permission");
-                        let key = lines.next().unwrap_or_default();
+                        let key = play::answer(&s["ask"], &mut lines);
                         asking.store(false, SeqCst);
                         print!("\x1b[2J\x1b[H\x1b[?25h");
-                        println!("fake-codex answered {key:?}");
+                        println!("fake-codex answered {key}");
                         busy();
                     } else if s["stay"] == true {
                         stays = true;

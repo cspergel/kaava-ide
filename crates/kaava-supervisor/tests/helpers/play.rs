@@ -4,7 +4,7 @@
 //! words are in the prompt is played, each once; with none, the prompt is a prompt as ever. A step is one
 //! of `{"wait": ms}`, `{"said": text}`, `{"read": path}`, `{"ran": command, "out": text, "failed": bool}`,
 //! `{"edit": path, "text": whole new text}` (the file is really written), `{"ask": [line…]}` (the lines
-//! drawn as a question; the next key answers it), `{"stay": true}` (the turn does not end).
+//! drawn as a question; an arrow moves its mark, any other key answers it), `{"stay": true}` (the turn does not end).
 use std::{
     collections::HashSet,
     io::{Read, Write},
@@ -46,6 +46,32 @@ pub fn draw(lines: &Value) {
     }
     print!("\x1b[?25l");
     std::io::stdout().flush().unwrap();
+}
+
+/// The question answered: with numbered choices, one of them marked `\u{276f}`, an arrow draws the mark
+/// elsewhere and Enter takes it, as in the real ones. Returns the key, and the choice it took.
+pub fn answer(lines: &Value, keys: &mut dyn Iterator<Item = String>) -> String {
+    let mut lines: Vec<String> = lines.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    loop {
+        let key = keys.next().unwrap_or_default();
+        let Some(at) = lines.iter().position(|l| l.contains('\u{276f}')) else { return key };
+        if key != ESC_KEY {
+            return format!("{key:?} at {}", lines[at].trim());
+        }
+        let to = match (keys.next().as_deref(), keys.next().as_deref()) {
+            (Some("[" | "O"), Some("A")) => at.checked_sub(1),
+            (Some("[" | "O"), Some("B")) => Some(at + 1),
+            _ => None,
+        };
+        let numbered = |l: &String| l.trim_start().chars().next().is_some_and(|c| c.is_ascii_digit());
+        if let Some(to) = to.filter(|t| lines.get(*t).is_some_and(numbered)) {
+            lines[at] = lines[at].replace('\u{276f}', " ");
+            let old = lines[to].clone();
+            let pad = old.len() - old.trim_start().len();
+            lines[to] = format!("{}\u{276f} {}", " ".repeat(pad.saturating_sub(2)), old.trim_start());
+        }
+        draw(&Value::from(lines.clone()));
+    }
 }
 
 /// The lines of `path` as they turn into `text`, `-`, `+` and ` `, with two lines around them; and the

@@ -523,10 +523,10 @@ fn main() {
                             write(&id, "waiting");
                             print!("{}", screen_of("waiting"));
                             std::io::stdout().flush().unwrap();
-                            let key = lines.next().unwrap_or_default();
+                            let key = play::answer(&s["ask"], &mut lines);
                             asking.store(false, SeqCst);
                             print!("\x1b[2J\x1b[H{}", screen_of("busy"));
-                            println!("fake-claude answered {key:?}");
+                            println!("fake-claude answered {key}");
                             write(&id, "busy");
                         } else if s["stay"] == true {
                             stays = true;
