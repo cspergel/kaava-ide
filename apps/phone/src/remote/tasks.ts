@@ -21,6 +21,8 @@ export interface Task {
   files: number;
   added: number;
   removed: number;
+  /** Changes with what it changed, whatever the counts say; null: none told. */
+  mark: string | null;
   /** Other tasks that changed files this one changed too. */
   same: Array<{ title: string; files: string[] }>;
 }
@@ -71,6 +73,7 @@ export function tasks(v: unknown): Task[] {
       files: count(t.files),
       added: count(t.added),
       removed: count(t.removed),
+      mark: words(t.mark),
       same: list(t.same).map((s) => ({ title: words(s.title) ?? 'Another task', files: Array.isArray(s.files) ? s.files.filter((f): f is string => typeof f === 'string') : [] })),
     };
   });

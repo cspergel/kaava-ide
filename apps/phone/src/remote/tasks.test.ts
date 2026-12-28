@@ -4,7 +4,7 @@ import { alsoBy, byFile, cleanTask, inOrder, MAX_TASK, notATask, seen, stageMark
 describe("the PC's tasks", () => {
   it('takes what it knows and drops what has no number', () => {
     const [a, b, ...rest] = tasks([{ id: 4, session_id: 9, lead: 1, title: 'Add tests', agent: 'codex', stage: 'ready', files: 2, added: 5, removed: 1, same: [{ title: 'Rename it', files: ['src/a.rs', 3] }] }, { id: 5, title: '', agent: 'gemini', stage: 'something new', files: -1 }, { title: 'no number' }, null]);
-    expect(a).toEqual({ id: 4, tab: 9, lead: 1, title: 'Add tests', agent: 'codex', stage: 'ready', why: null, files: 2, added: 5, removed: 1, same: [{ title: 'Rename it', files: ['src/a.rs'] }] });
+    expect(a).toEqual({ id: 4, tab: 9, lead: 1, title: 'Add tests', agent: 'codex', stage: 'ready', why: null, files: 2, added: 5, removed: 1, mark: null, same: [{ title: 'Rename it', files: ['src/a.rs'] }] });
     expect(b).toMatchObject({ id: 5, tab: null, lead: null, title: 'Task', agent: null, stage: 'unknown', files: 0 });
     expect(rest).toEqual([]);
     expect(tasks('nonsense')).toEqual([]);

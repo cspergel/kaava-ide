@@ -31,6 +31,7 @@ pub struct Desk {
     pub pin: Mutex<Pin>,
     /// The tasks phones gave, asked of the desktop.
     asks: Mutex<Asks>,
+    salt: Salt,
     /// What phones did here (phone_log.rs).
     pub log: Mutex<crate::phone_log::Log>,
 }
@@ -205,15 +206,30 @@ fn said(id: SessionId, t: &Tab) -> ServerMsg {
     ServerMsg::TabState { session_id: id, agent: t.agent.map(str::to_owned), state: t.state, since: t.since }
 }
 
-/// As a phone is told it: no folder, and whether the desktop is there.
-fn without_folders(mut w: RemoteWorkspace, open: bool) -> ServerMsg {
-    w.projects.iter_mut().for_each(|p| p.folder = None);
-    w.tasks.iter_mut().for_each(|t| t.copy = None);
-    w.open = open;
-    ServerMsg::Workspace(w)
+/// What the marks of this run are made with ([`kaava_ipc::RemoteTask::mark`]).
+struct Salt(String);
+
+impl Default for Salt {
+    fn default() -> Self {
+        Self(uuid::Uuid::new_v4().simple().to_string())
+    }
 }
 
 impl Desk {
+    /// `w` as a phone is told it: no folder, a mark for each task's tree, and whether the desktop is there.
+    fn for_phones(&self, mut w: RemoteWorkspace, open: bool) -> ServerMsg {
+        w.projects.iter_mut().for_each(|p| p.folder = None);
+        for t in &mut w.tasks {
+            t.copy = None;
+            t.mark = t.tree.take().map(|tree| {
+                let h = Sha256::new().chain_update(&self.salt.0).chain_update(t.id.to_le_bytes()).chain_update(tree).finalize();
+                h.iter().take(8).map(|b| format!("{b:02x}")).collect()
+            });
+        }
+        w.open = open;
+        ServerMsg::Workspace(w)
+    }
+
     /// The desktop at `from` says `w`: kept, and passed on if it changed.
     pub fn tell(&self, w: RemoteWorkspace, from: &Arc<Backlog>) {
         let known = live(&self.desktops).iter().any(|d| Arc::ptr_eq(d, from));
@@ -226,7 +242,7 @@ impl Desk {
             return;
         }
         *said = w.clone();
-        let m = without_folders(w, true);
+        let m = self.for_phones(w, true);
         for b in live(&self.phones) {
             b.send(m.clone());
         }
@@ -243,7 +259,7 @@ impl Desk {
                 return;
             }
         }
-        let m = without_folders(said.clone(), false);
+        let m = self.for_phones(said.clone(), false);
         for b in live(&self.phones) {
             b.send(m.clone());
         }
@@ -326,7 +342,7 @@ impl Desk {
     pub fn watch(&self, phone: &Arc<Backlog>) {
         let said = self.said.lock().unwrap();
         add(&self.phones, phone);
-        phone.send(without_folders(said.clone(), !live(&self.desktops).is_empty()));
+        phone.send(self.for_phones(said.clone(), !live(&self.desktops).is_empty()));
     }
 
     /// Remote has been switched off: every phone is told, and none is told anything more.
@@ -491,6 +507,38 @@ mod tests {
         assert_eq!(heard(&ph).await[0]["open"].as_bool(), Some(true));
     }
 
+    /// A phone is told a mark that changes with what a task changed, and only with that; never the tree
+    /// it stands for, nor a mark the desktop made up.
+    #[tokio::test]
+    async fn a_phone_is_told_a_mark_that_changes_with_a_tasks_changes() {
+        let (d, pc, ph) = (Desk::default(), client(), client());
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        let with = |tree: Option<&str>, title: &str| {
+            let mut w = with_task();
+            (w.tasks[0].tree, w.tasks[0].mark, w.tasks[0].title) = (tree.map(str::to_owned), Some("made-up".into()), title.into());
+            w
+        };
+        d.tell(with(Some(&one), "t"), &pc);
+        d.watch(&ph);
+        let mut marks = Vec::new();
+        for (tree, title) in [(Some(&two), "t"), (Some(&two), "renamed"), (Some(&one), "t"), (None, "t")] {
+            marks.extend(heard(&ph).await);
+            d.tell(with(tree.map(String::as_str), title), &pc);
+        }
+        marks.extend(heard(&ph).await);
+        let all = serde_json::to_string(&marks).unwrap();
+        assert!(!all.contains(&one[..8]) && !all.contains(&two[..8]) && !all.contains("tree") && !all.contains("made-up"), "{all}");
+        let m: Vec<Option<&str>> = marks.iter().map(|m| m["tasks"][0]["mark"].as_str()).collect();
+        assert_eq!(m.len(), 5);
+        assert!(m[0].is_some_and(|a| a.len() == 16) && m[1].is_some() && m[0] != m[1], "{m:?}");
+        assert_eq!((m[2], m[3], m[4]), (m[1], m[0], None), "the same changes, the same mark");
+        // Another supervisor's marks are others: a mark can't be matched with content known elsewhere.
+        let (other, ph) = (Desk::default(), client());
+        other.tell(with(Some(&one), "t"), &pc);
+        other.watch(&ph);
+        assert_ne!(heard(&ph).await[0]["tasks"][0]["mark"].as_str(), m[0]);
+    }
+
     /// A task goes to the desktop only from a tab it has, to an agent it offers there, while its window
     /// is open and the hour's starts last; the phone hears once, and the same ask is not given twice.
     #[tokio::test]
@@ -543,6 +591,6 @@ mod tests {
         }
         assert_eq!(d.start_in("p1", t + HOUR - Duration::from_millis(1)), Err(RemoteRefusal::Limit));
         assert!(d.start_in("p1", t + HOUR).is_ok());
-        assert!(!serde_json::to_string(&without_folders(d.said.lock().unwrap().clone(), true)).unwrap().contains("C:"), "a folder told to a phone");
+        assert!(!serde_json::to_string(&d.for_phones(d.said.lock().unwrap().clone(), true)).unwrap().contains("C:"), "a folder told to a phone");
     }
 }

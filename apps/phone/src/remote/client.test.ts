@@ -609,6 +609,23 @@ describe('tasks', () => {
     expect(c.looked.size).toBe(0);
   });
 
+  it('are read again when what they changed is other, though the counts are the same', () => {
+    const at = (mark: string | undefined, stage = 'ready'): number => {
+      works({}, [{ id: 13, lead: 1, title: 'Docs', agent: 'claude', stage, files: 1, added: 2, mark }]);
+      c.lookAt(c.tasks()[0]);
+      const asked = pc.take('task_see').length;
+      if (asked) pc.say({ type: 'task_seen', task: 13, changes: { tree: '', files: [], added: 0, removed: 0 } });
+      return asked;
+    };
+    expect([at('m1'), at('m1'), at('m2'), at('m2'), at('m1')]).toEqual([1, 0, 1, 0, 1]);
+    // At work: once as it starts, then nothing until something is told.
+    expect([at('m1', 'working'), at('m1', 'working'), at('m1', 'working')]).toEqual([1, 0, 0]);
+    pc.pass(30_000);
+    expect([c.live, pc.take('task_see')]).toEqual([true, []]);
+    // An older Kaava tells no mark.
+    expect([at(undefined), at(undefined)]).toEqual([1, 0]);
+  });
+
   it('are given once, and why not is said', () => {
     const said: unknown[] = [];
     const give = (text = ' Add tests\u0007 '): boolean => c.give(1, 'codex', text, (w) => said.push(w));

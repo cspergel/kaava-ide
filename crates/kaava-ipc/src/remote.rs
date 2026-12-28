@@ -150,6 +150,13 @@ pub struct RemoteTask {
     /// The other tasks that changed files this one changed too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub same: Vec<RemoteSame>,
+    /// To phones: a word that changes with what it changed, as last counted, whatever the counts say. It
+    /// tells nothing else, and is another one after the supervisor's restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// [`crate::TaskChanges::tree`] as last counted. The supervisor's alone: a phone gets its `mark`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
     /// Its copy's folder. The supervisor's alone: no phone is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,

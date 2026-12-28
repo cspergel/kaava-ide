@@ -217,9 +217,11 @@ fn expected(name: &str) -> ServerMsg {
                 added: 40,
                 removed: 3,
                 same: vec![RemoteSame { title: "Rename the total".into(), files: vec!["src/cart.rs".into()] }],
+                mark: Some("5f0c21aa9d3e7b64".into()),
+                tree: None,
                 copy: None,
             };
-            let failed = RemoteTask { id: 13, session_id: None, lead: None, title: "Rename the total".into(), agent: None, stage: RemoteStage::Failed, why: Some("not a git repository".into()), files: 0, added: 0, removed: 0, same: vec![], copy: None };
+            let failed = RemoteTask { id: 13, session_id: None, lead: None, title: "Rename the total".into(), agent: None, stage: RemoteStage::Failed, why: Some("not a git repository".into()), files: 0, added: 0, removed: 0, same: vec![], mark: None, tree: None, copy: None };
             let tabs = vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec!["codex".into(), "claude".into()] }];
             ServerMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: None, tabs }], tasks: vec![ready, failed], open: true })
         }

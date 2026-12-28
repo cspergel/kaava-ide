@@ -626,7 +626,7 @@ export class Client {
   /** Reads what `t` changed, unless it was read as it stands; `again`: whatever was read. One at a time. */
   lookAt(t: Task, again = false): void {
     if (!this.live || !this.canTask) return;
-    const now = [t.stage, t.files, t.added, t.removed].join();
+    const now = [t.stage, t.files, t.added, t.removed, t.mark].join();
     if (!again && this.lookedAt.get(t.id) === now) return;
     if (this.looking !== null) {
       if (this.looking !== t.id || !again) this.lookNext = t;
