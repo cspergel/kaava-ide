@@ -711,6 +711,14 @@ A task is an agent at work in its own copy of the project (`kaava-ipc/src/task.r
 - **How** (feature `phone_tasks`, rule Drive): the desktop lists its tasks in `workspace`; phones get them without folders. `task_see { task }` names the desktop's number, never a folder. `task_give` goes to the desktop as `task_asked`, answered `task_taken`. An id is given once, so a task whose answer was lost can be given again.
 - **The desktop's window closed** (`open` is missing): said at once. What an agent does since comes from its tab's state; counts may be old; a copy can still be read; nothing can be given.
 
+### 2026-12-28: a calmer phone page
+
+Rows stand on the page itself, told apart by space: no cards, no lines between them, no line under the
+head or over the buttons. Only what waits for the user keeps a plane of its own. Headings are small and
+quiet; a tab's name is regular weight. Gold fills one button on a screen. The list runs out softly over
+the buttons. A step's words wrap where they were cut. A count of no lines is not shown (`+71`, not
+`+71 -0`). Every feature stays where it was.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.

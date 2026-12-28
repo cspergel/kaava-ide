@@ -230,7 +230,7 @@ export function answerEl(md: string): HTMLElement {
 /** Changed lines, what went and what came told apart; `@@`: another place in the file. */
 export const diffEl = (path: string, lines: string[]): HTMLElement =>
   h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))));
-export const linesEl = (added: number, removed: number): HTMLElement => h('span.dn', { 'aria-label': `${added} added, ${removed} removed` }, h('i.p', null, `+${added}`), ' ', h('i.m', null, `−${removed}`));
+export const linesEl = (added: number, removed: number): HTMLElement => h('span.dn', { 'aria-label': `${added} added, ${removed} removed` }, added > 0 || removed === 0 ? h('i.p', null, `+${added}`) : null, added > 0 && removed > 0 ? ' ' : null, removed > 0 ? h('i.m', null, `−${removed}`) : null);
 /** What a call printed and changed, once its line is opened. `null`: the PC no longer has it. */
 export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
   if (s === undefined) return h('div.out', null, h('p.rsrc', null, 'Getting it from the PC…'));
