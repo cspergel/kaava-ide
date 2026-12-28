@@ -26,6 +26,9 @@ pub const MAX_BACK: u64 = super::transcript::MAX_BACK;
 /// The most new bytes one answer reads: what is left comes with the next.
 const MAX_STEP: u64 = 8 << 20;
 
+/// How far before new bytes a turn's start is looked for.
+const NEAR: u64 = 64 << 10;
+
 /// Whose transcript it is.
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -54,7 +57,7 @@ pub fn read(path: &Path, kind: Kind, id: &str, from: Option<u64>, most: usize) -
         // A line longer than one step: read whole.
         let bytes = if whole(&bytes) == 0 && len > from + MAX_STEP { part(&mut f, from, len)? } else { bytes };
         let end = whole(&bytes);
-        return Ok(Read1 { items: items(&bytes[..end], kind, id), from, to: from + end as u64, more: false });
+        return Ok(Read1 { items: items(&part(&mut f, from.saturating_sub(NEAR), from)?, &bytes[..end], kind, id), from, to: from + end as u64, more: false });
     }
     let mut back = FIRST_BACK;
     loop {
@@ -62,7 +65,7 @@ pub fn read(path: &Path, kind: Kind, id: &str, from: Option<u64>, most: usize) -
         let bytes = part(&mut f, start, len)?;
         let skip = if start == 0 { 0 } else { memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |i| i + 1) };
         let end = whole(&bytes).max(skip);
-        let mut all = items(&bytes[skip..end], kind, id);
+        let mut all = items(&[], &bytes[skip..end], kind, id);
         if start > 0 && back < MAX_BACK && all.len() < most {
             back = (back * 4).min(MAX_BACK);
             continue;
@@ -92,12 +95,18 @@ fn whole(bytes: &[u8]) -> usize {
     memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1)
 }
 
-fn items(bytes: &[u8], kind: Kind, id: &str) -> Vec<TalkItem> {
+/// `before`: the bytes just before these, which may hold the start of a turn whose message is here.
+fn items(before: &[u8], bytes: &[u8], kind: Kind, id: &str) -> Vec<TalkItem> {
     let mut out = Vec::new();
+    // Codex: a turn began and its message has not come yet.
+    let mut began = false;
+    if matches!(kind, Kind::Codex) {
+        before.split(|b| *b == b'\n').filter(|l| !l.is_empty()).for_each(|l| codex_line(l, &mut began, &mut Vec::new()));
+    }
     for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
         match kind {
             Kind::Claude => claude(line, id, &mut out),
-            Kind::Codex => codex_line(line, &mut out),
+            Kind::Codex => codex_line(line, &mut began, &mut out),
         }
     }
     out
@@ -159,7 +168,7 @@ fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
                     out.push(TalkItem::Ended { id: id.into(), state });
                 }
             }
-            out.extend(super::claude::brief::prompt(&r).as_deref().and_then(words).map(|text| TalkItem::You { text, at }));
+            out.extend(super::claude::brief::prompt(&r).as_deref().and_then(words).map(|text| TalkItem::You { text, at, mid: false }));
         }
         // Written while it worked: taken up in the middle of a turn, in a record of its own.
         Some("attachment") => {
@@ -170,15 +179,15 @@ fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
                     Value::Array(parts) => Some(parts.iter().filter_map(|p| str_of(p, "text")).collect::<Vec<_>>().join("\n")),
                     _ => None,
                 };
-                out.extend(text.and_then(|t| words(&super::record::unpaste(&t))).map(|text| TalkItem::You { text, at }));
+                out.extend(text.and_then(|t| words(&super::record::unpaste(&t))).map(|text| TalkItem::You { text, at, mid: true }));
             }
         }
         _ => {}
     }
 }
 
-fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
-    const NEEDLES: [&[u8]; 7] = [b"CommandExecution\"", b"FileChange\"", b"_message\"", b"Message\"", b"_call\"", b"_call_output\"", b"\"turn_aborted\""];
+fn codex_line(line: &[u8], began: &mut bool, out: &mut Vec<TalkItem>) {
+    const NEEDLES: [&[u8]; 8] = [b"\"task_started\"", b"CommandExecution\"", b"FileChange\"", b"_message\"", b"Message\"", b"_call\"", b"_call_output\"", b"\"turn_aborted\""];
     if !NEEDLES.iter().any(|n| has(line, n)) {
         return;
     }
@@ -186,8 +195,9 @@ fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
     let (at, p) = (at_of(&r), &r["payload"]);
     let id = || str_of(p, "call_id").map(str::to_owned);
     match (str_of(&r, "type"), str_of(p, "type")) {
+        (Some("event_msg"), Some("task_started")) => *began = true,
         // A "legacy" history has these two; a "paginated" one the items below, never both.
-        (Some("event_msg"), Some("user_message")) => out.extend(str_of(p, "message").and_then(words).map(|text| TalkItem::You { text, at })),
+        (Some("event_msg"), Some("user_message")) => out.extend(str_of(p, "message").and_then(words).map(|text| TalkItem::You { text, at, mid: !std::mem::take(began) })),
         (Some("event_msg"), Some("agent_message")) => out.extend(str_of(p, "message").and_then(words).map(|text| TalkItem::Said { text, at })),
         (Some("event_msg"), Some("item_completed")) => {
             let item = &p["item"];
@@ -196,7 +206,7 @@ fn codex_line(line: &[u8], out: &mut Vec<TalkItem>) {
                 words(&parts.iter().filter_map(|c| str_of(c, "text")).collect::<Vec<_>>().join("\n"))
             };
             match str_of(item, "type") {
-                Some("UserMessage") => out.extend(text().map(|text| TalkItem::You { text, at })),
+                Some("UserMessage") => out.extend(text().map(|text| TalkItem::You { text, at, mid: !std::mem::take(began) })),
                 Some("AgentMessage") => out.extend(text().map(|text| TalkItem::Said { text, at })),
                 // What a script (the `exec` call before it) really ran and changed, once it is over,
                 // under an id of its own. The phone shows it in that call's place.
@@ -285,6 +295,24 @@ mod tests {
         assert!(matches!(r.items.last(), Some(TalkItem::Said { at: Some(_), .. })));
     }
 
+    /// Whether each message is known to have begun a turn: what an answer's number goes by.
+    #[test]
+    fn a_message_taken_up_in_the_middle_of_a_turn_says_so() {
+        let mids = |r: Read1| r.items.iter().filter_map(|i| if let TalkItem::You { mid, .. } = i { Some(*mid) } else { None }).collect::<Vec<_>>();
+        let (_d, p) = file(&[
+            json!({ "type": "user", "sessionId": "s", "message": { "content": "Fix it" } }),
+            json!({ "type": "attachment", "sessionId": "s", "attachment": { "type": "queued_command", "commandMode": "prompt", "prompt": "also this" } }),
+        ]);
+        assert_eq!(mids(read(&p, Kind::Claude, "s", None, 9).unwrap()), [false, true]);
+        let event = |t: &str| json!({ "type": "event_msg", "payload": { "type": t, "message": "m" } });
+        let (_d, p) = file(&[event("user_message"), event("task_started"), event("user_message"), event("user_message"), event("task_complete"), event("task_started")]);
+        assert_eq!(mids(read(&p, Kind::Codex, "", None, 9).unwrap()), [true, false, true], "the first: no start is known");
+        // The message comes after what was read already.
+        let to = read(&p, Kind::Codex, "", None, 9).unwrap().to;
+        std::fs::write(&p, [std::fs::read(&p).unwrap(), format!("{}\n", event("user_message")).into_bytes()].concat()).unwrap();
+        assert_eq!(mids(read(&p, Kind::Codex, "", Some(to), 9).unwrap()), [false]);
+    }
+
     #[test]
     fn what_is_new_comes_once_and_a_torn_line_waits() {
         use std::io::Write;
@@ -328,6 +356,9 @@ mod tests {
         let b = of("legacy.rollout");
         assert_eq!(b.iter().filter(|l| l.starts_with("said")).collect::<Vec<_>>(), ["said Fixed."], "once, not once a kind of record");
         assert!(b.iter().any(|l| l == "ended call_exec_1 Done"), "{b:?}");
+        // Each of these messages began a turn of its own.
+        let r = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/recorded-0.179-turns.rollout"), Kind::Codex, "", None, 100).unwrap();
+        assert!(r.items.iter().all(|i| !matches!(i, TalkItem::You { mid: true, .. })), "{:?}", r.items);
         assert!(b.iter().any(|l| l == "did call_patch_1 apply_patch src/lib.rs\nnotes/lint.md [-]"), "{b:?}");
     }
 

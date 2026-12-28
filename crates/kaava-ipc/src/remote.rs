@@ -268,6 +268,10 @@ pub const FEATURE_PHONE_TALK: &str = "phone_talk";
 /// The most items one `talk` answer holds.
 pub const MAX_TALK: usize = 600;
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One thing in an agent's conversation, in its order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -277,6 +281,10 @@ pub enum TalkItem {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<u64>,
+        /// It was taken up in the middle of a turn, or that is not known: what is said after it may
+        /// answer an earlier one too.
+        #[serde(default, skip_serializing_if = "is_false")]
+        mid: bool,
     },
     /// The agent's words (Markdown).
     Said {

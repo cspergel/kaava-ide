@@ -398,7 +398,7 @@ async fn the_desktop_reads_two_conversations_and_the_work_between_them() {
             assert!(Instant::now() < deadline, "{agent} said nothing");
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        assert!(matches!(&t.items[0], kaava_ipc::TalkItem::You { text, .. } if text == "Fix it\nplease"), "{:?}", t.items);
+        assert!(matches!(&t.items[0], kaava_ipc::TalkItem::You { text, mid: false, .. } if text == "Fix it\nplease"), "{:?}", t.items);
         let edit = t.items.iter().find_map(|i| match i {
             kaava_ipc::TalkItem::Did { id, tool, .. } if matches!(tool.as_str(), "Edit" | "apply_patch") => Some(id.clone()),
             _ => None,

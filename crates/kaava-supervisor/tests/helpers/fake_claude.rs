@@ -490,7 +490,7 @@ fn main() {
             text => {
                 if let Some(steps) = turns.as_mut().and_then(|t| t.next(text)) {
                     t.lead(&user_rec(&id, &cwd, None, &text.replace('\r', "\n")));
-                    print!("{}\r\n> {text}\r\n", screen_of("busy"));
+                    print!("{}\r\n\u{276f} {}\r\n\u{276f} \r\n", screen_of("busy"), text.replace('\n', "\r\n  "));
                     std::io::stdout().flush().unwrap();
                     write(&id, "busy");
                     status = "busy".to_string();
@@ -536,7 +536,7 @@ fn main() {
                     if !stays {
                         status = "idle".to_string();
                         write(&id, "idle");
-                        print!("{}", screen_of("idle"));
+                        print!("\u{276f} \r\n{}", screen_of("idle"));
                         std::io::stdout().flush().unwrap();
                     }
                     continue;

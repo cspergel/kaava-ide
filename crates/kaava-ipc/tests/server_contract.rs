@@ -245,7 +245,7 @@ fn expected(name: &str) -> ServerMsg {
                 from: 0,
                 to: 900,
                 items: vec![
-                    kaava_ipc::TalkItem::You { text: "Fix it".into(), at: Some(1_797_812_131_000) },
+                    kaava_ipc::TalkItem::You { text: "Fix it".into(), at: Some(1_797_812_131_000), mid: false },
                     kaava_ipc::TalkItem::Did { id: "t1".into(), tool: "Bash".into(), what: Some("npm test".into()), about: Some("Run the tests".into()), at: None },
                     kaava_ipc::TalkItem::Ended { id: "t1".into(), state: kaava_ipc::TalkState::Failed },
                     kaava_ipc::TalkItem::Said { text: "One fails.".into(), at: None },

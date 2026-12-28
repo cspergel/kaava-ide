@@ -203,8 +203,9 @@ fn main() {
             _ if turns.is_some() && !line.is_empty() && line != play::ESC_KEY => {
                 let path = rollout(&home, &cwd, &mut s);
                 let event = |payload: serde_json::Value| append(&path, &serde_json::json!({"timestamp": iso(now_ms()), "type": "event_msg", "payload": payload}).to_string());
+                event(serde_json::json!({"type": "task_started", "turn_id": "t1"}));
                 event(serde_json::json!({"type": "user_message", "message": line, "local_images": [], "text_elements": []}));
-                println!("\r\n> {line}");
+                print!("\r\n\u{203a} {}\r\n\u{203a} \r\n", line.replace('\n', "\r\n  "));
                 let Some(steps) = turns.as_mut().and_then(|t| t.next(&line)) else { continue };
                 let busy = || {
                     title(&format!("\u{280b} {folder}"));
@@ -248,6 +249,7 @@ fn main() {
                 }
                 if !stays {
                     event(serde_json::json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": last}));
+                    print!("\u{203a} \r\n");
                     title(&folder);
                     report("state=done:app=codex");
                 }
