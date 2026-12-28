@@ -44,6 +44,8 @@ const COPIES: &str = "copies";
 const SCRATCH: &str = ".tmp";
 /// In a copy's own git folder: its record, and the index of its base.
 const RECORD: &str = "kaava-task.json";
+/// The record once more: a PC that loses power as one is written still has the other.
+const RECORD_AGAIN: &str = "kaava-task.again.json";
 const INDEX: &str = "kaava-index";
 
 /// An untracked file of the project over this is left out of the copy.
@@ -59,6 +61,9 @@ const MAX_SLUG: usize = 24;
 const HELD: Duration = Duration::from_secs(4);
 /// More output than any answer read whole (a list of files) should have.
 const WHOLE: usize = 1 << 30;
+/// Where Claude Code keeps the worktrees of its own agents: not the task's files, so they don't stop it
+/// from being brought in; the copy is still not taken away with one unasked.
+const AGENTS_OWN: &str = ".claude/worktrees/";
 
 /// What Kaava knows of a copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +272,16 @@ fn snapshot(dir: &Path, git_dir: Option<&Path>, from: &Path, base: Option<&str>,
         (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => {}
         (Err(e), None) => return Err(format!("the project's index can't be read: {e}")),
     }
-    for e in fields(&ask(at, TaskCall::Stages, Vec::new())?) {
+    let stages = match (ask(at, TaskCall::Stages, Vec::new()), base) {
+        // The kept index is damaged (the PC lost power as it was written): made anew from its tree.
+        (Err(_), Some(tree)) => {
+            std::fs::remove_file(&index).map_err(|e| e.to_string())?;
+            ask(at, TaskCall::ReadTree { tree }, Vec::new())?;
+            ask(at, TaskCall::Stages, Vec::new())?
+        }
+        (r, _) => r?,
+    };
+    for e in fields(&stages) {
         let (head, path) = e.split_once('\t').unwrap_or((&e, ""));
         if head.starts_with("160000 ") {
             return Err(format!("{path} is a Git submodule: a copy would hold it empty, so Kaava makes none of a project with submodules"));
@@ -279,6 +293,9 @@ fn snapshot(dir: &Path, git_dir: Option<&Path>, from: &Path, base: Option<&str>,
     ask(at, TaskCall::AddTracked, Vec::new())?;
     let (mut add, mut left_out) = (Vec::new(), Vec::new());
     for p in fields(&ask(at, TaskCall::Untracked, Vec::new())?) {
+        if strict && p.ends_with('/') && !p.starts_with(AGENTS_OWN) {
+            return Err(format!("{p} in the copy is a Git repository of its own, so its files can't be brought in: move it out of the copy, or delete the .git in it"));
+        }
         // A repository of its own inside this one; a `nul` some program made by mistake, which can't be
         // read as a file.
         if p.ends_with('/') || p.rsplit('/').next().is_some_and(|n| !n.contains('.') && device(n)) {
@@ -410,10 +427,23 @@ fn fill(made: &Made, copy: &Path, snap: &Snapshot) -> Result<(), String> {
     save(&git_dir, &r).map_err(|e| e.to_string())
 }
 
+/// One after the other, each on the disk before it takes its name: one of them is always whole.
 fn save(git_dir: &Path, r: &Record) -> std::io::Result<()> {
-    let tmp = git_dir.join(format!("{RECORD}.new"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(r)?)?;
-    std::fs::rename(tmp, git_dir.join(RECORD))
+    use std::io::Write as _;
+    let json = serde_json::to_vec_pretty(r)?;
+    for name in [RECORD, RECORD_AGAIN] {
+        let tmp = git_dir.join(format!("{name}.new"));
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&json)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(tmp, git_dir.join(name))?;
+    }
+    Ok(())
+}
+
+fn record(git_dir: &Path) -> Option<Record> {
+    [RECORD, RECORD_AGAIN].iter().find_map(|n| serde_json::from_slice(&std::fs::read(git_dir.join(n)).ok()?).ok())
 }
 
 /// Takes back a copy whose agent did not start.
@@ -466,7 +496,7 @@ fn drop_branch(dir: &Path, branch: &str, commit: &str) -> Result<(), String> {
 
 // ---- A copy that is there ----
 
-/// Why a copy can't be answered for. `gone`: it isn't there, or is no task's copy.
+/// Why a copy can't be answered for. `gone`: it isn't there, or is no place for one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Not {
     pub why: String,
@@ -501,6 +531,8 @@ fn open(copies: &Path, copy: &str) -> Result<Copy, Not> {
     let foreign = || no("that folder is not a copy Kaava made for a task");
     let dir = place(copies, copy).ok_or_else(foreign)?;
     let Some(is) = real(&dir) else { return Err(no("the copy's folder is no longer there")) };
+    // Its files are there, whatever was done to it: never called gone.
+    let foreign = || Not { why: format!("Kaava can't tell that {} is a copy it made (its .git was changed or removed). Its files are still there", dir.display()), gone: false };
     // A link anywhere on the way, or in its place, resolves to somewhere else.
     if key(&is) != key(&dir) {
         return Err(foreign());
@@ -510,7 +542,7 @@ fn open(copies: &Path, copy: &str) -> Result<Copy, Not> {
     if within(&git_dir, copies) || git_dir.parent().and_then(Path::file_name).is_none_or(|n| n != "worktrees") {
         return Err(foreign());
     }
-    let record: Record = std::fs::read(git_dir.join(RECORD)).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(foreign)?;
+    let record = record(&git_dir).ok_or_else(foreign)?;
     let from = Path::new(&record.from);
     let ours = key(Path::new(&record.copy)) == key(&dir) && dir.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case(project_folder(from).as_str())) && git::task_branch(&record.branch) && git::object_id(&record.base) && git::object_id(&record.commit);
     if !ours {
@@ -641,6 +673,11 @@ fn try_bring(data: &Path, copy: &str, tree: &str) -> Result<TaskBrought, Not> {
         return Ok(TaskBrought::Done { files: 0 });
     }
     let root = PathBuf::from(&c.record.from);
+    // `rebase --abort` puts every file back as it was: what came in meanwhile would be lost, here and
+    // (its base moved on) in the copy's own count.
+    if let Some(what) = under_way(&repo_of(&root)?.git_dir) {
+        return Ok(TaskBrought::Failed { why: format!("{what} is under way in {}: finish it first, then bring the changes in", root.display()) });
+    }
     let project = TaskAt { dir: &root, git_dir: None, index: None };
     let files = names(&ask(c.at(), TaskCall::Names { from: &base, to: tree }, Vec::new())?).len() as u32;
     // What the project already has just as the copy does is no change to it.
@@ -772,14 +809,15 @@ impl Aside {
         let (mut files, mut folders) = (Vec::new(), Vec::new());
         for (n, p) in paths.iter().enumerate() {
             let file = long(&root.join(win(p)));
-            let copy = if std::fs::symlink_metadata(&file).is_ok() {
+            // A folder in its place (it became a file): its files are among `paths` themselves.
+            let copy = if std::fs::symlink_metadata(&file).is_ok_and(|m| !m.is_dir()) {
                 let to = dir.join(n.to_string());
                 std::fs::copy(&file, &to).map_err(|e| format!("{p} can't be read: {e}"))?;
                 Some(to)
             } else {
                 None
             };
-            let mut above: Vec<PathBuf> = file.ancestors().skip(1).take_while(|a| !a.exists()).map(Path::to_path_buf).collect();
+            let mut above: Vec<PathBuf> = file.ancestors().skip(1).take_while(|a| !a.is_dir()).map(Path::to_path_buf).collect();
             above.reverse();
             folders.extend(above);
             files.push((file, copy));
@@ -790,6 +828,15 @@ impl Aside {
     /// Puts every file back as it was; those it could not are named.
     fn put_back(&self) -> Vec<String> {
         let mut left = Vec::new();
+        // First what wasn't there: a new file can stand where a folder was, a new folder where a file was.
+        for (file, _) in self.files.iter().filter(|(_, c)| c.is_none()) {
+            if std::fs::symlink_metadata(file).is_ok_and(|m| !m.is_dir()) && std::fs::remove_file(file).is_err() {
+                left.push(plain(file).display().to_string());
+            }
+        }
+        for f in self.folders.iter().rev() {
+            let _ = std::fs::remove_dir(f);
+        }
         for (file, copy) in &self.files {
             let now = std::fs::read(file).ok();
             let back = match copy {
@@ -800,15 +847,11 @@ impl Aside {
                     file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
                     std::fs::write(file, was)
                 }),
-                None if now.is_some() => std::fs::remove_file(file),
                 None => Ok(()),
             };
             if back.is_err() {
                 left.push(plain(file).display().to_string());
             }
-        }
-        for f in self.folders.iter().rev() {
-            let _ = std::fs::remove_dir(f);
         }
         left
     }
@@ -843,7 +886,8 @@ pub fn remove(data: &Path, copy: &str, lose: bool, busy: impl FnOnce() -> Vec<(S
     let scratch = Scratch::new(&copies).map_err(kept)?;
     if !lose {
         match c.snapshot(&scratch) {
-            Ok(s) if s.tree == c.record.base => {}
+            Ok(s) if s.tree == c.record.base && !s.left_out.iter().any(|p| p.ends_with('/')) => {}
+            Ok(s) if s.tree == c.record.base => return Err(Kept { why: "an agent's own worktree is still in it (.claude/worktrees)".into(), unbrought: true }),
             Ok(_) => return Err(Kept { why: "it holds changes that were not brought in".into(), unbrought: true }),
             Err(e) => return Err(Kept { why: format!("it may hold changes that were not brought in: {e}"), unbrought: true }),
         }
