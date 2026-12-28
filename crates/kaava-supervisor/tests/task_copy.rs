@@ -677,3 +677,56 @@ fn the_ignored_files_an_agent_made_are_named_and_what_builds_make_is_not() {
     w.remove(&m.task.copy, false).unwrap();
     assert_eq!(ignored(), None);
 }
+
+/// 2026-12-28, must fail: a supervisor killed as it made a copy left it there for good, with its branch.
+#[test]
+fn a_copy_half_made_goes_at_the_next_start_and_no_other_does() {
+    let w = World::new(&[("a.txt", b"a\n")], false);
+    let copies = w.data.path().join("copies");
+    let marks = || std::fs::read_dir(&copies).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".making-")).count();
+    let head = w.r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let mark = |m: &Made, copy: &str| {
+        let j = serde_json::json!({ "copy": copy, "from": m.task.from, "branch": m.task.branch, "commit": head });
+        std::fs::write(copies.join(format!(".making-{}.json", m.task.branch.replace('/', "-"))), j.to_string()).unwrap();
+    };
+    let git_dir = |m: &Made| w.r.git_dir().join("worktrees").join(Path::new(&m.task.copy).file_name().unwrap());
+    let unfinished = |m: &Made| {
+        for f in ["kaava-task.json", "kaava-task.again.json"] {
+            std::fs::remove_file(git_dir(m).join(f)).unwrap();
+        }
+    };
+    let (half, bare, done, lost, moved) = (w.make("Half"), w.make("Bare"), w.make("Done"), w.make("Lost"), w.make("Moved"));
+    assert_eq!(marks(), 0, "none is marked once its agent can start");
+    // Stopped as its files were written, git's own lock still on it.
+    unfinished(&half);
+    std::fs::write(git_dir(&half).join("locked"), "initializing").unwrap();
+    mark(&half, &half.task.copy);
+    // Stopped before its folder was there.
+    unfinished(&bare);
+    std::fs::remove_dir_all(&bare.task.copy).unwrap();
+    mark(&bare, &bare.task.copy);
+    // Finished: it stays, whatever was marked. So does one that lost its record: an agent may have run in it.
+    mark(&done, &done.task.copy);
+    unfinished(&lost);
+    // A folder where the copy was to be, that git knows nothing of.
+    let other = w.make("Other");
+    unfinished(&other);
+    std::fs::remove_dir_all(git_dir(&other)).unwrap();
+    mark(&other, &other.task.copy);
+    // A mark that names what is no copy.
+    unfinished(&moved);
+    mark(&moved, &moved.task.from);
+    let (files, git) = (w.files(), w.git_state());
+    task_copy::clean(w.data.path());
+    assert!(!Path::new(&half.task.copy).exists() && !git_dir(&half).exists() && !git_dir(&bare).exists());
+    for m in [&done, &lost, &other, &moved] {
+        assert_eq!(std::fs::read(Path::new(&m.task.copy).join("a.txt")).unwrap(), b"a\n", "{}", m.task.copy);
+    }
+    let b = w.branches();
+    assert!(!b.contains("half") && !b.contains("bare") && b.contains("kaava/done") && b.contains("kaava/lost") && b.contains("kaava/moved"), "{b}");
+    assert_eq!(marks(), 2, "only those it can't be sure of");
+    unchanged("the project", &files, &w.files());
+    unchanged("its git folder", &git, &w.git_state());
+    task_copy::clean(w.data.path());
+    assert!(Path::new(&done.task.copy).exists());
+}

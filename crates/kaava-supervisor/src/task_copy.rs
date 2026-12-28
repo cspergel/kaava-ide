@@ -64,6 +64,8 @@ const MADE_AGAIN: &[&str] = &[
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".eslintcache", ".coverage", ".ds_store", "thumbs.db", "desktop.ini",
 ];
 const MADE_AGAIN_ENDS: &[&str] = &[".pyc", ".o", ".obj", ".pdb", ".class", ".log", ".tmp", ".tsbuildinfo", ".egg-info"];
+/// Beside the copies, `<this><id>.json` while one is made ([`Mark`]).
+const MAKING: &str = ".making-";
 /// The words of a copy's name.
 const MAX_SLUG: usize = 24;
 /// How long a folder still held by a program that is ending is waited for.
@@ -407,19 +409,100 @@ pub fn make(data: &Path, cwd: &Path, text: &str) -> Result<Made, String> {
         work: copy.join(win(repo.prefix.trim_end_matches('/'))),
         commit,
     };
+    let mark = Mark { copy: made.task.copy.clone(), from: made.task.from.clone(), branch: made.task.branch.clone(), commit: made.commit.clone() };
+    let marked = mark.write(&copies).map_err(|e| format!("Kaava's folder for copies can't be written: {e}"))?;
     let added = run(project, TaskCall::AddCopy { branch: &made.task.branch, path: &copy, commit: &made.commit }, Vec::new());
     let filled = match added {
         Ok(o) if o.ok => fill(&made, &copy, &snap),
         // Someone's own branch of that name, made this moment: never undone with the copy.
-        Ok(o) if o.err.contains("already exists") => return Err(o.why()),
+        Ok(o) if o.err.contains("already exists") => {
+            let _ = std::fs::remove_file(&marked);
+            return Err(o.why());
+        }
         Ok(o) => Err(o.why()),
         Err(e) => Err(e),
     };
-    if let Err(e) = filled {
+    // No agent starts in a copy still marked: that is what [`clean`] goes by.
+    if let Err(e) = filled.and_then(|()| std::fs::remove_file(&marked).map_err(|e| e.to_string())) {
         undo_held(&made);
+        let _ = std::fs::remove_file(&marked);
         return Err(format!("the copy couldn't be made: {e}"));
     }
     Ok(made)
+}
+
+/// A copy being made, on the disk before anything of it is, and gone before an agent starts in it.
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    copy: String,
+    from: String,
+    branch: String,
+    commit: String,
+}
+
+impl Mark {
+    fn write(&self, copies: &Path) -> std::io::Result<PathBuf> {
+        use std::io::Write as _;
+        let at = copies.join(format!("{MAKING}{}.json", uuid::Uuid::new_v4().simple()));
+        let new = at.with_extension("new");
+        let mut f = std::fs::File::create(&new)?;
+        f.write_all(&serde_json::to_vec(self)?)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(new, &at)?;
+        Ok(at)
+    }
+}
+
+/// Takes away the copies a supervisor was making when it was stopped: marked ([`Mark`]), so no agent ever
+/// ran in them, and without a record, so never finished. Any other, and all that is not as Kaava writes
+/// it, is left as it is. At the start.
+pub fn clean(data: &Path) {
+    let Ok(copies) = std::fs::canonicalize(data.join(COPIES)).map(|c| plain(&c)) else { return };
+    for e in std::fs::read_dir(&copies).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(MAKING)
+            && name.ends_with(".json")
+            && let Some(m) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Mark>(&b).ok())
+        {
+            clean_one(&copies, &e.path(), m);
+        }
+    }
+}
+
+fn clean_one(copies: &Path, mark: &Path, m: Mark) {
+    let t = turn_of(&m.copy);
+    let _turn = hold(&t);
+    let (from, Some(dir)) = (PathBuf::from(&m.from), place(copies, &m.copy)) else { return };
+    let named = dir.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case(project_folder(&from).as_str()));
+    // Made meanwhile (gone), or not Kaava's writing; a link in its place leads somewhere else.
+    if !mark.exists() || !named || !git::task_branch(&m.branch) || !git::object_id(&m.commit) || !from.is_dir() || within(&from, copies) || real(&dir).is_some_and(|r| key(&r) != key(&dir)) {
+        return;
+    }
+    let Ok(repo) = repo_of(&from) else { return };
+    // Its own git folder, by what it says it is of: the copy's `.git` may not be there yet.
+    let own = std::fs::read_dir(repo.common.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()).find(|w| std::fs::read_to_string(w.join("gitdir")).is_ok_and(|g| key(&win(g.trim())) == key(&dir.join(".git"))));
+    if own.as_deref().is_some_and(|w| record(w).is_some()) {
+        let _ = std::fs::remove_file(mark);
+        return;
+    }
+    // Git makes its own folder first: files where there is none are not known to be the copy's.
+    if own.is_none() && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
+        return;
+    }
+    // Git's own lock on one it is still making.
+    if let Some(l) = own.map(|w| w.join("locked"))
+        && std::fs::read_to_string(&l).is_ok_and(|t| t.trim() == "initializing")
+    {
+        let _ = std::fs::remove_file(l);
+    }
+    undo_held(&Made { work: dir.clone(), task: TaskCopy { copy: m.copy, branch: m.branch, from: m.from, left_out: Vec::new() }, commit: m.commit });
+    if dir.exists() {
+        eprintln!("task: a copy half made is still there: a program holds it");
+    } else {
+        eprintln!("task: a copy half made was taken away");
+        let _ = std::fs::remove_file(mark);
+    }
 }
 
 /// The new copy's files and record. Its files are the snapshot's, its index its commit's: what was

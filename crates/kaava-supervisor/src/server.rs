@@ -695,6 +695,15 @@ pub async fn serve_with(
     let desk = crate::desk::Desk::default();
     desk.pin.lock().unwrap().load(kept_pin);
     desk.log.lock().unwrap().load(manager.store().and_then(|store| store.exec(crate::phone_log::load).ok()).unwrap_or_default());
+    // A supervisor killed as it made a task's copy left it half made.
+    if manager.store().is_some() {
+        let manager = Arc::clone(&manager);
+        tokio::task::spawn_blocking(move || {
+            if let Ok(d) = data_dir(&manager) {
+                crate::task_copy::clean(&d);
+            }
+        });
+    }
     let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), desk, toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
