@@ -730,3 +730,35 @@ fn a_copy_half_made_goes_at_the_next_start_and_no_other_does() {
     task_copy::clean(w.data.path());
     assert!(Path::new(&done.task.copy).exists());
 }
+
+/// 2026-12-28, must fail: an agent's own worktree in a copy whose `.gitignore` names its folder (as Kaava
+/// offers to write it) was in no list of git's, and went with the copy unasked.
+#[test]
+fn an_agents_own_ignored_worktree_is_named_and_never_lost_unasked() {
+    // With a file of the project's beside it, and with none: git then names `.claude/` whole.
+    for tracked in [true, false] {
+        let mut files: Vec<(&str, &[u8])> = vec![(".gitignore", b".claude/worktrees/\n.env\n"), ("a.txt", b"a\n")];
+        if tracked {
+            files.push((".claude/settings.json", b"{}\n"));
+        }
+        let w = World::new(&files, false);
+        let m = w.make("own");
+        let own = Path::new(&m.task.copy).join(".claude/worktrees");
+        let ignored = || task_copy::ignored(w.data.path(), &m.task.copy).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        assert_eq!(ignored(), (vec![], 0), "an empty folder is nothing");
+        put(&m, ".claude/worktrees/fix/main.rs", b"fn main() {}\n");
+        put(&m, ".env", b"x");
+        assert!(w.look(&m).files.is_empty(), "no change to bring in");
+        assert_eq!(ignored(), ([".claude/worktrees/fix/", ".env"].map(String::from).to_vec(), 0), "tracked {tracked}");
+        let k = w.remove(&m.task.copy, false).unwrap_err();
+        assert!(k.unbrought && k.why.contains(".claude/worktrees"), "{k:?}");
+        assert!(own.join("fix/main.rs").exists());
+        std::fs::remove_dir_all(own.join("fix")).unwrap();
+        w.remove(&m.task.copy, false).unwrap();
+        let m = w.make("knowingly");
+        put(&m, ".claude/worktrees/fix/main.rs", b"x");
+        w.remove(&m.task.copy, true).unwrap();
+        assert!(!Path::new(&m.task.copy).exists());
+    }
+}

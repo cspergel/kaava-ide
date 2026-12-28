@@ -1547,7 +1547,8 @@ pub enum ServerMsg {
     },
     /// After a [`ServerMsg::TaskLooked`] with its changes, when it could be told soon: the files git
     /// ignores that were made in the copy, which are not brought in and go with it (`files`: some, a
-    /// folder's name for all in it, `/` at its end; `more`: how many beyond). Not what builds make.
+    /// folder's name for all in it, `/` at its end; `more`: how many beyond). Not what builds make. First of them an
+    /// agent's own worktrees (`.claude/worktrees/…`), ignored or not: with one, a removal is `unbrought`.
     TaskIgnored {
         copy: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

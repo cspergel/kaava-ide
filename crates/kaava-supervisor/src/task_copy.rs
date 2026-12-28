@@ -677,14 +677,29 @@ pub fn look(data: &Path, copy: &str, diff: bool) -> Result<TaskChanges, Not> {
     Ok(changes(&c, &snap.tree, diff)?)
 }
 
-/// The files git ignores that are in copy `copy`: some, and how many more. It was made without any, so its
-/// agent made them. `None`: it can't be told, or not soon. Takes no turn: nothing waits for it.
+/// What an agent keeps in folder `dir`'s [`AGENTS_OWN`]: its worktrees, whether git ignores them or not.
+/// `None`: it can't be read.
+fn own_worktrees(dir: &Path) -> Option<Vec<String>> {
+    match std::fs::read_dir(dir.join(win(AGENTS_OWN))) {
+        Ok(d) => d.map(|e| e.ok().map(|e| format!("{AGENTS_OWN}{}{}", e.file_name().to_string_lossy(), if e.path().is_dir() { "/" } else { "" }))).collect(),
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory).then(Vec::new),
+    }
+}
+
+/// What goes with copy `copy` and shows in no change: its agents' own worktrees first, then the files git
+/// ignores. Some, and how many more. It was made without any, so its agent made them. `None`: it can't be
+/// told, or not soon. Takes no turn: nothing waits for it.
 pub fn ignored(data: &Path, copy: &str) -> Option<(Vec<String>, u32)> {
     let c = open(&copies_root(data).ok()?, copy).ok()?;
     let index = c.git_dir.join(INDEX);
-    let out = ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::Ignored, Vec::new()).ok()?;
-    let mut left = 2_000;
-    let mut files: Vec<String> = fields(&out).filter(|p| !p.to_lowercase().starts_with(AGENTS_OWN) && !p.split('/').any(made_again) && (!p.ends_with('/') || holds_other(&c.dir.join(win(p)), &mut left))).collect();
+    let mut files = own_worktrees(&c.dir).unwrap_or_else(|| vec![AGENTS_OWN.to_owned()]);
+    let out = match ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::Ignored, Vec::new()) {
+        Ok(o) => o,
+        Err(_) if files.is_empty() => return None,
+        Err(_) => Vec::new(),
+    };
+    let (mut left, own) = (2_000, c.dir.join(win(AGENTS_OWN.trim_end_matches('/'))));
+    files.extend(fields(&out).filter(|p| !p.to_lowercase().starts_with(AGENTS_OWN) && !p.split('/').any(made_again) && (!p.ends_with('/') || holds_other(&c.dir.join(win(p.trim_end_matches('/'))), &own, &mut left))));
     let more = files.len().saturating_sub(NAMED_IGNORED) as u32;
     files.truncate(NAMED_IGNORED);
     Some((files, more))
@@ -696,14 +711,14 @@ fn made_again(name: &str) -> bool {
 }
 
 /// Whether a file that is not [`made_again`] is in folder `dir` (git names a folder that holds only
-/// ignored files as one); so it is taken once `left` entries were looked at.
-fn holds_other(dir: &Path, left: &mut u32) -> bool {
+/// ignored files as one), but for folder `but`; so it is taken once `left` entries were looked at.
+fn holds_other(dir: &Path, but: &Path, left: &mut u32) -> bool {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if *left == 0 {
             return true;
         }
         *left -= 1;
-        if !made_again(&e.file_name().to_string_lossy()) && (!e.file_type().is_ok_and(|t| t.is_dir()) || holds_other(&e.path(), left)) {
+        if !made_again(&e.file_name().to_string_lossy()) && key(&e.path()) != key(but) && (!e.file_type().is_ok_and(|t| t.is_dir()) || holds_other(&e.path(), but, left)) {
             return true;
         }
     }
@@ -1052,9 +1067,14 @@ pub fn remove(data: &Path, copy: &str, lose: bool, busy: impl FnOnce() -> Vec<(S
     }
     let scratch = Scratch::new(&copies).map_err(kept)?;
     if !lose {
+        let own = || Kept { why: "an agent's own worktree is still in it (.claude/worktrees)".into(), unbrought: true };
+        // On the disk: a project that ignores that folder has it in no list of git's.
+        if own_worktrees(&c.dir).is_none_or(|w| !w.is_empty()) {
+            return Err(own());
+        }
         match c.snapshot(&scratch) {
             Ok(s) if s.tree == c.record.base && !s.left_out.iter().any(|p| p.ends_with('/')) => {}
-            Ok(s) if s.tree == c.record.base => return Err(Kept { why: "an agent's own worktree is still in it (.claude/worktrees)".into(), unbrought: true }),
+            Ok(s) if s.tree == c.record.base => return Err(own()),
             Ok(_) => return Err(Kept { why: "it holds changes that were not brought in".into(), unbrought: true }),
             Err(e) => return Err(Kept { why: format!("it may hold changes that were not brought in: {e}"), unbrought: true }),
         }
