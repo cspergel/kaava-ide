@@ -137,7 +137,7 @@ pub struct RemoteTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub stage: RemoteStage,
-    /// What went wrong, for [`RemoteStage::Failed`].
+    /// What went wrong, for [`RemoteStage::Failed`]. To phones: a plain sentence, never a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// What it changed that is not in the project yet, as last counted.

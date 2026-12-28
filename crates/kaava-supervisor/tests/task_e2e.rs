@@ -200,6 +200,22 @@ async fn a_task_is_worked_on_in_its_copy_and_comes_back_on_the_users_click() {
     phone.send(&ClientMsg::TaskSee { task: 8 }).await;
     let m = phone.expect(|m| matches!(m, ServerMsg::TaskSeen { .. })).await;
     assert!(matches!(m, ServerMsg::TaskSeen { task: 8, changes: None, why: Some(_), .. }), "the user's own folder was read: {m:?}");
+    // Git fails, in words with the project's folder in them: the desktop is told them, the phone is not.
+    let config = r.path.join(".git/config");
+    let was = std::fs::read(&config).unwrap();
+    let broken = r.path.join(".git/broken");
+    std::fs::write(&broken, "[broken").unwrap();
+    std::fs::write(&config, format!("{}\n[include]\n\tpath = {}\n", String::from_utf8_lossy(&was), broken.to_string_lossy().replace('\\', "/"))).unwrap();
+    c.send(&ClientMsg::TaskLook { copy: task.copy.clone(), diff: false }).await;
+    let ServerMsg::TaskLooked { why: Some(whole), .. } = c.expect(|m| matches!(m, ServerMsg::TaskLooked { .. })).await else { panic!("it was read") };
+    phone.send(&ClientMsg::TaskSee { task: 7 }).await;
+    let m = phone.expect(|m| matches!(m, ServerMsg::TaskSeen { .. })).await;
+    std::fs::write(&config, was).unwrap();
+    std::fs::remove_file(&broken).unwrap();
+    let ServerMsg::TaskSeen { task: 7, changes: None, why: Some(why), gone: false } = m else { panic!("{m:?}") };
+    let name = r.path.file_name().unwrap().to_string_lossy();
+    assert!(whole.contains(&*name), "the check needs a path in it: {whole}");
+    assert!(!why.contains(['\\', '/']) && !why.contains(&*name) && why.len() > 10, "{why}");
     phone.close().await;
     typed(&mut c, &s, "delete p.txt", "fake-codex deleted p.txt").await;
 

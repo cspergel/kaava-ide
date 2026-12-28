@@ -2310,7 +2310,7 @@ pub enum ServerMsg {
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Nothing was started, and why.
     RemoteStartRefused { id: String, reason: crate::RemoteRefusal },
     /// ([`crate::FEATURE_PHONE_TASKS`]) What task `task` changed (its `tree` left out: a phone brings
-    /// nothing in), or why it can't be read; `gone`: its copy's folder is no longer there.
+    /// nothing in), or why it can't be read, in a plain sentence without a folder; `gone`: its copy's folder is no longer there.
     TaskSeen {
         task: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

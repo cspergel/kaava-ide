@@ -582,6 +582,31 @@ fn changes(c: &Copy, tree: &str, diff: bool) -> Result<TaskChanges, String> {
     Ok(out)
 }
 
+/// What a phone is told of a failure whose words hold one of these (lower case).
+const KNOWN: &[(&[&str], &str)] = &[
+    (&["isn't in a git repository", "not a git repository"], "The project isn't in a Git repository, so there is nothing to make a copy of"),
+    (&["has no commit yet"], "The project has no commit yet: make the first one on the PC"),
+    (&["is under way in"], "The project is in the middle of a merge, a rebase or the like: finish it on the PC first"),
+    (&["unresolved merge conflict"], "A file has an unresolved merge conflict: resolve it on the PC first"),
+    (&["is a git submodule"], "The project has Git submodules, so Kaava makes no copy of it"),
+    (&["already works in a task's copy"], "This tab already works in a task's copy: give the task from the project itself"),
+    (&["it was made from is no longer at"], "The project it was made from is no longer where it was"),
+    (&["there is no folder"], "The project's folder is no longer on the PC"),
+    (&["is not a copy kaava made", "folder is no longer there"], "Its copy is gone from the PC"),
+    (&["too large to bring in"], "It made a file too large to bring in: see which on the PC"),
+    (&["another program has it open", "is open in another program", "(os error 32)", "(os error 33)"], "A file is open in another program on the PC: close it there and try again"),
+    (&["no space left", "not enough space", "(os error 112)"], "The PC's disk is full"),
+    (&["index.lock", "another git process"], "Another Git command is at work in the project: try again in a moment"),
+    (&["dubious ownership"], "Git won't read the project: its folder belongs to another Windows user"),
+    (&["git isn't installed"], "Git isn't installed on the PC, or isn't in its PATH"),
+    (&["git took too long"], "Git took too long and was stopped"),
+    (&["changed since you looked"], "It changed since it was looked at on the PC: look again there, then bring it in"),
+    (&["not known whether the changes went in"], "It is not known whether the changes went in: check the project's files on the PC"),
+    (&["may have started"], "It is not known whether it started: look at it on the PC"),
+];
+/// For the rest.
+const OTHERWISE: &str = "Something went wrong on the PC: Kaava's window there may say more";
+
 /// `c` as a phone is told it: no `tree` (it brings nothing in), and a shorter diff.
 pub fn for_phone(mut c: TaskChanges) -> TaskChanges {
     c.tree = String::new();
@@ -590,6 +615,13 @@ pub fn for_phone(mut c: TaskChanges) -> TaskChanges {
         (c.diff, c.diff_cut) = (Some(text), c.diff_cut || cut);
     }
     c
+}
+
+/// `why` (Kaava's own words, git's or Windows') as a phone is told it: always one of the sentences here,
+/// never a part of `why`, which can hold a folder and so the user's name. The PC shows it whole.
+pub fn why_for_phone(why: &str) -> String {
+    let why = why.to_lowercase();
+    KNOWN.iter().find(|(has, _)| has.iter().any(|h| why.contains(h))).map_or(OTHERWISE, |(_, say)| say).to_owned()
 }
 
 /// `text` up to the last line that ends within `most` bytes, and whether anything was cut.

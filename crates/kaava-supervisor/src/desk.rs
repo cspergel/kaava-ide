@@ -216,11 +216,12 @@ impl Default for Salt {
 }
 
 impl Desk {
-    /// `w` as a phone is told it: no folder, a mark for each task's tree, and whether the desktop is there.
+    /// `w` as a phone is told it: no folder, plain words for what failed, a mark for each task's tree, and whether the desktop is there.
     fn for_phones(&self, mut w: RemoteWorkspace, open: bool) -> ServerMsg {
         w.projects.iter_mut().for_each(|p| p.folder = None);
         for t in &mut w.tasks {
             t.copy = None;
+            t.why = t.why.take().map(|w| crate::task_copy::why_for_phone(&w));
             t.mark = t.tree.take().map(|tree| {
                 let h = Sha256::new().chain_update(&self.salt.0).chain_update(t.id.to_le_bytes()).chain_update(tree).finalize();
                 h.iter().take(8).map(|b| format!("{b:02x}")).collect()
@@ -505,6 +506,36 @@ mod tests {
         let again = client();
         d.tell(with_task(), &again);
         assert_eq!(heard(&ph).await[0]["open"].as_bool(), Some(true));
+    }
+
+    /// What went wrong can be git's or Windows' own words, a folder and the user's name among them. A
+    /// phone is told a plain sentence; the desktop's own text stays as it was.
+    #[tokio::test]
+    async fn a_phone_is_told_why_a_task_failed_without_a_path() {
+        let (d, pc, ph) = (Desk::default(), client(), client());
+        d.watch(&ph);
+        heard(&ph).await;
+        let mut said = Vec::new();
+        for why in [
+            r"C:\Users\somebody\shop isn't in a Git repository, so there is nothing to make a copy of",
+            r"Unable to create 'C:/Users/somebody/shop/.git/index.lock': File exists.",
+            r"detected dubious ownership in repository at '//server/share/somebody/shop'",
+            r"unable to open object pack directory: /c/Users/somebody/shop/.git/objects/pack",
+            r"could not lock config file somebody~1\config",
+            r"the copy couldn't be made: C:\Users\somebody\x: Access is denied. (os error 5)",
+        ] {
+            let mut w = with_task();
+            (w.tasks[0].stage, w.tasks[0].why) = (kaava_ipc::RemoteStage::Failed, Some(why.into()));
+            d.tell(w, &pc);
+            // Different texts may be one sentence, but each is told.
+            let told = heard(&ph).await;
+            let to_phone = told[0]["tasks"][0]["why"].as_str().unwrap().to_owned();
+            assert!(!to_phone.contains(['\\', '/']) && !to_phone.contains("somebody") && to_phone.len() > 10, "{to_phone}");
+            assert_eq!(d.said.lock().unwrap().tasks[0].why.as_deref(), Some(why), "the PC keeps it whole");
+            said.push(to_phone);
+        }
+        assert!(said[0].contains("Git repository") && said[1].contains("Another Git command") && said[2].contains("another Windows user"), "{said:?}");
+        assert_eq!((&said[3], &said[4]), (&said[5], &said[5]), "words Kaava doesn't know");
     }
 
     /// A phone is told a mark that changes with what a task changed, and only with that; never the tree

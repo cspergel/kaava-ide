@@ -172,7 +172,7 @@ export function stageMore(t: Task): string {
     case 'conflict':
       return 'Your project changed in the same places, so nothing of it was brought in. Look at it on the PC.';
     case 'failed':
-      return t.why ?? '';
+      return t.why ? `${t.why}.` : '';
     case 'gone':
       return 'The folder it worked in is no longer on the PC.';
     default:

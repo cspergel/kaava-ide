@@ -2556,7 +2556,11 @@ impl Conn {
             let looked = data_dir(manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, true));
             match looked {
                 Ok(c) => ServerMsg::TaskSeen { task: id, changes: Some(Box::new(crate::task_copy::for_phone(c))), why: None, gone: false },
-                Err(n) => ServerMsg::TaskSeen { task: id, changes: None, why: Some(if n.gone { "Its copy is gone from the PC".into() } else { n.why }), gone: n.gone },
+                Err(n) => {
+                    // Whole only here: it can hold a folder.
+                    eprintln!("task: a phone was not told what one changed: {}", n.why);
+                    ServerMsg::TaskSeen { task: id, changes: None, why: Some(if n.gone { "Its copy is gone from the PC".into() } else { crate::task_copy::why_for_phone(&n.why) }), gone: n.gone }
+                }
             }
         });
     }

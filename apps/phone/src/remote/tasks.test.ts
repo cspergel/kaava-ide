@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alsoBy, byFile, cleanTask, inOrder, MAX_TASK, notATask, seen, stageMark, summary, tasks } from './tasks';
+import { alsoBy, byFile, cleanTask, inOrder, MAX_TASK, notATask, seen, stageMark, stageMore, summary, tasks } from './tasks';
 
 describe("the PC's tasks", () => {
   it('takes what it knows and drops what has no number', () => {
@@ -16,6 +16,7 @@ describe("the PC's tasks", () => {
     expect(inOrder(all).map((t) => t.id)).toEqual([2, 4, 1, 5, 0, 3]);
     expect(summary(all)).toBe('1 needs you · 1 failed · 2 ready · 1 working · 1 finished');
     expect(stageMark(all[2])).toBe('need');
+    expect(tasks([{ id: 1, stage: 'failed', why: "The PC's disk is full" }, { id: 2, stage: 'failed' }]).map(stageMore)).toEqual(["The PC's disk is full.", '']);
   });
 });
 
