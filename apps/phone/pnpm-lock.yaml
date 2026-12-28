@@ -11,6 +11,9 @@ importers:
       '@preact/signals':
         specifier: 2.11.4
         version: 2.11.4(preact@11.2.0)
+      '@preact/signals-core':
+        specifier: 1.14.5
+        version: 1.14.5
       preact:
         specifier: 11.2.0
         version: 11.2.0

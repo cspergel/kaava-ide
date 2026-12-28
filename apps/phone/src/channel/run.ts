@@ -4,7 +4,7 @@
 // handshake the PC refuses means it no longer knows this phone (Revoke, Unpair all): the pairing is
 // erased and the pairing screen comes back. Reconnects only while the page is shown, at most once
 // per `RETRY_MS[n]`, and never retries an action (that is the views' rule, CP7).
-import { signal, type ReadonlySignal } from '@preact/signals';
+import { signal, type ReadonlySignal } from '@preact/signals-core';
 import type { Phone } from '../phone';
 import { connect as linkConnect, pair as linkPair, type OpenSocket } from './link';
 import type { Bytes, Mode, Suite } from './noise';
