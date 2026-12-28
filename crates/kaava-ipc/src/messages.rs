@@ -828,6 +828,18 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         lose: bool,
     },
+    /// Optional ([`crate::FEATURE_TALK_DESK`]): what changed in session `session_id`'s project since
+    /// `since` (the `tree` of an earlier [`crate::Work`]; none: since its last commit), uncommitted and
+    /// untracked files too, `diff`: with the diff itself; and how the last test run it started went.
+    /// Reads the files; adds objects to the repository, as `git add` would, and nothing else. Answered by
+    /// [`ServerMsg::Work`].
+    Work {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        diff: bool,
+    },
     // ---- Push channels and the trigger feed (the phone companion plan, Part 1; crates/kaava-ipc/src/push.rs) ----
     /// Optional ([`crate::FEATURE_TRIGGERS`]): from now on, [`ServerMsg::Trigger`] for each tab's
     /// Done, Needs you (after 60 s) and Failed. Once per connection: a second one is ignored.
@@ -1555,6 +1567,20 @@ pub enum ServerMsg {
         files: Vec<String>,
         #[serde(default, skip_serializing_if = "is_zero")]
         more: u32,
+    },
+    /// The reply to [`ClientMsg::Work`]: `work`, or `why` the changes can't be told; and `tests`, the last
+    /// test run this session's conversation shows, `None` when it shows none.
+    Work {
+        session_id: SessionId,
+        /// As asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<Box<crate::Work>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tests: Option<Box<crate::Check>>,
     },
     /// The reply to [`ClientMsg::TaskBring`].
     TaskBrought { copy: String, brought: crate::TaskBrought },

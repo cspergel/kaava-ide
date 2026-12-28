@@ -215,6 +215,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::TaskLook { .. }
         | M::TaskBring { .. }
         | M::TaskRemove { .. }
+        // What changed in a project, with its diff: the PC's alone.
+        | M::Work { .. }
         // The desktop's answer to a phone's task.
         | M::TaskTaken { .. }
         | M::PushChannels

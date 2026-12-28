@@ -4134,7 +4134,7 @@ impl SessionManager {
     }
 
     /// `v` with every secret known here masked, as [`Self::masked_brief`]; `None` rather than unmasked.
-    fn masked<V: serde::Serialize + serde::de::DeserializeOwned>(&self, id: SessionId, v: V) -> Option<V> {
+    pub(crate) fn masked<V: serde::Serialize + serde::de::DeserializeOwned>(&self, id: SessionId, v: V) -> Option<V> {
         let own = match self.tab_profile(id) {
             Ok(Some(p)) => crate::profiles::keys_of(self.store.as_ref(), &p),
             _ => Vec::new(),
@@ -4870,6 +4870,21 @@ impl SessionManager {
         let found = step::find(&path, kind, &now, step).ok()??;
         let masked = self.masked(id, found.step)?;
         Some(step::sized(masked, found.keep_end))
+    }
+
+    /// The folder session `id`'s agent works in.
+    pub(crate) fn work_folder(&self, id: SessionId) -> Option<std::path::PathBuf> {
+        let (_, link_cwd, start) = self.resume_facts(id);
+        link_cwd.or(start).map(std::path::PathBuf::from).filter(|p| p.is_dir())
+    }
+
+    /// The last test run tab `id`'s conversation shows, and whether files were edited after it (blocking).
+    pub(crate) fn last_tests(&self, id: SessionId) -> Option<kaava_ipc::Check> {
+        use crate::agents::{step, talk};
+        let (now, path, kind) = self.talk_file(id)?;
+        let items = talk::read(&path, kind, &now, None, kaava_ipc::MAX_TALK).ok()?.items;
+        let check = crate::checks::last_tests(&items, id, |call| step::find(&path, kind, &now, call).ok().flatten().map(|f| f.step.output))?;
+        self.masked(id, check)
     }
 
     /// Shell `id`'s commands that changed after `after`, of the run `run`; another run's, or none:

@@ -161,6 +161,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::WorktreeIgnore { .. }
         | M::TaskStarted { .. }
         | M::TaskLooked { .. }
+        | M::Work { .. }
         | M::TaskIgnored { .. }
         | M::TaskBrought { .. }
         | M::Saving { .. }

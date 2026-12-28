@@ -39,6 +39,8 @@
 //!   (the pid file, the title, `fake-claude trusted`); Esc ("No, exit") exits 1 with no pid file,
 //!   as Claude Code does. A line typed there (a paste) is only seen: `fake-claude dialog <text>`.
 //!
+//! - **Sidecar `<exe>.turns`:** turns it plays by itself when a prompt holds their words (`play.rs`).
+//!
 //! **The Spy's commands** (the Spy plan, Task 0a), each written in the shapes of Claude Code
 //! 2.1.330's own records (the fixtures `worktree-subagent-compact-relocated.jsonl`,
 //! `subagent.meta.json`, `subagent-sidechain.jsonl`), into the conversation's transcript
@@ -64,12 +66,18 @@
 //!   the transcript and its folder moved to the main checkout's project folder (`<cwd>`, else
 //!   three folders up from a `.claude\worktrees\<name>` cwd, else the parent), `relocated` and
 //!   `worktree-state: null` appended, the pid file deleted, exit 0.
+#[path = "play.rs"]
+mod play;
+
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}},
 };
+
+use play::{ESC_KEY, input_lines, raw_console_input};
 
 fn main() {
     let exe = std::env::current_exe().unwrap();
@@ -132,7 +140,10 @@ fn main() {
     std::fs::create_dir_all(&sessions).unwrap();
     let file = sessions.join(format!("{pid}.json"));
     let write = |id: &str, status: &str| write_atomic(&file, &body(pid, proc_start, id, &cwd, status));
-    let mut lines = input_lines();
+    let asking = Arc::new(AtomicBool::new(false));
+    let mut turns = play::Turns::of(&exe);
+    // A played conversation is looked at: no hex on its screen.
+    let mut lines = input_lines(turns.is_none(), Arc::clone(&asking));
     if Path::new(&format!("{}.trust-first", exe.display())).exists() {
         raw_console_input();
         print!("{TRUST_DIALOG}");
@@ -195,7 +206,7 @@ fn main() {
         println!("fake-claude prompt {ask}");
         std::io::stdout().flush().unwrap();
     }
-    for line in lines {
+    while let Some(line) = lines.next() {
         if let Some((path, text)) = line.trim().strip_prefix("write ").and_then(|r| r.split_once('|')) {
             let file = Path::new(&cwd).join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -477,6 +488,59 @@ fn main() {
             "die" => std::process::exit(1),
             "" => continue,
             text => {
+                if let Some(steps) = turns.as_mut().and_then(|t| t.next(text)) {
+                    t.lead(&user_rec(&id, &cwd, None, &text.replace('\r', "\n")));
+                    print!("{}\r\n> {text}\r\n", screen_of("busy"));
+                    std::io::stdout().flush().unwrap();
+                    write(&id, "busy");
+                    status = "busy".to_string();
+                    let mut stays = false;
+                    for s in &steps {
+                        let words = |k: &str| s[k].as_str().unwrap_or_default().to_owned();
+                        let mut used = |name: &str, input: serde_json::Value, out: &str, failed: bool, whole: serde_json::Value| {
+                            seq += 1;
+                            let tid = format!("toolu_lead_{seq}");
+                            t.lead(&assistant(&id, &cwd, false, None, &tool_use(&tid, name, &input)));
+                            t.lead(&tool_result_rec(&id, &cwd, false, None, &tid, failed, Some(whole)).replace("\"[made-up output]\"", &serde_json::to_string(out).unwrap()));
+                            println!("* {name}");
+                        };
+                        if let Some(ms) = s["wait"].as_u64() {
+                            std::thread::sleep(std::time::Duration::from_millis(ms));
+                        } else if s["said"].is_string() {
+                            t.lead(&assistant(&id, &cwd, false, None, &serde_json::json!({"type": "text", "text": words("said")})).replace("\"tool_use\"", "\"end_turn\""));
+                            println!("{}", words("said").replace('\n', "\r\n"));
+                        } else if s["read"].is_string() {
+                            used("Read", serde_json::json!({"file_path": Path::new(&cwd).join(words("read"))}), "[the file]", false, serde_json::json!({}));
+                        } else if s["ran"].is_string() {
+                            used("Bash", serde_json::json!({"command": words("ran"), "description": "Run it"}), &words("out"), s["failed"] == true, serde_json::json!({}));
+                        } else if s["edit"].is_string() {
+                            let file = Path::new(&cwd).join(words("edit"));
+                            let lines = play::edit(&file, &words("text"));
+                            used("Edit", serde_json::json!({"file_path": file}), "Updated", false, serde_json::json!({"structuredPatch": [{"lines": lines}]}));
+                        } else if s["ask"].is_array() {
+                            asking.store(true, SeqCst);
+                            play::draw(&s["ask"]);
+                            write(&id, "waiting");
+                            print!("{}", screen_of("waiting"));
+                            std::io::stdout().flush().unwrap();
+                            let key = lines.next().unwrap_or_default();
+                            asking.store(false, SeqCst);
+                            print!("\x1b[2J\x1b[H{}", screen_of("busy"));
+                            println!("fake-claude answered {key:?}");
+                            write(&id, "busy");
+                        } else if s["stay"] == true {
+                            stays = true;
+                        }
+                        std::io::stdout().flush().unwrap();
+                    }
+                    if !stays {
+                        status = "idle".to_string();
+                        write(&id, "idle");
+                        print!("{}", screen_of("idle"));
+                        std::io::stdout().flush().unwrap();
+                    }
+                    continue;
+                }
                 // Sidecar `<exe>.transcript-prompts` (the controller plan, M2.0): each prompt a
                 // `user` record in the lead's transcript, as Claude Code writes one, so the
                 // composer's receipts reach Delivered end to end.
@@ -621,86 +685,6 @@ fn main_checkout(cwd: &str) -> String {
     up.unwrap_or(p).to_string_lossy().into_owned()
 }
 
-/// Its console input as Claude Code's is: raw (no line editing, no echo, Ctrl+C a byte) and in VT
-/// mode, so a paste's brackets and the terminal's key sequences arrive as they were sent. Nothing
-/// changes when its input is not a console (a pipe, in `fake_claude_spy.rs`).
-fn raw_console_input() {
-    use windows_sys::Win32::System::Console::{
-        ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetStdHandle,
-        STD_INPUT_HANDLE, SetConsoleMode,
-    };
-    // SAFETY: plain console calls on this process's own standard input.
-    unsafe {
-        let input = GetStdHandle(STD_INPUT_HANDLE);
-        let mut mode = 0;
-        if GetConsoleMode(input, &mut mode) != 0 {
-            mode &= !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
-            SetConsoleMode(input, mode | ENABLE_VIRTUAL_TERMINAL_INPUT);
-        }
-    }
-}
-
 /// Claude Code 2.1.330's trust dialog (tests/fixtures/claude-signals, `kaava-env-turns`), cut down:
 /// its title, the cursor hidden, bracketed paste on, the words spaced by cursor moves.
 const TRUST_DIALOG: &str = "\x1b]0;claude\x07\x1b[?25l\x1b[?2004h\x1b[2J\x1b[H Accessing workspace:\r\n\r\n Quick\x1b[1Csafety\x1b[1Ccheck:\x1b[1CIs\x1b[1Cthis\x1b[1Ca\x1b[1Cproject\x1b[1Cyou\x1b[1Ctrust?\r\n\r\n \x1b[38;2;177;185;249m>\x1b[4GNo,\x1b[8Gexit\x1b[39m\r\n\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\n\r\n\x1b[2GEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G\u{b7}\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\r\n";
-
-const PASTE_START: &[u8] = b"\x1b[200~";
-const PASTE_END: &[u8] = b"\x1b[201~";
-/// The line a lone Esc key makes (a typed line is never exactly this: an ESC alone never joins one).
-const ESC_KEY: &str = "\u{1b}";
-
-/// The lines typed (or pasted) into it, each read printed in hex first (see the module docs). A
-/// CR or LF inside a paste is part of the line, as in Claude Code's prompt.
-fn input_lines() -> impl Iterator<Item = String> {
-    let mut stdin = std::io::stdin();
-    let (mut line, mut pending) = (Vec::<u8>::new(), Vec::<u8>::new());
-    let mut pasting = false;
-    let mut ready = std::collections::VecDeque::<String>::new();
-    let mut buf = [0u8; 4096];
-    std::iter::from_fn(move || {
-        loop {
-            if let Some(l) = ready.pop_front() {
-                return Some(l);
-            }
-            let n = match stdin.read(&mut buf) {
-                Ok(0) | Err(_) => return None,
-                Ok(n) => n,
-            };
-            let mut out = std::io::stdout();
-            for row in buf[..n].chunks(32) {
-                let hex: String = row.iter().map(|b| format!("{b:02x}")).collect();
-                let _ = writeln!(out, "fake-claude in {hex}");
-            }
-            let _ = out.flush();
-            // A bracket may be split between reads: what could still become one waits.
-            pending.extend_from_slice(&buf[..n]);
-            let mut i = 0;
-            while i < pending.len() {
-                let rest = &pending[i..];
-                let marker = if pasting { PASTE_END } else { PASTE_START };
-                if rest.starts_with(marker) {
-                    pasting = !pasting;
-                    i += marker.len();
-                    continue;
-                }
-                // A lone ESC that ends a read, outside a paste, is the Esc key (a terminal sends
-                // each key's bytes in one piece): its own line, the prompt's line kept.
-                if !pasting && rest == [0x1b] {
-                    ready.push_back(ESC_KEY.to_owned());
-                    i += 1;
-                    continue;
-                }
-                if rest[0] == 0x1b && marker.starts_with(rest) {
-                    break; // the start of a bracket: wait for the rest
-                }
-                match rest[0] {
-                    b'\r' | b'\n' if !pasting => ready.push_back(String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned()),
-                    b'\r' => line.push(b'\n'),
-                    b => line.push(b),
-                }
-                i += 1;
-            }
-            pending.drain(..i);
-        }
-    })
-}

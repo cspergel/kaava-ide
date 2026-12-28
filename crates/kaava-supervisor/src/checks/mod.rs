@@ -107,6 +107,49 @@ pub fn outcome(found: &Found, exit: Exit, output: &str) -> Outcome {
     Outcome { state, passed: counts.0, failed: counts.1, total: counts.2 }
 }
 
+/// The last test run in a conversation's `items`, as session `session_id`'s: how it went by its end and by
+/// what it printed (`output`, asked for by the call's id). `stale`: files were edited after it.
+pub fn last_tests(items: &[kaava_ipc::TalkItem], session_id: kaava_ipc::SessionId, output: impl Fn(&str) -> Option<String>) -> Option<kaava_ipc::Check> {
+    use kaava_ipc::{TalkItem as I, TalkState};
+    let (at, id, command, found, when) = items.iter().enumerate().rev().find_map(|(i, t)| match t {
+        I::Did { id, tool, what: Some(cmd), at, .. } if RUNS.contains(&tool.as_str()) => classify(cmd).into_iter().find(|f| f.kind == Kind::Tests).map(|f| (i, id, cmd, f, *at)),
+        _ => None,
+    })?;
+    let ended = items[at..].iter().find_map(|t| match t {
+        I::Ended { id: e, state } if e == id => Some(*state),
+        _ => None,
+    });
+    let outcome = match ended {
+        None => Outcome { state: CheckState::Running, passed: None, failed: None, total: None },
+        Some(state) => {
+            let exit = match state {
+                TalkState::Failed => Exit::Failure(None),
+                // Codex's older records say that a call ended, never how.
+                _ if id.starts_with("call_") => Exit::Unknown,
+                _ => Exit::Success,
+            };
+            outcome(&found, exit, &output(id).unwrap_or_default())
+        }
+    };
+    let stale = items[at..].iter().any(|t| matches!(t, I::Did { tool, .. } if EDITS.contains(&tool.as_str())));
+    let line = command.lines().next().unwrap_or_default().trim();
+    Some(kaava_ipc::Check {
+        state: outcome.state,
+        runner: found.runner,
+        command: line.chars().take(80).collect(),
+        passed: outcome.passed,
+        failed: outcome.failed,
+        total: outcome.total,
+        session_id,
+        at: when.unwrap_or(0),
+        stale,
+    })
+}
+
+/// The tools that run a command, and those that edit a file, in either agent's records.
+const RUNS: [&str; 3] = ["Bash", "PowerShell", "exec_command"];
+const EDITS: [&str; 5] = ["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"];
+
 // ---- The command's parts ----
 
 #[derive(Debug, Clone, PartialEq, Eq)]

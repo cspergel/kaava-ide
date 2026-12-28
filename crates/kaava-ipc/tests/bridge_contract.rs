@@ -197,9 +197,11 @@ fn variant(m: &ClientMsg) -> usize {
         M::SpawnTask { .. } => 185, M::TaskLook { .. } => 186, M::TaskBring { .. } => 187, M::TaskRemove { .. } => 188,
         // From the phone: what a task changed, and a new one; the desktop's answer is refused.
         M::TaskSee { .. } => 189, M::TaskGive { .. } => 190, M::TaskTaken { .. } => 191,
+        // What changed in a project: refused.
+        M::Work { .. } => 192,
     }
 }
-const VARIANTS: usize = 192;
+const VARIANTS: usize = 193;
 
 /// `bridge_allow.json`'s messages and their expected rule.
 pub fn allow_list() -> Vec<(ClientMsg, Rule)> {

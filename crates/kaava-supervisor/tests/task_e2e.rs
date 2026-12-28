@@ -360,3 +360,62 @@ async fn a_start_clears_a_half_made_copy_and_a_full_disk_is_told() {
     assert_eq!(c.expect(told).await, ServerMsg::Saving { trouble: None });
     server.abort();
 }
+
+/// Two agents in one folder, playing their turns (`helpers/play.rs`): the desktop reads both conversations,
+/// a step's lines, and what changed since one of them looked, with Kaava Remote off.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktop_reads_two_conversations_and_the_work_between_them() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let r = Repo::new(&[("retry.ts", b"a\nb\nc\n")]);
+    r.git(&["config", "core.autocrlf", "false"]);
+    let turns = w.homes.join("turns.json");
+    let play = serde_json::json!([{ "when": "Fix it", "do": [{ "read": "retry.ts" }, { "edit": "retry.ts", "text": "a\nB\nc\n" }, { "ran": "npm test", "out": "Tests  1 failed | 3 passed (4)", "failed": true }, { "said": "Fixed it." }] }]);
+    std::fs::write(&turns, play.to_string()).unwrap();
+    for exe in [&w.codex, &w.claude] {
+        std::fs::write(format!("{}.turns", exe.display()), turns.to_string_lossy().as_bytes()).unwrap();
+    }
+    let (child, mut c) = w.start().await;
+    let cwd = r.path.to_string_lossy().into_owned();
+    c.send(&ClientMsg::WatchLinks).await;
+    for agent in ["claude", "codex"] {
+        r.write("retry.ts", b"a\nb\nc\n");
+        c.send(&ClientMsg::SpawnAgent { agent: agent.into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None }).await;
+        let ServerMsg::Spawned { session: s } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
+        let id = s.session_id;
+        c.attach(id).await;
+        c.output_until(id, &format!("fake-{agent} ready")).await;
+        c.send(&ClientMsg::Work { session_id: id, since: None, diff: false }).await;
+        let ServerMsg::Work { work: Some(before), tests: None, .. } = c.expect(|m| matches!(m, ServerMsg::Work { .. })).await else { panic!("no work") };
+        c.send(&ClientMsg::Input { session_id: id, data: "\x1b[200~Fix it\rplease\x1b[201~\r".into() }).await;
+        let deadline = Instant::now() + START;
+        let t = loop {
+            c.send(&ClientMsg::Talk { session_id: id, conv: None, from: None, most: 50 }).await;
+            let ServerMsg::Talk { talk, .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { unreachable!() };
+            if let Some(t) = talk.filter(|t| t.items.iter().any(|i| matches!(i, kaava_ipc::TalkItem::Said { .. }))) {
+                break t;
+            }
+            assert!(Instant::now() < deadline, "{agent} said nothing");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(matches!(&t.items[0], kaava_ipc::TalkItem::You { text, .. } if text == "Fix it\nplease"), "{:?}", t.items);
+        let edit = t.items.iter().find_map(|i| match i {
+            kaava_ipc::TalkItem::Did { id, tool, .. } if matches!(tool.as_str(), "Edit" | "apply_patch") => Some(id.clone()),
+            _ => None,
+        });
+        c.send(&ClientMsg::TalkStep { session_id: id, conv: t.conv.clone(), step: edit.expect("an edit") }).await;
+        let ServerMsg::TalkStep { detail: Some(d), .. } = c.expect(|m| matches!(m, ServerMsg::TalkStep { .. })).await else { panic!("no step") };
+        assert_eq!(d.changes[0].diff, " a\n-b\n+B\n c", "{agent}");
+        c.send(&ClientMsg::Work { session_id: id, since: Some(before.changes.tree.clone()), diff: true }).await;
+        let ServerMsg::Work { since, work: Some(k), tests: Some(tests), .. } = c.expect(|m| matches!(m, ServerMsg::Work { .. })).await else { panic!("no work") };
+        assert_eq!((since.as_deref(), k.changes.files.len(), k.from_commit), (Some(before.changes.tree.as_str()), 1, false));
+        assert!(k.changes.diff.as_deref().unwrap().contains("-b\n+B\n"));
+        assert_eq!((tests.state, tests.failed, tests.passed), (kaava_ipc::CheckState::Failed, Some(1), Some(3)), "{agent}");
+
+        c.send(&ClientMsg::Kill { session_id: id }).await;
+    }
+    c.send(&ClientMsg::Work { session_id: 9999, since: None, diff: true }).await;
+    let ServerMsg::Work { work: None, why: Some(_), .. } = c.expect(|m| matches!(m, ServerMsg::Work { .. })).await else { panic!("work of no session") };
+    c.close().await;
+    w.stop(child).await;
+}

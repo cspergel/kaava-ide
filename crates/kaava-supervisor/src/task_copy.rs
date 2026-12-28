@@ -726,7 +726,11 @@ fn holds_other(dir: &Path, but: &Path, left: &mut u32) -> bool {
 }
 
 fn changes(c: &Copy, tree: &str, diff: bool) -> Result<TaskChanges, String> {
-    let (from, at) = (c.record.base.as_str(), c.at());
+    between(c.at(), &c.record.base, tree, diff)
+}
+
+/// What changed from tree (or commit) `from` to `tree`.
+fn between(at: TaskAt<'_>, from: &str, tree: &str, diff: bool) -> Result<TaskChanges, String> {
     let mut out = TaskChanges { tree: tree.to_owned(), ..TaskChanges::default() };
     if from == tree {
         out.diff = diff.then(String::new);
@@ -752,6 +756,31 @@ fn changes(c: &Copy, tree: &str, diff: bool) -> Result<TaskChanges, String> {
         (out.diff, out.diff_cut) = (Some(text), cut);
     }
     Ok(out)
+}
+
+/// The tree of no files, which every repository knows.
+const NOTHING: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// What changed in the project `cwd` is in since `since` (a tree of an earlier answer), or, with none or one
+/// no longer there, since its last commit; uncommitted and untracked files too. Nothing but objects is
+/// written, as for [`make`].
+pub fn work(data: &Path, cwd: &Path, since: Option<&str>, diff: bool) -> Result<kaava_ipc::Work, String> {
+    let copies = copies_root(data)?;
+    let repo = repo_of(cwd).map_err(|e| if e.contains("isn't in a Git repository") { "the project isn't in a Git repository".to_owned() } else { e })?;
+    let root = repo.root.as_path();
+    let t = turn(&project_folder(root));
+    let _turn = hold(&t);
+    let scratch = Scratch::new(&copies)?;
+    let snap = snapshot(root, None, &repo.git_dir.join("index"), None, &scratch, MAX_UNTRACKED, false).map_err(|e| if e.contains("is a Git submodule") { "the project has Git submodules".to_owned() } else { e })?;
+    let at = TaskAt { dir: root, git_dir: None, index: None };
+    if let Some(from) = since.filter(|s| git::object_id(s))
+        && let Ok(changes) = between(at, from, &snap.tree, diff)
+    {
+        return Ok(kaava_ipc::Work { changes, from_commit: false });
+    }
+    let head = line(&run(at, TaskCall::Head, Vec::new())?.out);
+    let from = if git::object_id(&head) { head.as_str() } else { NOTHING };
+    Ok(kaava_ipc::Work { changes: between(at, from, &snap.tree, diff)?, from_commit: true })
 }
 
 /// What a phone is told of a failure whose words hold one of these (lower case).

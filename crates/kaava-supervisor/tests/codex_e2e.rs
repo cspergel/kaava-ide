@@ -89,11 +89,11 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     let conv = linked(&mut c, a).await;
     assert!(c.output(a).contains(&format!("fake-codex ready {conv}")), "linked to its own session: {}", c.output(a));
 
-    // Its conversation as a phone's Chat shows it (Kaava Remote): nothing while Remote is off, then what
-    // was said, then nothing it already has.
+    // Its conversation as Chat shows it: the desktop's with Remote off too, a phone's only while it is on;
+    // what was said, then nothing it already has.
     let talk = |conv: Option<String>, from| ClientMsg::Talk { session_id: a, conv, from, most: 80 };
     c.send(&talk(None, None)).await;
-    assert!(matches!(c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await, ServerMsg::Talk { talk: None, .. }), "Remote is off");
+    let ServerMsg::Talk { talk: Some(desk), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation for the desktop") };
     // Its last answer, for the desktop's "Send answer to…": the desktop has it with Remote off, a
     // phone (the bridge's role) does not.
     // (The fake never ends a turn: its end is written as Codex writes it.)
@@ -109,10 +109,17 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     phone.send(&ClientMsg::Hello { token: TOKEN.into(), role: Some(kaava_ipc::Role::Bridge) }).await;
     phone.send(&ask).await;
     assert!(matches!(phone.expect(|m| matches!(m, ServerMsg::LastAnswer { .. } | ServerMsg::Error { .. } | ServerMsg::RemoteOff)).await, ServerMsg::LastAnswer { answer: None, .. } | ServerMsg::RemoteOff), "a phone, Remote off");
+    phone.send(&talk(None, None)).await;
+    phone.send(&ClientMsg::TalkStep { session_id: a, conv: conv.clone(), step: "x".into() }).await;
+    for _ in 0..2 {
+        let m = phone.expect(|m| matches!(m, ServerMsg::Talk { .. } | ServerMsg::TalkStep { .. } | ServerMsg::RemoteOff)).await;
+        assert!(matches!(m, ServerMsg::Talk { talk: None, .. } | ServerMsg::TalkStep { detail: None, .. } | ServerMsg::RemoteOff), "a phone, Remote off: {m:?}");
+    }
     manager.set_phone_remote(true);
     c.send(&talk(None, None)).await;
     let ServerMsg::Talk { talk: Some(t), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };
     assert_eq!(t.conv, conv);
+    assert_eq!(desk.items[0], t.items[0], "the desktop had it with Remote off");
     assert!(t.items.iter().any(|i| matches!(i, kaava_ipc::TalkItem::You { text, .. } if text == "fix the lint")), "{:?}", t.items);
     c.send(&talk(Some(conv.clone()), Some(t.to))).await;
     let ServerMsg::Talk { talk: Some(n), .. } = c.expect(|m| matches!(m, ServerMsg::Talk { .. })).await else { panic!("no conversation") };

@@ -268,7 +268,7 @@ fn a_copys_git_is_reachable_only_from_the_task_messages() {
     assert_eq!(git.matches("task_run(").count(), 1, "git.rs only defines it");
     assert_eq!(files("TaskCall"), [GIT_RS, TASK_RS]);
     let server = code_of(SERVER_RS);
-    for (door, times, message) in [("make", 1, "SpawnTask"), ("undo", 1, "SpawnTask"), ("look", 2, "TaskLook"), ("bring", 1, "TaskBring"), ("remove", 1, "TaskRemove")] {
+    for (door, times, message) in [("make", 1, "SpawnTask"), ("undo", 1, "SpawnTask"), ("look", 2, "TaskLook"), ("bring", 1, "TaskBring"), ("remove", 1, "TaskRemove"), ("work", 1, "Work")] {
         let needle = format!("task_copy::{door}(");
         assert_eq!(uses(&needle).into_iter().map(|(rel, _)| rel).collect::<Vec<_>>(), vec![SERVER_RS; times], "{needle}");
         let before = &server[..server.find(&needle).unwrap()];

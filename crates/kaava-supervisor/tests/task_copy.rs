@@ -762,3 +762,64 @@ fn an_agents_own_ignored_worktree_is_named_and_never_lost_unasked() {
         assert!(!Path::new(&m.task.copy).exists());
     }
 }
+
+/// `work`: what changed in the project itself since the last commit, then since an earlier answer; the
+/// project's own index, `HEAD` and files are not touched.
+#[test]
+fn what_changed_since_someone_last_looked() {
+    let w = World::new(&[(".gitignore", b"*.log\n"), ("a.txt", b"one\ntwo\n"), ("sub/b.txt", b"b\n")], false);
+    let work = |since: Option<&str>| task_copy::work(w.data.path(), &w.r.path.join("sub"), since, true).unwrap();
+    let paths = |k: &kaava_ipc::Work| k.changes.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+    let first = work(None);
+    assert_eq!((paths(&first).len(), first.from_commit, first.changes.diff.as_deref()), (0, true, Some("")));
+    w.r.write("a.txt", b"one\nTWO\n");
+    w.r.write("new.txt", b"n\n");
+    w.r.write("x.log", b"ignored\n");
+    let (git, files) = (w.git_state(), w.files());
+    let k = work(None);
+    assert_eq!((paths(&k), k.changes.added, k.changes.removed), (vec!["a.txt".to_owned(), "new.txt".to_owned()], 2, 1));
+    assert!(k.changes.diff.as_deref().unwrap().contains("-two\n+TWO\n"));
+    unchanged("the project's git folder", &git, &w.git_state());
+    unchanged("the project", &files, &w.files());
+
+    // Since that answer: only what is new, though a commit came between.
+    w.r.git(&["add", "-A"]);
+    w.r.git(&["commit", "-q", "-m", "more"]);
+    w.r.write("sub/b.txt", b"b\nc\n");
+    let l = work(Some(&k.changes.tree));
+    assert_eq!((paths(&l), l.from_commit), (vec!["sub/b.txt".to_owned()], false));
+    // A tree that is not there (another project's, or gone with git's housekeeping), and one that is no
+    // tree's name: from the commit, and it says so.
+    for bad in ["0123456789012345678901234567890123456789", "--output=x"] {
+        assert!(work(Some(bad)).from_commit, "{bad}");
+    }
+    // No commit yet: all of it is new. No repository: said.
+    let bare = w.data.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(task_copy::work(w.data.path(), &bare, None, false).unwrap_err(), "the project isn't in a Git repository");
+    w.r.git_in(&bare, &["init", "-q"]);
+    std::fs::write(bare.join("a"), b"a\n").unwrap();
+    assert_eq!(paths(&task_copy::work(w.data.path(), &bare, None, false).unwrap()), ["a"]);
+}
+
+/// The last test run a conversation shows: how it went, never guessed, and whether files changed since.
+#[test]
+fn the_last_test_run_of_a_conversation() {
+    use kaava_ipc::{CheckState, TalkItem as I, TalkState};
+    let did = |id: &str, tool: &str, what: &str| I::Did { id: id.into(), tool: tool.into(), what: Some(what.into()), about: None, at: Some(5) };
+    let ended = |id: &str, state| I::Ended { id: id.into(), state };
+    let of = |items: &[I], out: &str| kaava_supervisor::checks::last_tests(items, 3, |_| Some(out.into())).map(|c| (c.state, c.passed, c.failed, c.stale));
+    assert_eq!(of(&[did("t1", "Bash", "ls"), did("t2", "Edit", "cargo test")], ""), None, "no test run");
+    let run = [did("t1", "Bash", "cargo test"), ended("t1", TalkState::Done)];
+    let printed = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    assert_eq!(of(&run, printed), Some((CheckState::Passed, Some(12), Some(0), false)));
+    let failed = [run[0].clone(), ended("t1", TalkState::Failed), did("t2", "Edit", "a.rs")];
+    assert_eq!(of(&failed, "").map(|c| (c.0, c.3)), Some((CheckState::Failed, true)), "a file edited since");
+    assert_eq!(of(&run[..1], "").map(|c| c.0), Some(CheckState::Running));
+    // Codex's older records do not say how a call ended.
+    let codex = [did("call_1", "exec_command", "npm test"), ended("call_1", TalkState::Done)];
+    assert_eq!(of(&codex, "").map(|c| c.0), Some(CheckState::Finished));
+    // The last one counts.
+    let two = [run[0].clone(), ended("t1", TalkState::Failed), did("t3", "Bash", "cargo test"), ended("t3", TalkState::Done)];
+    assert_eq!(of(&two, "").map(|c| c.0), Some(CheckState::Passed));
+}

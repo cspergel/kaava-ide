@@ -5,7 +5,9 @@
     { "name": "task_look_diff", "json": { "type": "task_look", "copy": "C:\\Copies\\Shop\\add-a-test", "diff": true } },
     { "name": "task_bring", "json": { "type": "task_bring", "copy": "C:\\Copies\\Shop\\add-a-test", "tree": "1f0c" } },
     { "name": "task_remove", "json": { "type": "task_remove", "copy": "C:\\Copies\\Shop\\add-a-test" } },
-    { "name": "task_remove_lose", "json": { "type": "task_remove", "copy": "C:\\Copies\\Shop\\add-a-test", "lose": true } }
+    { "name": "task_remove_lose", "json": { "type": "task_remove", "copy": "C:\\Copies\\Shop\\add-a-test", "lose": true } },
+    { "name": "work", "json": { "type": "work", "session_id": 4 } },
+    { "name": "work_diff", "json": { "type": "work", "session_id": 4, "since": "1f0c", "diff": true } }
   ],
   "server": [
     { "name": "task_started", "json": { "type": "task_started", "session_id": 4, "task": { "copy": "C:\\Copies\\Shop\\add-a-test", "branch": "kaava/add-a-test", "from": "C:\\Work\\Shop", "left_out": ["big.bin"] } } },
@@ -20,6 +22,9 @@
     { "name": "task_brought_conflict", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "conflict", "files": ["src/a.rs"] } } },
     { "name": "task_brought_changed", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "changed" } } },
     { "name": "task_removed", "json": { "type": "task_removed", "copy": "C:\\Copies\\Shop\\add-a-test" } },
-    { "name": "task_removed_not", "json": { "type": "task_removed", "copy": "C:\\Copies\\Shop\\add-a-test", "why": "It has changes you haven't brought in.", "unbrought": true } }
+    { "name": "task_removed_not", "json": { "type": "task_removed", "copy": "C:\\Copies\\Shop\\add-a-test", "why": "It has changes you haven't brought in.", "unbrought": true } },
+    { "name": "work", "json": { "type": "work", "session_id": 4, "since": "1f0c", "work": { "changes": { "tree": "2a", "added": 0, "removed": 0 } }, "tests": { "state": "failed", "runner": "npm test", "command": "npm test", "passed": 3, "failed": 1, "total": 4, "session_id": 4, "at": 7, "stale": true } } },
+    { "name": "work_commit", "json": { "type": "work", "session_id": 4, "work": { "changes": { "tree": "2a", "added": 0, "removed": 0 }, "from_commit": true } } },
+    { "name": "work_not", "json": { "type": "work", "session_id": 4, "why": "No repository." } }
   ]
 }

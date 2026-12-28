@@ -207,7 +207,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
         .chain([kaava_ipc::FEATURE_SPAWN_REQ])
         // Kaava Remote (docs/design/phone-remote): understood; it does nothing until its setting is on.
-        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK])
+        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK, kaava_ipc::FEATURE_TALK_DESK])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -1285,6 +1285,18 @@ impl Conn {
                     Err(k) => ServerMsg::TaskRemoved { copy, why: Some(k.why), unbrought: k.unbrought },
                 }
             }),
+            ClientMsg::Work { session_id, since, diff } => self.task_reply(move |manager| {
+                let work = data_dir(manager).map_err(|e| format!("{e:#}")).and_then(|d| {
+                    let cwd = manager.work_folder(session_id).ok_or("Kaava does not know the folder it works in")?;
+                    let work = crate::task_copy::work(&d, &cwd, since.as_deref(), diff)?;
+                    manager.masked(session_id, work).ok_or_else(|| "the changes hold a secret Kaava could not take out".to_owned())
+                });
+                let (work, why) = match work {
+                    Ok(w) => (Some(Box::new(w)), None),
+                    Err(e) => (None, Some(e)),
+                };
+                ServerMsg::Work { session_id, since, work, why, tests: manager.last_tests(session_id).map(Box::new) }
+            }),
             ClientMsg::Agents => {
                 let backlog = Arc::clone(&self.backlog);
                 // `installed`: whether each resolves for a new tab now (file checks in the user's
@@ -2218,7 +2230,8 @@ impl Conn {
                 });
             }
             ClientMsg::Talk { session_id, conv, from, most } => {
-                let on = manager.phone_remote();
+                // As `last_answer`: the desktop's always, a phone's only while Remote is on.
+                let on = self.role.is_none() || manager.phone_remote();
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::task::spawn_blocking(move || {
                     let talk = if on { manager.talk(session_id, conv.as_deref(), from, most).map(Box::new) } else { None };
@@ -2226,7 +2239,8 @@ impl Conn {
                 });
             }
             ClientMsg::TalkStep { session_id, conv, step } => {
-                let on = manager.phone_remote();
+                // As `last_answer`: the desktop's always, a phone's only while Remote is on.
+                let on = self.role.is_none() || manager.phone_remote();
                 let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
                 tokio::task::spawn_blocking(move || {
                     let detail = if on { manager.talk_step(session_id, &conv, &step).map(Box::new) } else { None };

@@ -24,9 +24,15 @@
 //! - **Its own state report**, as Codex CLI 0.179 sends it (recorded H-P1, 2026-12-20): OSC 7501
 //!   `state=idle:app=codex` at start and at `idle`, `working` at `busy`, `blocked` (`kind=permission`)
 //!   at `approve`, and `state=clear` as it exits.
+//! - **Sidecar `<exe>.turns`:** turns it plays by itself when a prompt holds their words (`play.rs`). Its
+//!   input is raw then, with bracketed paste on, as the real one's is: a line that is no command is a prompt.
+#[path = "play.rs"]
+mod play;
+
 use std::{
     io::{BufRead, Write},
     path::PathBuf,
+    sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -128,9 +134,18 @@ fn main() {
         title(&format!("\u{280b} {folder}"));
         report("state=working:app=codex");
     }
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    let asking = Arc::new(AtomicBool::new(false));
+    let mut turns = play::Turns::of(&exe);
+    let mut lines: Box<dyn Iterator<Item = String>> = if turns.is_some() {
+        play::raw_console_input();
+        print!("\x1b[?2004h");
+        std::io::stdout().flush().unwrap();
+        Box::new(play::input_lines(false, Arc::clone(&asking)))
+    } else {
+        Box::new(std::io::stdin().lock().lines().map_while(Result::ok))
+    };
+    let mut calls = 0;
+    while let Some(line) = lines.next() {
         let line = line.trim().to_owned();
         let (cmd, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         match cmd {
@@ -184,6 +199,58 @@ fn main() {
                 report("state=clear");
                 title("");
                 return;
+            }
+            _ if turns.is_some() && !line.is_empty() && line != play::ESC_KEY => {
+                let path = rollout(&home, &cwd, &mut s);
+                let event = |payload: serde_json::Value| append(&path, &serde_json::json!({"timestamp": iso(now_ms()), "type": "event_msg", "payload": payload}).to_string());
+                event(serde_json::json!({"type": "user_message", "message": line, "local_images": [], "text_elements": []}));
+                println!("\r\n> {line}");
+                let Some(steps) = turns.as_mut().and_then(|t| t.next(&line)) else { continue };
+                let busy = || {
+                    title(&format!("\u{280b} {folder}"));
+                    report("state=working:app=codex");
+                };
+                busy();
+                let (mut stays, mut last) = (false, String::new());
+                for s in &steps {
+                    let words = |k: &str| s[k].as_str().unwrap_or_default().to_owned();
+                    calls += 1;
+                    let id = format!("exec-{calls}");
+                    let ran = |cmd: &str, out: &str, failed: bool| event(serde_json::json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "command": ["powershell.exe", "-Command", cmd], "aggregated_output": out, "exit_code": i32::from(failed), "status": if failed { "failed" } else { "completed" }}}));
+                    if let Some(ms) = s["wait"].as_u64() {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    } else if s["said"].is_string() {
+                        last = words("said");
+                        event(serde_json::json!({"type": "agent_message", "message": last}));
+                        println!("{}", last.replace('\n', "\r\n"));
+                    } else if s["read"].is_string() {
+                        ran(&format!("Get-Content {}", words("read")), "[the file]", false);
+                    } else if s["ran"].is_string() {
+                        ran(&words("ran"), &words("out"), s["failed"] == true);
+                    } else if s["edit"].is_string() {
+                        let file = cwd.join(words("edit"));
+                        let diff = format!("@@ -1 +1 @@\n{}", play::edit(&file, &words("text")).join("\n"));
+                        event(serde_json::json!({"type": "item_completed", "item": {"type": "FileChange", "id": id, "status": "completed", "changes": {file.to_string_lossy(): {"type": "update", "unified_diff": diff}}}}));
+                    } else if s["ask"].is_array() {
+                        asking.store(true, SeqCst);
+                        play::draw(&s["ask"]);
+                        title(&format!("[ ! ] Action Required | {folder}"));
+                        report("state=blocked:app=codex:kind=permission");
+                        let key = lines.next().unwrap_or_default();
+                        asking.store(false, SeqCst);
+                        print!("\x1b[2J\x1b[H\x1b[?25h");
+                        println!("fake-codex answered {key:?}");
+                        busy();
+                    } else if s["stay"] == true {
+                        stays = true;
+                    }
+                    std::io::stdout().flush().unwrap();
+                }
+                if !stays {
+                    event(serde_json::json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": last}));
+                    title(&folder);
+                    report("state=done:app=codex");
+                }
             }
             _ => {}
         }

@@ -1,6 +1,6 @@
 //! The task messages' contract ([`kaava_ipc::FEATURE_TASK`]): each entry of `fixtures/task_msgs.json`
 //! parses to exactly the value here, and that value serializes to exactly the entry.
-use kaava_ipc::{ClientMsg, ServerMsg, TaskBrought, TaskChanges, TaskCopy, TaskFile, TaskFileKind};
+use kaava_ipc::{Check, CheckState, Work, ClientMsg, ServerMsg, TaskBrought, TaskChanges, TaskCopy, TaskFile, TaskFileKind};
 use serde_json::Value;
 
 const COPY: &str = r"C:\Copies\Shop\add-a-test";
@@ -14,8 +14,14 @@ fn client(name: &str) -> ClientMsg {
         "task_bring" => ClientMsg::TaskBring { copy: copy(), tree: "1f0c".into() },
         "task_remove" => ClientMsg::TaskRemove { copy: copy(), lose: false },
         "task_remove_lose" => ClientMsg::TaskRemove { copy: copy(), lose: true },
+        "work" => ClientMsg::Work { session_id: 4, since: None, diff: false },
+        "work_diff" => ClientMsg::Work { session_id: 4, since: Some("1f0c".into()), diff: true },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
+}
+
+fn work(from_commit: bool) -> Work {
+    Work { changes: TaskChanges { tree: "2a".into(), ..Default::default() }, from_commit }
 }
 
 fn server(name: &str) -> ServerMsg {
@@ -38,6 +44,12 @@ fn server(name: &str) -> ServerMsg {
         "task_brought_conflict" => brought(TaskBrought::Conflict { files: vec!["src/a.rs".into()] }),
         "task_brought_changed" => brought(TaskBrought::Changed),
         "task_removed" => ServerMsg::TaskRemoved { copy: copy(), why: None, unbrought: false },
+        "work" => {
+            let tests = Check { state: CheckState::Failed, runner: "npm test".into(), command: "npm test".into(), passed: Some(3), failed: Some(1), total: Some(4), session_id: 4, at: 7, stale: true };
+            ServerMsg::Work { session_id: 4, since: Some("1f0c".into()), work: Some(Box::new(work(false))), why: None, tests: Some(Box::new(tests)) }
+        }
+        "work_commit" => ServerMsg::Work { session_id: 4, since: None, work: Some(Box::new(work(true))), why: None, tests: None },
+        "work_not" => ServerMsg::Work { session_id: 4, since: None, work: None, why: Some("No repository.".into()), tests: None },
         "task_removed_not" => ServerMsg::TaskRemoved { copy: copy(), why: Some("It has changes you haven't brought in.".into()), unbrought: true },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
@@ -47,7 +59,7 @@ fn server(name: &str) -> ServerMsg {
 fn every_entry_parses_to_its_value_and_back() {
     let raw: Value = serde_json::from_str(include_str!("../fixtures/task_msgs.json")).unwrap();
     let side = |s: &str| raw[s].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_owned(), e["json"].clone())).collect::<Vec<_>>();
-    assert_eq!((side("client").len(), side("server").len()), (6, 9));
+    assert_eq!((side("client").len(), side("server").len()), (8, 12));
     for (name, json) in side("client") {
         assert_eq!(serde_json::from_value::<ClientMsg>(json.clone()).unwrap(), client(&name), "{name}");
         assert_eq!(serde_json::to_value(client(&name)).unwrap(), json, "{name}");
