@@ -180,6 +180,29 @@ async fn a_task_is_worked_on_in_its_copy_and_comes_back_on_the_users_click() {
     assert_eq!(std::fs::read(r.path.join("src/new/n.txt")).unwrap(), b"new\n");
     assert!(look(&mut c, &task.copy).await.files.is_empty());
 
+    // As a phone sees it: by the desktop's number, with the diff, and no folder and no tree to bring in.
+    c.send(&ClientMsg::SetSetting { key: kaava_ipc::PHONE_REMOTE_SETTING.into(), value: "on".into() }).await;
+    typed(&mut c, &s, r"write p.txt|phone\n", "fake-codex wrote p.txt").await;
+    let told = |id: u64, copy: &str| serde_json::from_value::<kaava_ipc::RemoteTask>(serde_json::json!({ "id": id, "title": "t", "stage": "ready", "copy": copy })).unwrap();
+    let not_a_copy = r.path.to_string_lossy().into_owned();
+    c.send(&ClientMsg::Workspace(kaava_ipc::RemoteWorkspace { tasks: vec![told(7, &task.copy), told(8, &not_a_copy)], ..Default::default() })).await;
+    c.send(&ClientMsg::List).await;
+    c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+    let ep = endpoint::read_live(&w.state).unwrap();
+    let mut phone = Client::connect_raw(ep.port).await;
+    phone.send(&ClientMsg::Hello { token: ep.token.clone(), role: Some(kaava_ipc::Role::Bridge) }).await;
+    phone.send(&ClientMsg::TaskSee { task: 7 }).await;
+    let m = phone.expect(|m| matches!(m, ServerMsg::TaskSeen { .. })).await;
+    let json = serde_json::to_string(&m).unwrap();
+    let ServerMsg::TaskSeen { task: 7, changes: Some(seen), why: None, gone: false } = m else { panic!("{m:?}") };
+    assert_eq!((seen.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), seen.tree.as_str()), (vec!["src/p.txt"], ""));
+    assert!(seen.diff.as_deref().unwrap().contains("+phone\n") && !json.contains("copies"), "{json}");
+    phone.send(&ClientMsg::TaskSee { task: 8 }).await;
+    let m = phone.expect(|m| matches!(m, ServerMsg::TaskSeen { .. })).await;
+    assert!(matches!(m, ServerMsg::TaskSeen { task: 8, changes: None, why: Some(_), .. }), "the user's own folder was read: {m:?}");
+    phone.close().await;
+    typed(&mut c, &s, "delete p.txt", "fake-codex deleted p.txt").await;
+
     // Both change one line: nothing at all is written.
     typed(&mut c, &s, r"write a.txt|one\nagent\n", "fake-codex wrote a.txt").await;
     typed(&mut c, &s, r"write 0.txt|other\n", "fake-codex wrote 0.txt").await;

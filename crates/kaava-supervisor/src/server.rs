@@ -207,7 +207,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
         .chain([kaava_ipc::FEATURE_SPAWN_REQ])
         // Kaava Remote (docs/design/phone-remote): understood; it does nothing until its setting is on.
-        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK])
+        .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
         // and the key store (the adapters plan, Task B3), and playbooks and runs (MC19).
         .filter(|f| (kitty || *f != FEATURE_KITTY) && (persist || (*f != FEATURE_PERSIST && *f != kaava_ipc::FEATURE_REVIEW && *f != kaava_ipc::FEATURE_TIMELINE && *f != kaava_ipc::FEATURE_BINDERS && *f != kaava_ipc::FEATURE_PROFILES && *f != kaava_ipc::FEATURE_PROJECT_MODEL && *f != kaava_ipc::FEATURE_AGENT_FILES && *f != kaava_ipc::FEATURE_PLAYBOOKS && *f != kaava_ipc::FEATURE_COS && *f != kaava_ipc::FEATURE_COS_WORKTREE && *f != kaava_ipc::FEATURE_COS_CHANGES && *f != kaava_ipc::FEATURE_MOCKUPS && *f != kaava_ipc::FEATURE_SMART)))
@@ -787,7 +787,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     // Single writer task: it alone sends, what the backlog holds, in the backlog's order.
     let writer = tokio::spawn(write_loop(Arc::clone(&backlog), sink));
     let (prepared_tx, mut prepared_rx) = unbounded_channel();
-    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_cards: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false, in_order: InOrder::default(), device: None, let_in: false };
+    let mut conn = Conn { shared, backlog, attached: HashMap::new(), resync: VecDeque::new(), watching: false, state_client: false, watching_links: false, watching_hooks: false, watching_missions: false, watching_cards: false, watching_spy: false, watching_reviews: false, watching_collisions: false, watching_usage: false, preparing: HashMap::new(), prepared_tx, client: None, role, ends, reads_acp: false, in_order: InOrder::default(), device: None, let_in: false, seeing: Arc::default() };
     let mut check = tokio::time::interval(conn.shared.config.resync_check_every);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -853,6 +853,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     conn.shared.manager.peek_forget(conn.peek_key());
     conn.shared.manager.view_close(conn.peek_key(), None);
     conn.shared.desk.phone(conn.peek_key(), None);
+    conn.shared.desk.forget(&conn.backlog);
     // Push channels and the trigger feed: this connection's watches go with it.
     if let Some(p) = &conn.shared.push {
         p.forget(&conn.backlog);
@@ -904,6 +905,8 @@ struct Conn {
     attached: HashMap<SessionId, Slot>,
     /// Overrun sessions, in the order they are resynced.
     resync: VecDeque<Overrun>,
+    /// Held while a task's changes are read for this phone (`task_see`).
+    seeing: Arc<tokio::sync::Mutex<()>>,
     /// It sent `watch_signals`.
     watching: bool,
     /// It sent `load_state`: its `sessions` lists include restored sessions.
@@ -2212,6 +2215,16 @@ impl Conn {
                 });
             }
             ClientMsg::RemoteStart { id, project, kind, cols, rows } => self.remote_start(id, project, kind, cols, rows)?,
+            ClientMsg::TaskSee { task } => self.task_see(task),
+            ClientMsg::TaskGive { id, session_id, agent, text } => self.task_give(id, session_id, &agent, &text),
+            ClientMsg::TaskTaken { ask, task } => {
+                if let Some(g) = self.shared.desk.taken(ask, task) {
+                    let from = self.shared.desk.tab_name(g.lead).map(|n| format!(" from {n}")).unwrap_or_default();
+                    if let Some(d) = g.device {
+                        keep(&self.shared, self.shared.desk.did_as(kaava_ipc::RemoteAct::Started, &d.name, g.lead, format!("a task{from}"), crate::agents::claude::clock::now_ms()));
+                    }
+                }
+            }
             ClientMsg::RemoteClose { session_id } => {
                 if manager.phone_remote() {
                     if manager.is_alive(session_id) || self.shared.desk.tab_name(session_id).is_some() {
@@ -2519,6 +2532,55 @@ impl Conn {
     fn recorded(&self, act: kaava_ipc::RemoteAct, id: SessionId, title: Option<String>) {
         let Some(phone) = &self.device else { return };
         record(&self.shared, act, &phone.name, id, title);
+    }
+
+    /// `task_see` (Kaava Remote): what task `id` of the desktop's list changed, read from its copy now.
+    /// The phone names a number: the copy's folder is the desktop's word, and [`crate::task_copy::look`]
+    /// opens none but a task's. One at a time for each phone, as each reads the whole copy.
+    fn task_see(&self, id: u64) {
+        let not = |why: &str, gone| ServerMsg::TaskSeen { task: id, changes: None, why: Some(why.into()), gone };
+        if !self.shared.manager.phone_remote() {
+            _ = self.backlog.send(ServerMsg::RemoteOff);
+            return;
+        }
+        let Some(copy) = self.shared.desk.copy_of(id) else {
+            _ = self.backlog.send(not("The PC has no copy for this task", false));
+            return;
+        };
+        let Ok(one) = Arc::clone(&self.seeing).try_lock_owned() else {
+            _ = self.backlog.send(not("Another task is still being read. Try again in a moment", false));
+            return;
+        };
+        self.task_reply(move |manager| {
+            let _one = one;
+            let looked = data_dir(manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, true));
+            match looked {
+                Ok(c) => ServerMsg::TaskSeen { task: id, changes: Some(Box::new(crate::task_copy::for_phone(c))), why: None, gone: false },
+                Err(n) => ServerMsg::TaskSeen { task: id, changes: None, why: Some(if n.gone { "Its copy is gone from the PC".into() } else { n.why }), gone: n.gone },
+            }
+        });
+    }
+
+    /// `task_give` (Kaava Remote): the words checked as for the desktop's own task, then the desktop
+    /// is asked ([`crate::desk::Desk::give`]).
+    fn task_give(&self, id: String, lead: SessionId, agent: &str, text: &str) {
+        use kaava_ipc::RemoteRefusal as No;
+        let no = |id: String, why| ServerMsg::TaskGiven { id, task: None, refused: Some(why) };
+        let id_ok = !id.is_empty() && id.len() <= kaava_ipc::MAX_REMOTE_ID && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        let plain = !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+        let answer = if !self.shared.manager.phone_remote() {
+            Some(no(id, No::Off))
+        } else if !id_ok {
+            // Not said back: it is no id.
+            Some(no(String::new(), No::Bad))
+        } else if !plain || !kaava_ipc::review_ask_ok(text) {
+            Some(no(id, No::Bad))
+        } else {
+            self.shared.desk.give(&self.backlog, self.device.clone(), &id, crate::desk::Gift { lead, agent, text }, std::time::Instant::now())
+        };
+        if let Some(m) = answer {
+            _ = self.backlog.send(m);
+        }
     }
 
     /// `remote_start` (Kaava Remote): a tab in one of the desktop's projects, by its id: the program a
@@ -2928,7 +2990,11 @@ fn acp_resume(manager: &SessionManager, hub: &Arc<crate::agents::acp::hub::Hub>,
 
 /// Phone `phone` did `act` in tab `id`: told to the desktops, and kept.
 fn record(shared: &Shared, act: kaava_ipc::RemoteAct, phone: &str, id: SessionId, title: Option<String>) {
-    let did = shared.desk.did(act, phone, id, title, crate::agents::claude::clock::now_ms());
+    keep(shared, shared.desk.did(act, phone, id, title, crate::agents::claude::clock::now_ms()));
+}
+
+/// An entry of the phones' record, saved.
+fn keep(shared: &Shared, did: kaava_ipc::RemoteDid) {
     if let Some(store) = shared.manager.store() {
         store.submit(move |db| log_failure("what a phone did", crate::phone_log::save(db, &did)));
     }

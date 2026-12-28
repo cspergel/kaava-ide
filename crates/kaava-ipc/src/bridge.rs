@@ -114,6 +114,9 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // refused below, so no bridge mistake becomes unchecked typing.
         M::RemoteInput(_) | M::ViewOpen { .. } | M::ViewAck { .. } | M::ViewScroll { .. } | M::ViewClose { .. } | M::SizeTake { .. } | M::SizeRelease { .. } | M::PcUse => Rule::Drive,
         M::WatchWorkspace | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStart { .. } | M::RemoteClose { .. } => Rule::Drive,
+        // A tab's tasks: seeing what one changed, and giving one, by the desktop's own numbers. Never a
+        // folder, and never `spawn_task`, `task_bring` or `task_remove` themselves.
+        M::TaskSee { .. } | M::TaskGive { .. } => Rule::Drive,
         // Missions' titles are on the phone while Kaava Remote is on (the user, 2026-12-21), never in
         // an alert. What the desktop says of its workspace is its own to say.
         M::WatchMissions => Rule::Drive,
@@ -212,6 +215,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::TaskLook { .. }
         | M::TaskBring { .. }
         | M::TaskRemove { .. }
+        // The desktop's answer to a phone's task.
+        | M::TaskTaken { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }

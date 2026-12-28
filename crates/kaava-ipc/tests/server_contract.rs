@@ -197,11 +197,40 @@ fn expected(name: &str) -> ServerMsg {
             use kaava_ipc::{RemoteProject, RemoteTab, RemoteWorkspace};
             ServerMsg::Workspace(RemoteWorkspace {
                 projects: vec![
-                    RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: Some("teal".into()), tabs: vec![RemoteTab { session_id: 3, name: "Checkout form".into() }] },
+                    RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: Some("teal".into()), tabs: vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec![] }] },
                     RemoteProject { id: "other".into(), name: "Other".into(), folder: None, color: None, tabs: vec![] },
                 ],
+                ..RemoteWorkspace::default()
             })
         }
+        "workspace_tasks" => {
+            use kaava_ipc::{RemoteProject, RemoteSame, RemoteStage, RemoteTab, RemoteTask, RemoteWorkspace};
+            let ready = RemoteTask {
+                id: 12,
+                session_id: Some(5),
+                lead: Some(3),
+                title: "Add tests for the cart".into(),
+                agent: Some("codex".into()),
+                stage: RemoteStage::Ready,
+                why: None,
+                files: 2,
+                added: 40,
+                removed: 3,
+                same: vec![RemoteSame { title: "Rename the total".into(), files: vec!["src/cart.rs".into()] }],
+                copy: None,
+            };
+            let failed = RemoteTask { id: 13, session_id: None, lead: None, title: "Rename the total".into(), agent: None, stage: RemoteStage::Failed, why: Some("not a git repository".into()), files: 0, added: 0, removed: 0, same: vec![], copy: None };
+            let tabs = vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec!["codex".into(), "claude".into()] }];
+            ServerMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: None, tabs }], tasks: vec![ready, failed], open: true })
+        }
+        "task_seen" => {
+            let file = kaava_ipc::TaskFile { path: "src/cart.rs".into(), old_path: None, added: Some(1), removed: Some(0), kind: kaava_ipc::TaskFileKind::Changed };
+            ServerMsg::TaskSeen { task: 12, changes: Some(Box::new(kaava_ipc::TaskChanges { files: vec![file], added: 1, diff: Some("+a\n".into()), ..Default::default() })), why: None, gone: false }
+        }
+        "task_seen_gone" => ServerMsg::TaskSeen { task: 13, changes: None, why: Some("its folder is gone".into()), gone: true },
+        "task_given" => ServerMsg::TaskGiven { id: "t1".into(), task: Some(12), refused: None },
+        "task_given_refused" => ServerMsg::TaskGiven { id: "t2".into(), task: None, refused: Some(kaava_ipc::RemoteRefusal::NoWindow) },
+        "task_asked" => ServerMsg::TaskAsked { ask: 1, session_id: 3, agent: "codex".into(), text: "Add tests for the cart".into() },
         "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000 },
         "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000 },
         "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },

@@ -234,7 +234,7 @@ async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
     use kaava_ipc::{RemoteKind, RemoteProject, RemoteTab, RemoteWorkspace};
     let mut pc = pc().await;
     let folder = pc._dir.path().join("work").to_string_lossy().into_owned();
-    let shop = |name: &str| RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(folder.clone()), color: None, tabs: vec![RemoteTab { session_id: pc.tab, name: name.into() }] }] };
+    let shop = |name: &str| RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(folder.clone()), color: None, tabs: vec![RemoteTab { session_id: pc.tab, name: name.into(), gives: vec![] }] }], ..RemoteWorkspace::default() };
     let (first, renamed) = (shop("Checkout"), shop("Checkout form"));
     pc.c.send(&ClientMsg::Workspace(first)).await;
     pc.c.send(&ClientMsg::List).await;
@@ -272,8 +272,8 @@ async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
 async fn what_a_phone_does_is_recorded_and_never_what_it_typed() {
     use kaava_ipc::{PhoneDevice, RemoteAct, RemoteProject, RemoteTab, RemoteWorkspace};
     let mut pc = pc().await;
-    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into() }];
-    pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }] })).await;
+    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec![] }];
+    pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }], ..RemoteWorkspace::default() })).await;
     let mut p = Phone::new(&pc).await;
     p.c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
     p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
@@ -296,6 +296,70 @@ async fn what_a_phone_does_is_recorded_and_never_what_it_typed() {
     let ServerMsg::RemoteLog { entries } = pc.c.expect(|m| matches!(m, ServerMsg::RemoteLog { .. })).await else { unreachable!() };
     assert_eq!(entries.iter().map(|d| (d.act, d.count)).collect::<Vec<_>>(), [(RemoteAct::Closed, 1), (RemoteAct::Typed, 2)], "the newest first");
     assert!(!serde_json::to_string(&entries).unwrap().contains("secret"));
+}
+
+/// A phone's task reaches the desktop only with words the desktop's own dialog would take, from a tab
+/// that gives one, while Remote is on and the window is there; what was given is in the PC's record,
+/// without its words. The desktop's own messages are not a phone's to send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_task_is_checked_then_opened_by_the_desktop() {
+    use kaava_ipc::{PhoneDevice, RemoteAct, RemoteProject, RemoteTab, RemoteWorkspace};
+    async fn answer(p: &mut Phone, m: ClientMsg) -> (String, Option<u64>, Option<RemoteRefusal>) {
+        p.c.send(&m).await;
+        let ServerMsg::TaskGiven { id, task, refused } = p.expect("an answer", |m| matches!(m, ServerMsg::TaskGiven { .. })).await else { unreachable!() };
+        (id, task, refused)
+    }
+    let mut pc = pc().await;
+    let give = |id: &str, tab: SessionId, agent: &str, text: &str| ClientMsg::TaskGive { id: id.into(), session_id: tab, agent: agent.into(), text: text.into() };
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
+    p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
+    assert_eq!(answer(&mut p, give("w", pc.tab, "codex", "Add tests")).await, ("w".into(), None, Some(RemoteRefusal::NoWindow)));
+
+    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec!["codex".into()] }];
+    pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }], ..RemoteWorkspace::default() })).await;
+    pc.c.send(&ClientMsg::List).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+    let long = "x".repeat(100_000);
+    for (what, m, want) in [
+        ("no words", give("b1", pc.tab, "codex", "  "), ("b1", RemoteRefusal::Bad)),
+        ("a flag", give("b2", pc.tab, "codex", "--yolo"), ("b2", RemoteRefusal::Bad)),
+        ("a control character", give("b3", pc.tab, "codex", "a\u{1b}[2J"), ("b3", RemoteRefusal::Bad)),
+        ("too long", give("b4", pc.tab, "codex", &long), ("b4", RemoteRefusal::Bad)),
+        ("no id", give("", pc.tab, "codex", "Add tests"), ("", RemoteRefusal::Bad)),
+        ("an id of other characters", give("a b\n", pc.tab, "codex", "Add tests"), ("", RemoteRefusal::Bad)),
+        ("a session that is no tab", give("b5", 9999, "codex", "Add tests"), ("b5", RemoteRefusal::NoSession)),
+        ("an agent not offered", give("b6", pc.tab, "claude", "Add tests"), ("b6", RemoteRefusal::NoTask)),
+        ("no agent at all", give("b7", pc.tab, "cmd /c x", "Add tests"), ("b7", RemoteRefusal::NoTask)),
+    ] {
+        assert_eq!(answer(&mut p, m).await, (want.0.into(), None, Some(want.1)), "{what}");
+    }
+    // Only its number names a task, and only the desktop may do the rest.
+    p.c.send(&ClientMsg::TaskSee { task: 77 }).await;
+    p.expect("no such task", |m| matches!(m, ServerMsg::TaskSeen { task: 77, changes: None, why: Some(_), .. })).await;
+    for m in [
+        ClientMsg::SpawnTask { agent: "codex".into(), cwd: "C:\\".into(), cols: 80, rows: 24, text: "x y".into() },
+        ClientMsg::TaskLook { copy: "C:\\".into(), diff: true },
+        ClientMsg::TaskBring { copy: "C:\\".into(), tree: "0".into() },
+        ClientMsg::TaskRemove { copy: "C:\\".into(), lose: true },
+        ClientMsg::TaskTaken { ask: 1, task: Some(1) },
+    ] {
+        p.c.send(&m).await;
+        p.expect("not for a phone", |m| matches!(m, ServerMsg::Error { .. })).await;
+    }
+
+    p.c.send(&give("t1", pc.tab, "codex", "Add very-secret tests")).await;
+    // The first thing the desktop is asked: nothing refused above reached it.
+    let ServerMsg::TaskAsked { ask, session_id, agent, text } = pc.c.expect(|m| matches!(m, ServerMsg::TaskAsked { .. })).await else { unreachable!() };
+    assert_eq!((session_id, agent.as_str(), text.as_str()), (pc.tab, "codex", "Add very-secret tests"));
+    pc.c.send(&ClientMsg::TaskTaken { ask, task: Some(5) }).await;
+    let ServerMsg::TaskGiven { id, task, refused } = p.expect("given", |m| matches!(m, ServerMsg::TaskGiven { .. })).await else { unreachable!() };
+    assert_eq!((id.as_str(), task, refused), ("t1", Some(5), None));
+    let ServerMsg::RemoteDid(d) = pc.c.expect(|m| matches!(m, ServerMsg::RemoteDid(_))).await else { unreachable!() };
+    assert_eq!((d.act, d.phone.as_str(), d.tab.as_str()), (RemoteAct::Started, "iPhone", "a task from server"));
+
+    pc.manager.set_phone_remote(false);
+    assert_eq!(answer(&mut p, give("off", pc.tab, "codex", "Add tests")).await.2, Some(RemoteRefusal::Off));
 }
 
 /// With a PIN set, a phone is answered nothing but that it is locked, reads included, until it says
@@ -326,7 +390,7 @@ async fn a_locked_phone_sees_and_types_nothing() {
     q.c.send(&typing).await;
     q.c.send(&device("b")).await;
     q.expect("the first word: locked", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
-    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
+    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::TaskSee { task: 1 }, ClientMsg::TaskGive { id: "t".into(), session_id: pc.tab, agent: "codex".into(), text: "never".into() }, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
         q.c.send(&m).await;
         q.expect("locked still", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
     }

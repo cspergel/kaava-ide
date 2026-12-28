@@ -1271,6 +1271,21 @@ pub enum ClientMsg {
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A new tab in project `project` (its id), as wide as the phone:
     /// [`ServerMsg::RemoteStarted`] or [`ServerMsg::RemoteStartRefused`] with the same `id`.
     RemoteStart { id: String, project: String, kind: crate::RemoteKind, cols: u16, rows: u16 },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) From a phone: what task `task` of the desktop's list
+    /// ([`crate::RemoteTask::id`]) changed, read now, with the diff: [`ServerMsg::TaskSeen`].
+    TaskSee { task: u64 },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) From a phone: a task `text` for `agent`, given from tab
+    /// `session_id`, whose [`crate::RemoteTab::gives`] names that agent. The desktop's window opens
+    /// it, as from its own dialog. [`ServerMsg::TaskGiven`] with the same `id`. An `id` asked again
+    /// within a minute gives nothing more.
+    TaskGive { id: String, session_id: SessionId, agent: String, text: String },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) The desktop's answer to [`ServerMsg::TaskAsked`]: the task it
+    /// opened, or none.
+    TaskTaken {
+        ask: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u64>,
+    },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Ends session `session_id` if it runs, and removes it:
     /// [`ServerMsg::RemoteClosed`].
     RemoteClose { session_id: SessionId },
@@ -2294,6 +2309,29 @@ pub enum ServerMsg {
     RemoteStarted { id: String, project: String, session: Box<SessionInfo> },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Nothing was started, and why.
     RemoteStartRefused { id: String, reason: crate::RemoteRefusal },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) What task `task` changed (its `tree` left out: a phone brings
+    /// nothing in), or why it can't be read; `gone`: its copy's folder is no longer there.
+    TaskSeen {
+        task: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changes: Option<Box<crate::TaskChanges>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
+    },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) The answer to [`ClientMsg::TaskGive`]: the task given, or
+    /// why none was.
+    TaskGiven {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::RemoteRefusal>,
+    },
+    /// ([`crate::FEATURE_PHONE_TASKS`]) To the desktop: a phone gives a task. Answered
+    /// [`ClientMsg::TaskTaken`] with the same `ask`.
+    TaskAsked { ask: u64, session_id: SessionId, agent: String, text: String },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone closed the tab: it is gone from the supervisor.
     RemoteClosed { session_id: SessionId },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone may go on; `pin`: a PIN is set.

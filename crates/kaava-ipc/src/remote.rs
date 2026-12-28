@@ -103,6 +103,91 @@ pub const MAX_ANSWER: usize = 64 * 1024;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteWorkspace {
     pub projects: Vec<RemoteProject>,
+    /// ([`FEATURE_PHONE_TASKS`]) The tasks open in the desktop's window, in its list's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<RemoteTask>,
+    /// The supervisor's own word, to phones: the desktop that said this is still there. Without it
+    /// how far a task is may be old, and none can be given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+/// The feature: tasks (`kaava_ipc::task`) are told in [`RemoteWorkspace::tasks`], and `task_see` and
+/// `task_give` are understood. A phone never names a copy's folder, brings nothing in and removes
+/// nothing: that is the desktop's alone.
+pub const FEATURE_PHONE_TASKS: &str = "phone_tasks";
+/// The longest diff a phone is sent, in bytes, cut at a line's end.
+pub const MAX_PHONE_DIFF: usize = 96 * 1024;
+/// The most tasks one tab may have open: each is a session of its own, on the user's plan.
+pub const MAX_TAB_TASKS: usize = 6;
+
+/// A task given from a tab: an agent at work in its own copy of the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTask {
+    /// The desktop's own number for it.
+    pub id: u64,
+    /// Its agent's tab, once it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// The tab it was given from, while that is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<SessionId>,
+    pub title: String,
+    /// `claude`, `codex`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub stage: RemoteStage,
+    /// What went wrong, for [`RemoteStage::Failed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What it changed that is not in the project yet, as last counted.
+    #[serde(default)]
+    pub files: u32,
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub removed: u32,
+    /// The other tasks that changed files this one changed too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub same: Vec<RemoteSame>,
+    /// Its copy's folder. The supervisor's alone: no phone is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+}
+
+/// Another task, and the files both changed (at most 20 named).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSame {
+    pub title: String,
+    pub files: Vec<String>,
+}
+
+/// How far a task is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteStage {
+    /// Its copy is being made, or its agent starts.
+    Making,
+    Working,
+    NeedsYou,
+    /// Its turn ended; its changes are being counted.
+    Counting,
+    /// It rests, and changed nothing that is not in the project.
+    Nothing,
+    /// Changes to look at.
+    Ready,
+    /// They are being brought in, at the PC.
+    Bringing,
+    BroughtIn,
+    /// Not brought in: the project's files changed there too.
+    Conflict,
+    /// It never started, or its copy can't be read ([`RemoteTask::why`]).
+    Failed,
+    /// Its copy's folder is gone.
+    Gone,
+    /// A value this build doesn't know (a newer desktop's). Never sent by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +208,10 @@ pub struct RemoteProject {
 pub struct RemoteTab {
     pub session_id: SessionId,
     pub name: String,
+    /// ([`FEATURE_PHONE_TASKS`]) The agents that can be given a task from this tab now: none for a
+    /// shell, a task's own tab, or one with [`MAX_TAB_TASKS`] open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<String>,
 }
 
 /// What a tab's agent is doing.
@@ -402,6 +491,10 @@ pub enum RemoteRefusal {
     Limit,
     /// The PC could not start it.
     Failed,
+    /// Kaava's window is not open on the PC, and only it can do this.
+    NoWindow,
+    /// This tab can't be given a task now: it has [`MAX_TAB_TASKS`] open, or runs no agent that could.
+    NoTask,
 }
 
 /// What a phone did, for the PC's record: never what was typed.

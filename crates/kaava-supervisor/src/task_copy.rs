@@ -582,6 +582,16 @@ fn changes(c: &Copy, tree: &str, diff: bool) -> Result<TaskChanges, String> {
     Ok(out)
 }
 
+/// `c` as a phone is told it: no `tree` (it brings nothing in), and a shorter diff.
+pub fn for_phone(mut c: TaskChanges) -> TaskChanges {
+    c.tree = String::new();
+    if let Some(d) = c.diff.take() {
+        let (text, cut) = whole_lines(&d, kaava_ipc::MAX_PHONE_DIFF);
+        (c.diff, c.diff_cut) = (Some(text), c.diff_cut || cut);
+    }
+    c
+}
+
 /// `text` up to the last line that ends within `most` bytes, and whether anything was cut.
 fn whole_lines(text: &str, most: usize) -> (String, bool) {
     if text.len() <= most {

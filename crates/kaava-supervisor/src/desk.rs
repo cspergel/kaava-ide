@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kaava_ipc::{MAX_REMOTE_STARTS, PIN_AFTER, PIN_DIGITS, PIN_TRIES, RemoteRefusal, RemoteState, RemoteWorkspace, ServerMsg, SessionId};
+use kaava_ipc::{MAX_REMOTE_STARTS, PIN_AFTER, PIN_DIGITS, PIN_TRIES, PhoneDevice, RemoteRefusal, RemoteState, RemoteWorkspace, ServerMsg, SessionId};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -29,6 +29,8 @@ pub struct Desk {
     /// The phones connected now: their connection's key and name.
     here: Mutex<Vec<(usize, String)>>,
     pub pin: Mutex<Pin>,
+    /// The tasks phones gave, asked of the desktop.
+    asks: Mutex<Asks>,
     /// What phones did here (phone_log.rs).
     pub log: Mutex<crate::phone_log::Log>,
 }
@@ -42,6 +44,44 @@ pub struct Pin {
     wrong: HashMap<String, u8>,
     /// When each phone let in was last heard from.
     seen: HashMap<String, Instant>,
+}
+
+/// How long a phone's task is remembered: asked again meanwhile, it is answered and not given again.
+const ASK_KEPT: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Asks {
+    last: u64,
+    list: Vec<Ask>,
+}
+
+/// A task a phone gave ([`Desk::give`]).
+struct Ask {
+    /// The desktop's word for it.
+    n: u64,
+    /// The phone's.
+    id: String,
+    phone: Weak<Backlog>,
+    /// Who asked, and from which tab.
+    device: Option<PhoneDevice>,
+    lead: SessionId,
+    at: Instant,
+    answer: Option<ServerMsg>,
+}
+
+/// A task given from a phone, answered: who gave it, and from which tab.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Given {
+    pub device: Option<PhoneDevice>,
+    pub lead: SessionId,
+}
+
+/// The task itself: from which tab, to whom, in what words.
+#[derive(Clone, Copy)]
+pub struct Gift<'a> {
+    pub lead: SessionId,
+    pub agent: &'a str,
+    pub text: &'a str,
 }
 
 const ROUNDS: u32 = 100_000;
@@ -165,9 +205,11 @@ fn said(id: SessionId, t: &Tab) -> ServerMsg {
     ServerMsg::TabState { session_id: id, agent: t.agent.map(str::to_owned), state: t.state, since: t.since }
 }
 
-/// As a phone is told it.
-fn without_folders(mut w: RemoteWorkspace) -> ServerMsg {
+/// As a phone is told it: no folder, and whether the desktop is there.
+fn without_folders(mut w: RemoteWorkspace, open: bool) -> ServerMsg {
     w.projects.iter_mut().for_each(|p| p.folder = None);
+    w.tasks.iter_mut().for_each(|t| t.copy = None);
+    w.open = open;
     ServerMsg::Workspace(w)
 }
 
@@ -180,14 +222,78 @@ impl Desk {
             from.send(self.phones_now());
         }
         let mut said = self.said.lock().unwrap();
-        if *said == w {
+        if *said == w && known {
             return;
         }
         *said = w.clone();
-        let m = without_folders(w);
+        let m = without_folders(w, true);
         for b in live(&self.phones) {
             b.send(m.clone());
         }
+    }
+
+    /// Connection `gone` has ended: with the last desktop, phones are told its window is closed.
+    pub fn forget(&self, gone: &Arc<Backlog>) {
+        let said = self.said.lock().unwrap();
+        {
+            let mut d = self.desktops.lock().unwrap();
+            let was = d.len();
+            d.retain(|w| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(gone)));
+            if d.len() == was || !d.is_empty() {
+                return;
+            }
+        }
+        let m = without_folders(said.clone(), false);
+        for b in live(&self.phones) {
+            b.send(m.clone());
+        }
+    }
+
+    /// The folder of task `id`'s copy.
+    pub fn copy_of(&self, id: u64) -> Option<String> {
+        self.said.lock().unwrap().tasks.iter().find(|t| t.id == id)?.copy.clone()
+    }
+
+    /// Phone `phone` (the paired `device`) gives a task: asked of the desktop, which answers
+    /// [`Self::taken`]. What to say at once; `None`: it is asked, now or already, and the answer comes.
+    pub fn give(&self, phone: &Arc<Backlog>, device: Option<PhoneDevice>, id: &str, task: Gift<'_>, now: Instant) -> Option<ServerMsg> {
+        let Gift { lead, agent, text } = task;
+        let mut asks = self.asks.lock().unwrap();
+        asks.list.retain(|a| now.saturating_duration_since(a.at) < ASK_KEPT);
+        if let Some(a) = asks.list.iter_mut().find(|a| a.id == id && a.device == device) {
+            // The same phone again, maybe on a new connection: the answer goes there.
+            a.phone = Arc::downgrade(phone);
+            return a.answer.clone();
+        }
+        let no = |why: RemoteRefusal| Some(ServerMsg::TaskGiven { id: id.to_owned(), task: None, refused: Some(why) });
+        let Some(desktop) = live(&self.desktops).pop() else { return no(RemoteRefusal::NoWindow) };
+        // Only from a tab the desktop has, to an agent it says can take one from there.
+        let gives = self.said.lock().unwrap().projects.iter().flat_map(|p| &p.tabs).find(|t| t.session_id == lead).map(|t| t.gives.iter().any(|a| a == agent));
+        match gives {
+            None => return no(RemoteRefusal::NoSession),
+            Some(false) => return no(RemoteRefusal::NoTask),
+            Some(true) => {}
+        }
+        if !self.one_more(now) {
+            return no(RemoteRefusal::Limit);
+        }
+        asks.last += 1;
+        let n = asks.last;
+        asks.list.push(Ask { n, id: id.to_owned(), phone: Arc::downgrade(phone), device, lead, at: now, answer: None });
+        desktop.send(ServerMsg::TaskAsked { ask: n, session_id: lead, agent: agent.to_owned(), text: text.to_owned() });
+        None
+    }
+
+    /// The desktop opened `task` for ask `n`, or could not: its phone is told, once. What was given.
+    pub fn taken(&self, n: u64, task: Option<u64>) -> Option<Given> {
+        let mut asks = self.asks.lock().unwrap();
+        let a = asks.list.iter_mut().find(|a| a.n == n && a.answer.is_none())?;
+        let m = ServerMsg::TaskGiven { id: a.id.clone(), task, refused: task.is_none().then_some(RemoteRefusal::NoTask) };
+        a.answer = Some(m.clone());
+        if let Some(b) = a.phone.upgrade() {
+            b.send(m);
+        }
+        task.map(|_| Given { device: a.device.clone(), lead: a.lead })
     }
 
     fn phones_now(&self) -> ServerMsg {
@@ -220,7 +326,7 @@ impl Desk {
     pub fn watch(&self, phone: &Arc<Backlog>) {
         let said = self.said.lock().unwrap();
         add(&self.phones, phone);
-        phone.send(without_folders(said.clone()));
+        phone.send(without_folders(said.clone(), !live(&self.desktops).is_empty()));
     }
 
     /// Remote has been switched off: every phone is told, and none is told anything more.
@@ -245,6 +351,11 @@ impl Desk {
     /// recorded, the desktops told. Returns the entry, to keep.
     pub fn did(&self, act: kaava_ipc::RemoteAct, phone: &str, id: SessionId, title: Option<String>, now: u64) -> kaava_ipc::RemoteDid {
         let tab = self.tab_name(id).or(title).unwrap_or_default();
+        self.did_as(act, phone, id, tab, now)
+    }
+
+    /// As [`Self::did`], the tab called `tab`.
+    pub fn did_as(&self, act: kaava_ipc::RemoteAct, phone: &str, id: SessionId, tab: String, now: u64) -> kaava_ipc::RemoteDid {
         let did = self.log.lock().unwrap().add(act, phone, &tab, id, now);
         self.tell_desktops(&ServerMsg::RemoteDid(did.clone()));
         did
@@ -253,15 +364,20 @@ impl Desk {
     /// The folder of project `id` (`None`: it has none), one start taken from the hour's.
     pub fn start_in(&self, id: &str, now: Instant) -> Result<Option<String>, RemoteRefusal> {
         let folder = self.said.lock().unwrap().projects.iter().find(|p| p.id == id).ok_or(RemoteRefusal::NoProject)?.folder.clone();
+        if self.one_more(now) { Ok(folder) } else { Err(RemoteRefusal::Limit) }
+    }
+
+    /// One start more in this hour, tabs and tasks together; `false`: there were enough.
+    fn one_more(&self, now: Instant) -> bool {
         let mut starts = self.starts.lock().unwrap();
         while starts.front().is_some_and(|t| now.saturating_duration_since(*t) >= HOUR) {
             starts.pop_front();
         }
         if starts.len() >= MAX_REMOTE_STARTS {
-            return Err(RemoteRefusal::Limit);
+            return false;
         }
         starts.push_back(now);
-        Ok(folder)
+        true
     }
 }
 
@@ -326,6 +442,97 @@ mod tests {
         assert!(p.lets_in("b", t));
     }
 
+    const DESK: usize = 1 << 20;
+
+    fn client() -> Arc<Backlog> {
+        Arc::new(Backlog::new(DESK, DESK / 2))
+    }
+
+    /// What was queued for `b`, as JSON.
+    async fn heard(b: &Arc<Backlog>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(Some(batch)) = tokio::time::timeout(Duration::from_millis(20), b.next()).await {
+            out.extend(batch.messages.iter().filter_map(|m| m.to_text().ok()).map(|t| serde_json::from_str(t).unwrap()));
+        }
+        out
+    }
+
+    fn phone(id: &str) -> Option<PhoneDevice> {
+        Some(PhoneDevice { id: id.into(), name: "iPhone".into() })
+    }
+
+    /// The desktop's tab 3 can give Codex a task; tab 4 none.
+    fn with_task() -> RemoteWorkspace {
+        serde_json::from_value(serde_json::json!({
+            "projects": [{ "id": "p1", "name": "shop", "folder": r"C:\work", "tabs": [{ "session_id": 3, "name": "a", "gives": ["codex"] }, { "session_id": 4, "name": "b" }] }],
+            "tasks": [{ "id": 12, "lead": 3, "title": "t", "stage": "ready", "copy": r"C:\copies\t" }],
+        }))
+        .unwrap()
+    }
+
+    /// Phones are told the tasks without their copies' folders, and whether the desktop is there.
+    #[tokio::test]
+    async fn a_phone_is_told_the_tasks_without_folders_and_when_the_window_closes() {
+        let (d, pc, ph) = (Desk::default(), client(), client());
+        d.tell(with_task(), &pc);
+        d.watch(&ph);
+        let told = heard(&ph).await;
+        assert!(!serde_json::to_string(&told).unwrap().contains("C:"), "{told:?}");
+        assert_eq!((told[0]["tasks"][0]["id"].as_u64(), told[0]["open"].as_bool()), (Some(12), Some(true)));
+        assert_eq!((d.copy_of(12).as_deref(), d.copy_of(13)), (Some(r"C:\copies\t"), None));
+        d.forget(&ph);
+        assert!(heard(&ph).await.is_empty(), "not a desktop");
+        d.forget(&pc);
+        let told = heard(&ph).await;
+        assert_eq!((told.len(), told[0]["tasks"][0]["id"].as_u64(), told[0].get("open")), (1, Some(12), None), "its tasks stay, the window is closed");
+        // Back, with the very same to say: told open again.
+        let again = client();
+        d.tell(with_task(), &again);
+        assert_eq!(heard(&ph).await[0]["open"].as_bool(), Some(true));
+    }
+
+    /// A task goes to the desktop only from a tab it has, to an agent it offers there, while its window
+    /// is open and the hour's starts last; the phone hears once, and the same ask is not given twice.
+    #[tokio::test]
+    async fn a_phones_task_is_asked_of_the_desktop_once_or_refused() {
+        let (d, pc, ph, t) = (Desk::default(), client(), client(), Instant::now());
+        let why = |r: Option<ServerMsg>| match r {
+            Some(ServerMsg::TaskGiven { refused, task: None, .. }) => refused,
+            other => panic!("{other:?}"),
+        };
+        let give = |id: &str, lead, agent: &str, at| d.give(&ph, phone("a"), id, Gift { lead, agent, text: "Add tests" }, at);
+        assert_eq!(why(give("t1", 3, "codex", t)), Some(RemoteRefusal::NoWindow));
+        d.tell(with_task(), &pc);
+        heard(&pc).await;
+        assert_eq!(why(give("t1", 9, "codex", t)), Some(RemoteRefusal::NoSession), "a session the desktop has not");
+        assert_eq!(why(give("t1", 4, "codex", t)), Some(RemoteRefusal::NoTask), "a tab that gives none");
+        assert_eq!(why(give("t1", 3, "claude", t)), Some(RemoteRefusal::NoTask), "an agent not offered there");
+        assert!(heard(&pc).await.is_empty(), "nothing refused reached the desktop");
+        assert_eq!(give("t1", 3, "codex", t), None);
+        let asked = heard(&pc).await;
+        assert_eq!((asked.len(), &asked[0]["type"], &asked[0]["session_id"], &asked[0]["text"]), (1, &"task_asked".into(), &3.into(), &"Add tests".into()));
+        assert_eq!(give("t1", 3, "codex", t), None, "on its way");
+        assert!(heard(&pc).await.is_empty(), "asked once");
+        let n = asked[0]["ask"].as_u64().unwrap();
+        assert_eq!(d.taken(n + 1, Some(12)), None, "nobody asked that");
+        assert_eq!(d.taken(n, Some(12)), Some(Given { device: phone("a"), lead: 3 }));
+        assert_eq!(d.taken(n, Some(13)), None, "answered once");
+        let said = heard(&ph).await;
+        assert_eq!((said.len(), &said[0]["id"], &said[0]["task"]), (1, &"t1".into(), &12.into()));
+        // The answer was lost and it asks again: the same answer, nothing more given.
+        assert!(matches!(give("t1", 3, "codex", t + ASK_KEPT / 2), Some(ServerMsg::TaskGiven { task: Some(12), .. })));
+        assert!(heard(&pc).await.is_empty());
+        // Another phone's id is its own.
+        assert_eq!(d.give(&ph, phone("b"), "t1", Gift { lead: 3, agent: "codex", text: "Other" }, t), None);
+        let n = heard(&pc).await[0]["ask"].as_u64().unwrap();
+        assert_eq!(d.taken(n, None), None, "the desktop could not: nothing to record");
+        assert_eq!(heard(&ph).await[0]["refused"], "no_task");
+        for k in 2..MAX_REMOTE_STARTS {
+            assert_eq!(give(&format!("m{k}"), 3, "codex", t), None);
+        }
+        assert_eq!(why(give("last", 3, "codex", t)), Some(RemoteRefusal::Limit), "with the hour's other starts");
+    }
+
     #[test]
     fn a_start_needs_a_project_of_the_desktops_and_counts_toward_the_hour() {
         let (d, t) = (Desk::default(), Instant::now());
@@ -336,6 +543,6 @@ mod tests {
         }
         assert_eq!(d.start_in("p1", t + HOUR - Duration::from_millis(1)), Err(RemoteRefusal::Limit));
         assert!(d.start_in("p1", t + HOUR).is_ok());
-        assert!(!serde_json::to_string(&without_folders(d.said.lock().unwrap().clone())).unwrap().contains("C:"), "a folder told to a phone");
+        assert!(!serde_json::to_string(&without_folders(d.said.lock().unwrap().clone(), true)).unwrap().contains("C:"), "a folder told to a phone");
     }
 }
