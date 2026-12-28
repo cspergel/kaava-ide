@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alsoBy, byFile, cleanTask, inOrder, MAX_TASK, notATask, seen, stageMark, stageMore, summary, tasks } from './tasks';
+import { alsoWords, byFile, cardWords, cleanTask, inOrder, MAX_TASK, notATask, seen, stageMark, stageMore, summary, tasks } from './tasks';
 
 describe("the PC's tasks", () => {
   it('takes what it knows and drops what has no number', () => {
@@ -8,7 +8,15 @@ describe("the PC's tasks", () => {
     expect(b).toMatchObject({ id: 5, tab: null, lead: null, title: 'Task', agent: null, stage: 'unknown', files: 0 });
     expect(rest).toEqual([]);
     expect(tasks('nonsense')).toEqual([]);
-    expect([alsoBy(a, 'src/a.rs'), alsoBy(a, 'src/b.rs')]).toEqual([['Rename it'], []]);
+    expect([alsoWords(a), alsoWords(b)]).toEqual(['“Rename it” also changed a.rs. Whichever is brought in second may not fit.', '']);
+    const four = { ...a, same: [{ title: 'X', files: ['a', 'b', 'c', 'd'] }, { title: 'Y', files: ['a', 'b'] }, { title: 'Z', files: [] }] };
+    expect(alsoWords(four)).toBe('“X” also changed a, b and 2 more. “Y” also changed a and b. “Z” also changed some of the same files. Whichever is brought in second may not fit.');
+  });
+
+  it('says on its card who has it and how far it is', () => {
+    const say = (stage: string, files = 0, agent = 'codex'): string => cardWords(tasks([{ id: 1, stage, files, agent }])[0]);
+    expect([say('ready', 3), say('ready', 1, 'claude'), say('needs_you'), say('working'), say('failed')]).toEqual(['Codex finished · 3 files', 'Claude finished · 1 file', 'Codex needs you', 'Codex is working on it, in its own copy', 'Codex failed']);
+    expect([say('conflict', 2), say('making', 0, 'other')]).toEqual(["Codex · couldn't be brought in · 2 files", 'Its agent is getting its own copy']);
   });
 
   it('puts what waits for the user first and says it in a line', () => {

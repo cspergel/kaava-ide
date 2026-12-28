@@ -1,7 +1,6 @@
 // Small DOM pieces for Kaava Remote. Nothing here takes HTML from outside: text is always a text node
 // (what a terminal prints is never markup), and the only markup is this file's own icons.
 import { inline, markdown, type Inline, type Row, type Style } from './text';
-import type { Kind, Mark, Tab } from './client';
 import { again, columns, endWords, folderName, lineText, lines, type Command } from './shell';
 import type { Step } from './talk';
 
@@ -33,55 +32,38 @@ export function fill(el: HTMLElement, key: string, children: () => Child[]): boo
 const NS = 'http://www.w3.org/2000/svg';
 function svg(size: number, box: number, body: string, cls = ''): SVGElement {
   const s = document.createElementNS(NS, 'svg');
-  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: `0 0 ${box} ${box}`, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, String(v));
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: `0 0 ${box} ${box}`, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, String(v));
   if (cls) s.setAttribute('class', cls);
   s.innerHTML = body;
   return s;
 }
 const ICONS = {
-  tabs: [20, '<rect x="7" y="3" width="14" height="14" rx="3"/><path d="M3 7v11a3 3 0 0 0 3 3h11"/>'],
-  kaava: [24, '<path d="M2 17l7-10 6 8 7-10"/>'],
-  back: [26, '<path d="M15 4l-8 8 8 8"/>'],
+  find: [22, '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'],
+  back: [24, '<path d="M15 5l-7 7 7 7"/>'],
+  open: [15, '<path d="M6 9l6 6 6-6"/>'],
   plus: [22, '<path d="M12 5v14M5 12h14"/>'],
   x: [22, '<path d="M6 6l12 12M18 6L6 18"/>'],
-  up: [24, '<path d="M12 19V5M5 12l7-7 7 7"/>'],
+  up: [22, '<path d="M12 19V5M6 11l6-6 6 6"/>'],
   down: [18, '<path d="M12 5v14M5 12l7 7 7-7"/>'],
-  dots: [22, '<g fill="currentColor"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></g>'],
-  keys: [25, '<rect x="2.5" y="6" width="19" height="12.5" rx="2.5"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/>'],
-  fold: [16, '<path d="M9 5l7 7-7 7"/>'],
-  gear: [24, '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'],
-  stop: [22, '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor"/>'],
-  term: [22, '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H16"/>'],
-  chat: [22, '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>'],
+  dots: [22, '<g fill="currentColor"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></g>'],
+  fold: [16, '<path d="M9 6l6 6-6 6"/>'],
+  gear: [22, '<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>'],
+  stop: [22, '<rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor"/>'],
+  term: [22, '<path d="M5 7l5 5-5 5M12 18h7"/>'],
+  chat: [22, '<path d="M4 5h16v11H11l-4 4v-4H4z"/>'],
   copy: [18, '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V6a2 2 0 0 1 2-2h8a1.5 1.5 0 0 1 1.5 1.5"/>'],
-  task: [22, '<rect x="3.5" y="8.5" width="12" height="12" rx="3"/><path d="M8.5 5.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2"/><path d="M7 14.5l2 2 3.5-4"/>'],
+  task: [22, '<path d="M5 6h9M5 12h6M5 18h6M14 17l2.5 2.5L21 14"/>'],
+  small: [22, '<path d="M9 4v5H4M15 20v-5h5M4 4l5 5M20 20l-5-5"/>'],
+  clear: [22, '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>'],
+  ok: [22, '<path d="M5 12.5l4.5 4.5L19 7"/>'],
   fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
 } as const;
-export const icon = (k: keyof typeof ICONS): SVGElement => svg(ICONS[k][0], 24, ICONS[k][1]);
-
-/** A state's own shape: never colour alone, and its word is always beside it. */
-const MARKS: Record<Mark, string> = {
-  // The PC's own shapes (kaava-native's cards_ui.rs): a diamond is a failure there, so it is here.
-  need: '<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="2.5" fill="currentColor" stroke="none"/>',
-  work: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>',
-  done: '<path d="M2.5 8.5l3.6 3.7L13.5 4"/>',
-  fail: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor" stroke="none"/>',
-  idle: '<circle cx="8" cy="8" r="5.5"/>',
-};
-export const mark = (m: Mark): SVGElement => svg(16, 16, MARKS[m], `g c-${m}`);
-/** What a quiet tab runs, where its state would say nothing: the program's word is beside it too. */
-const RUNS: Record<Kind, string> = {
-  shell: '<path d="M3 4l4 4-4 4M8.5 12.2H13"/>',
-  claude: '<path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/>',
-  codex: '<path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"/>',
-};
-export const tabMark = (t: Tab): SVGElement => (t.mark === 'idle' && t.alive ? svg(16, 16, RUNS[t.kind], 'g c-quiet') : mark(t.mark));
+export type Icon = keyof typeof ICONS;
+export const icon = (k: Icon): SVGElement => svg(ICONS[k][0], 24, ICONS[k][1]);
 
 const COLORS = ['gold', 'blue', 'teal', 'green', 'violet', 'pink'];
 /** The class of a project's colour on the PC, or of none. */
 const tint = (c: string | null): string => (c !== null && COLORS.includes(c) ? `.p-${c}` : '');
-/** A project's letter on its colour, as in the PC's sidebar. */
-export const tile = (name: string, color: string | null): HTMLElement => h(`span.tile${tint(color)}`, { 'aria-hidden': 'true' }, ([...name.trim()][0] ?? '·').toUpperCase());
 /** The colour alone, beside a project's name; nothing when it has none. */
 export const spot = (color: string | null): HTMLElement | null => (tint(color) ? h(`span.spot${tint(color)}`, { 'aria-hidden': 'true' }) : null);
 
@@ -203,15 +185,15 @@ function inlineEls(parts: Inline[]): Node[] {
   return parts.map((p) => (p.kind === 'code' ? h('code', null, p.text) : p.kind === 'bold' ? h('b', null, p.text) : p.kind === 'link' ? h('a', { href: p.url, 'data-url': p.url }, p.text) : document.createTextNode(p.text)));
 }
 /** Copies `text()` when tapped, and says so. */
-export function copyEl(cls: string, words: string, text: () => string): HTMLElement {
+export function copyEl(cls: string, words: string, text: () => string, name = words || 'Copy'): HTMLElement {
   const label = h('span', null, words);
-  const b = h(`button${cls}`, { type: 'button', 'aria-label': words || 'Copy' }, icon('copy'), words ? label : null);
+  const b = h(`button${cls}`, { type: 'button', 'aria-label': name }, icon('copy'), words ? label : null);
   b.addEventListener('click', () => {
     const say = (w: string): void => {
       b.setAttribute('aria-label', w);
       b.classList.toggle('copied', w === 'Copied');
       if (words) label.textContent = w;
-      setTimeout(() => (b.setAttribute('aria-label', words || 'Copy'), b.classList.remove('copied'), words && (label.textContent = words)), 1600);
+      setTimeout(() => (b.setAttribute('aria-label', name), b.classList.remove('copied'), words && (label.textContent = words)), 1600);
     };
     void (navigator.clipboard?.writeText(text()) ?? Promise.reject(new Error('no clipboard'))).then(() => say('Copied'), () => say("Can't copy"));
   });
@@ -230,7 +212,7 @@ export function answerEl(md: string): HTMLElement {
 /** Changed lines, what went and what came told apart; `@@`: another place in the file. */
 export const diffEl = (path: string, lines: string[]): HTMLElement =>
   h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))));
-export const linesEl = (added: number, removed: number): HTMLElement => h('span.dn', { 'aria-label': `${added} added, ${removed} removed` }, h('i.p', null, `+${added}`), ' ', h('i.m', null, `−${removed}`));
+export const linesEl = (added: number, removed: number): HTMLElement => h('span.dn', { role: 'img', 'aria-label': `${added} added, ${removed} removed` }, added > 0 || removed === 0 ? h('i.p', null, `+${added}`) : null, removed > 0 ? h('i.m', null, `−${removed}`) : null);
 /** What a call printed and changed, once its line is opened. `null`: the PC no longer has it. */
 export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
   if (s === undefined) return h('div.out', null, h('p.rsrc', null, 'Getting it from the PC…'));

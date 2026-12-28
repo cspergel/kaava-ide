@@ -80,6 +80,14 @@ env.KAAVA_CODEX_PATH = path.join(dir, 'codex.exe');
 env.KAAVA_CODEX_HOME = codexHome;
 fs.copyFileSync(path.join(bin, 'kaava-test-fake-codex.exe'), env.KAAVA_CODEX_PATH);
 fs.writeFileSync(`${env.KAAVA_CODEX_PATH}.codex-home`, codexHome);
+// Claude Code's stand-in the same way (no real Claude runs), each prompt a line of its transcript.
+const claudeHome = path.join(dir, 'claude');
+fs.mkdirSync(path.join(claudeHome, 'sessions'), { recursive: true });
+env.KAAVA_CLAUDE_PATH = path.join(dir, 'claude.exe');
+env.KAAVA_CLAUDE_CONFIG_DIR = claudeHome;
+fs.copyFileSync(path.join(bin, 'kaava-test-fake-claude.exe'), env.KAAVA_CLAUDE_PATH);
+fs.writeFileSync(`${env.KAAVA_CLAUDE_PATH}.claude-dir`, claudeHome);
+fs.writeFileSync(`${env.KAAVA_CLAUDE_PATH}.transcript-prompts`, '');
 const exe = path.join(bin, 'kaava-supervisor.exe');
 // A shell started from the phone gets PowerShell's prompt hook, which kaava-native ships beside the programs.
 if (!fs.existsSync(path.join(bin, 'kaava-shell-integration.ps1'))) {
@@ -215,20 +223,39 @@ async function main() {
     if (!shots) return;
     await wait(250);
     // No picture names the PC it was taken on.
-    await ev(`const h = document.querySelector('.hhead h1'); if (h) h.textContent = 'Studio'`);
+    await ev(`const t = [...document.querySelectorAll('.set .li .t')].pop(); if (t) t.firstChild.textContent = 'Studio'`);
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await c('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   };
   const shows = (t) => `document.querySelector('.grid')?.innerText.replace(/\\u00a0/g, ' ').includes(${JSON.stringify(t)})`;
   /** What is under 44 px or over the edge now, in words; '' for nothing. */
-  const audit = () => ev(`const bad = []; for (const e of document.querySelectorAll('#remote button, #remote textarea, #remote input')) { if (!e.offsetParent) continue; const r = e.getBoundingClientRect(); if (r.width < 43.9 || r.height < 43.9) bad.push((e.getAttribute('aria-label') || e.innerText || e.id) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); } const over = document.documentElement.scrollWidth - innerWidth; if (over > 0) bad.push('over the edge by ' + over); return bad.join('; ')`);
-  /** A tab's row in its project, the project opened first when it is folded (nothing goes on in it). */
-  const row = async (name) => {
-    if (!(await ev(`return [...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes(${JSON.stringify(name)}))`))) {
-      await tap('.phead', 'shop');
-      taps -= 1;
-    }
-    return tap('.proj .row', name);
+  const audit = () => ev(`const bad = []; for (const e of document.querySelectorAll('#remote button, #remote textarea, #remote input, #remote summary')) { if (!e.offsetParent || !e.checkVisibility({ contentVisibilityAuto: true })) continue; if (!(e.getAttribute('aria-label') || e.innerText.trim() || e.placeholder)) bad.push('no name: ' + e.className); if (e.id === 'say') continue; const r = e.getBoundingClientRect(); if (r.width < 43.9 || r.height < 43.9) bad.push((e.getAttribute('aria-label') || e.innerText || e.id) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); } const over = document.documentElement.scrollWidth - innerWidth; if (over > 0) bad.push('over the edge by ' + over); return bad.join('; ')`);
+  /** From Home into a project, and there to one of its chats by the list under its name. */
+  const project = async (name = 'shop') => {
+    await until(`${name} on Home`, line(name));
+    await tap('.list .row', name);
   };
+  const row = async (name, of = 'shop') => {
+    await project(of);
+    await until('the project', `document.querySelector('.name')`);
+    if ((await text('.name .sub')) === name) return;
+    await tap('button.name');
+    await tap('.sheet .o', name);
+    await until(name, `document.querySelector('.name .sub')?.innerText === ${JSON.stringify(name)}`);
+  };
+  const toHome = async () => {
+    for (let k = 0; k < 5 && !(await ev(`return !!document.querySelector('.hbody')`)); k += 1) {
+      await tap('.back, .head [aria-label=Back]');
+      await wait(300);
+    }
+    if (!(await ev(`return !!document.querySelector('.hbody')`))) throw new Error(`no way back to Home\n${await text()}`);
+  };
+  /** A line of the + or the ... sheet. */
+  const pick = async (from, words) => {
+    await tap(from);
+    await tap('.sheet .o', words);
+  };
+  /** What a project's row on Home says. */
+  const line = (name) => `[...document.querySelectorAll('.list .row')].find((e) => e.querySelector('.n').innerText === '${name}')?.querySelector('.d').innerText`;
 
   // First run: an iPhone's Safari is told to install first; it may go on without alerts.
   check('safari_is_told_to_install_first', await until('the install step', `document.body.innerText.includes('Put Kaava on your Home Screen first')`));
@@ -250,31 +277,46 @@ async function main() {
 
   // Closed and opened again, it is still paired: its key came back.
   await c('Page.reload');
-  check('still_paired_when_opened_again', await until('home after a reload', `document.querySelector('.hbody')?.innerText.includes('dev server')`));
+  check('still_paired_when_opened_again', await until('home after a reload', `document.querySelector('.hbody')?.innerText.includes('shop')`));
 
   // Home.
-  check('home_has_the_pcs_names', await until('the names', `['shop', 'dev server', 'Checkout form', 'import'].every((x) => document.querySelector('.hbody')?.innerText.includes(x))`));
-  check('what_asks_is_first', await until('Needs you', `document.querySelector('.asks')?.innerText.includes('Checkout form')`));
-  // What asks is a shortcut above; every tab also stays under its project. Nothing else is there twice.
-  const homes = (name) => ev(`const n = (s) => [...document.querySelectorAll(s)].filter((e) => e.innerText.includes(${JSON.stringify(name)})).length; return n('.asks .row') + ',' + n('.proj .row') + ',' + n('.hbody .row')`);
-  const placed = `${await homes('Checkout form')} ${await homes('dev server')}`;
-  check('what_asks_is_above_and_in_its_project_once_each', placed === '1,1,2 0,1,1', placed);
+  check('home_is_a_row_a_project', await until('its row', `document.querySelectorAll('.list .row').length === 1 && document.querySelector('.list .n').innerText === 'shop'`));
+  // A project that asks stands first, whatever the PC's own order.
+  const threeTabs = names.map(([session_id, name]) => ({ session_id, name }));
+  say({ type: 'workspace', projects: [{ id: 'p0', name: 'attic', folder: dir, tabs: [threeTabs[2]] }, { id: 'p1', name: 'shop', folder: work, tabs: threeTabs.slice(0, 2) }] });
+  check('what_asks_is_first', await until('Needs you', `document.querySelectorAll('.list .row').length === 2 && document.querySelector('.list .row').classList.contains('need') && ${line('shop')}?.startsWith('Codex ')`));
+  // Search: a project by its name, a chat by its own.
+  await tap('.seek');
+  check('search_is_ready_in_the_tap', (await ev(`return document.activeElement?.className`)) === 'find');
+  await type('import');
+  check('search_finds_a_chat', await until('the chat', `document.querySelectorAll('.list .row').length === 1 && document.querySelector('.list .row').innerText.includes('attic') && document.querySelector('.list .row').innerText.includes('import')`));
+  await type('zzz');
+  check('search_says_when_there_is_nothing', await until('it said', `document.querySelector('.list').innerText.trim() === 'Nothing found.'`));
+  await tap('.seek');
+  say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: threeTabs }] });
+  await until('the one row', `document.querySelectorAll('.list .row').length === 1`);
   await shot('04-home');
-  // Home is drawn again each second: the list of tabs stays open over it.
-  await tap('.home-actions .btn', 'All tabs');
+  const a0 = await audit();
+  check('targets_and_edges_home', a0 === '', a0);
+  // Home is drawn again each second: a sheet stays open over it.
+  await tap('.new');
   await wait(1600);
-  check('home_keeps_all_tabs_open', await ev(`return document.querySelector('.sheet h2')?.innerText === 'Tabs'`));
+  check('home_keeps_a_sheet_open', await ev(`return document.querySelector('.sheet h2')?.innerText === 'New chat'`));
   await tap('.sheet .ib');
 
   // (a) Answer a question: from Home here, one tap to the tab (as an alert's tap opens it) and one to answer.
   taps = 0;
-  await tap('.asks .row', 'Checkout form');
+  await project();
+  // One agent in it: its own chat, no both.
+  check('a_project_with_one_agent_opens_on_it', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Checkout form' && document.querySelector('.side [data-side=codex]').getAttribute('aria-pressed') === 'true' && document.querySelector('.side [data-side=both]').disabled`));
   check('the_question_is_read', await until('the card', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.qt').innerText.includes('npm install zod@4')`));
+  check('the_question_has_the_message_boxs_place', await ev(`return !document.querySelector('#say').offsetParent && !!document.querySelector('.ask').offsetParent`));
   check('what_would_run_has_its_own_box', await ev(`const b = [...document.querySelectorAll('.qcode')]; return b.length === 1 && b[0].innerText.includes('npm install zod@4') && !b[0].innerText.includes('proceed')`));
   await shot('05-question');
   await wait(600);
   await tap('.ch', "don't ask again");
-  await until('the answer', `document.querySelector('.read').innerText.includes('picked')`, 8000);
+  await until('the answer', `!document.querySelector('.ask')`, 8000);
+  await wait(600);
   check('a_answered_with_the_choice_tapped', fs.existsSync(path.join(work, 'picked.txt')) && fs.readFileSync(path.join(work, 'picked.txt'), 'utf8').trim() === 'npm install zod@4 --save-exact=2', fs.existsSync(path.join(work, 'picked.txt')) ? fs.readFileSync(path.join(work, 'picked.txt'), 'utf8') : 'nothing picked');
   check('a_two_taps', taps === 2, String(taps));
   await shot('06-answered');
@@ -282,9 +324,9 @@ async function main() {
   // (c) A line to the right tab.
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
-  taps = 0;
   await row('dev server');
   await until('its screen', shows('PS shop>'));
+  taps = 1; // its project
   await tap('#say');
   await type('echo (“phone” + "-one")');
   await wait(500); // Send counts only half a second after a tab opens
@@ -327,7 +369,7 @@ async function main() {
 
   // Its size: the phone's, and the PC told; then the PC's again when it is used there.
   heard.length = 0;
-  await tap('.back.opt');
+  await tap('.opt');
   await tap('.opts button', 'Fit phone');
   const sized = await hear((m) => m.type === 'sized' || (m.type === 'error'), 3000).catch(() => null);
   check('the_phone_fits_the_tab', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`), JSON.stringify(sized));
@@ -340,8 +382,8 @@ async function main() {
   say({ type: 'input', session_id: other, data: '$i = 0; while ($true) { $i++; "flood $i " + ("x" * 60) }\r' });
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
-  taps = 0;
   await row('import');
+  taps = 1;
   check('a_flood_is_said', await until('the flood', `document.querySelector('.noteat')?.innerText.includes('Printing fast')`));
   await shot('10-flood');
   await tap('.keys button', 'Ctrl C');
@@ -352,8 +394,9 @@ async function main() {
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
   taps = 0;
-  await tap('.fab');
-  await tap('.kind .btn', 'Shell');
+  await tap('.new');
+  await tap('.seg button', 'Terminal');
+  await tap('.sheet .o', 'In shop');
   check('e_the_box_is_ready_in_the_tap', (await ev(`return document.activeElement?.id`)) === 'say');
   await type('echo from-the-phone');
   check('e_the_tab_started', await until('its prompt', `!document.querySelector('.send').disabled && document.querySelector('.grid').innerText.includes('>')`));
@@ -362,7 +405,7 @@ async function main() {
   await wait(1200);
   await tap('.send');
   check('e_its_command_ran', await until('the output', `document.querySelector('.cmdc.ok .printed')?.innerText.trim() === 'from-the-phone'`));
-  check('e_three_taps', taps === 3, String(taps));
+  check('e_four_taps', taps === 4, String(taps));
   check('e_a_command_is_a_card', (await text('.cmdc .ch1 code')) === 'echo from-the-phone' && !(await ev(`return document.querySelector('.term').offsetParent`)));
   const run = async (line) => {
     await tap('#say');
@@ -408,36 +451,38 @@ async function main() {
   check('h_a_line_can_be_used_again', await until('it in the box', `document.querySelector('#say').value.length > 3`));
   await ev(`const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new Event('input'));`);
   await shot('11-new-shell');
-  await tap('.back.opt');
-  await tap('.btn', 'Close tab');
+  await pick('.opt', 'Close this terminal');
   await tap('.btn.bad', 'Close');
   check('closed_and_back_home', await until('Home', `document.querySelector('.hbody')`));
   await hear((m) => m.type === 'remote_closed');
 
-  // An agent at work, then finished, stands in its section on Home until it is opened; its project keeps it.
+  const tabsOf = (l) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: l.map(([session_id, name]) => ({ session_id, name })) }] });
+  // An agent at work, then finished, is its project's line on Home; the gold dot stays until it is opened.
   const job = await shell("$r = { param($s) [Console]::Write([char]27 + ']7501;state=' + $s + ':app=codex' + [char]7) }; & $r working; [void][Console]::ReadKey($true); & $r idle; Start-Sleep 600");
   say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: [...names, [job, 'Night job']].map(([session_id, name]) => ({ session_id, name })) }] });
-  const inPart = (part) => `[...document.querySelectorAll('.${part} .row')].some((e) => e.innerText.includes('Night job'))`;
-  check('home_lists_what_works', await until('it under Working', `${inPart('running')} && !${inPart('fresh')}`));
+  const dot = `!!document.querySelector('.list .row.unread .dot')`;
+  check('home_lists_what_works', await until('it working', `${line('shop')} === 'Codex is working…' && !${dot}`));
   await shot('11d-working');
   say({ type: 'input', session_id: job, data: 'x' });
-  check('home_lists_what_finished', await until('it under Finished', `${inPart('fresh')} && !${inPart('running')}`));
+  check('home_lists_what_finished', await until('it finished', `${line('shop')} === 'Codex is done' && ${dot}`));
   await shot('11e-finished');
-  await tap('.fresh .row', 'Night job');
-  await until('its tab', `document.querySelector('.title .n')?.innerText.includes('Night job')`);
+  await project();
+  check('opened_it_is_what_home_told_of', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Night job'`));
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
-  await row('dev server');
-  await tap('.back');
-  await until('Home', `document.querySelector('.hbody')`);
-  check('once_opened_it_is_only_in_its_project', await until('it gone from Finished', `!${inPart('fresh')} && ${inPart('proj')}`));
+  check('once_opened_the_dot_is_gone', await until('no dot', `!${dot}`));
+  // One that failed is said on the row too, in words.
+  const bad = await shell('exit 3');
+  tabsOf([...names, [job, 'Night job'], [bad, 'Broken build']]);
+  check('home_says_what_failed', await until('the failure', `${line('shop')} === 'Broken build failed with code 3' && document.querySelector('.list .row').classList.contains('fail')`));
+  await shot('11f-failed');
+  say({ type: 'kill', session_id: bad });
 
   // A PC's shell seen as cards is never narrowed, even when tabs always fit the phone; its terminal is.
   const setSize = async (words) => {
-    await tap('.hhead .ib');
+    await tap('[aria-label=Settings]');
     await tap('.opts button', words);
-    await tap('.back');
-    await until('Home', `document.querySelector('.hbody')`);
+    await toHome();
   };
   await setSize('Fit phone');
   const hooked = await shell(`. ([scriptblock]::Create([IO.File]::ReadAllText('${path.join(bin, 'kaava-shell-integration.ps1')}')))`);
@@ -451,7 +496,7 @@ async function main() {
   await wait(2000);
   const width = () => heard.filter((m) => m.type === 'sized' && m.session_id === hooked && m.phone).map((m) => m.cols).join();
   check('h_a_shell_seen_as_cards_keeps_the_pcs_width', width() === '', width());
-  await tap('.swap');
+  await pick('.add', 'Show the terminal');
   check('h_its_terminal_fits_when_asked_for', await until('the phone width', `!document.querySelector('.pill.l') && document.querySelector('.grid').getBoundingClientRect().width <= 390`) && width() !== '', width());
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
@@ -461,14 +506,13 @@ async function main() {
   // (g) An agent's tab opened from its project is its conversation, live: what was said, what it did.
   say({ type: 'spawn_agent', agent: 'codex', cwd: work, cols: 120, rows: 30 });
   const agentTab = (await hear((m) => m.type === 'spawned')).session.session_id;
-  const tabsNow = (l) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: l.map(([session_id, name]) => ({ session_id, name })) }] });
+  const tabsNow = tabsOf;
   tabsNow([...names, [agentTab, 'Lint fixes']]);
-  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Lint fixes')) || document.querySelector('.hbody').innerText.includes('4 tabs')`);
   await wait(1500);
   say({ type: 'input', session_id: agentTab, data: 'prompt fix the lint\r' });
   await row('Lint fixes');
   check('g_an_agents_tab_opens_as_a_chat', await until('the chat', `document.querySelector('.bit.you')?.innerText.includes('fix the lint') && !document.querySelector('.grid')?.offsetParent`));
-  check('g_its_head_says_which_agent', await until('Codex in its head', `document.querySelector('.title .d')?.innerText.startsWith('Codex · ')`));
+  check('g_its_head_says_which_agent', await until('Codex in its head', `document.querySelector('.name .sub').innerText === 'Lint fixes' && document.querySelector('.side [data-side=codex]').getAttribute('aria-pressed') === 'true' && document.querySelector('#say').placeholder === 'Message Codex'`));
   const rollout = fs.readdirSync(codexHome, { recursive: true }).map(String).find((f) => f.endsWith('.jsonl'));
   const add = (type, payload) => fs.appendFileSync(path.join(codexHome, rollout), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);
   add('response_item', { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cargo clippy\ncargo test' }), call_id: 'c1' });
@@ -484,9 +528,17 @@ async function main() {
   await tap('.calls .call:last-child summary');
   check('g_an_edit_shows_what_went_and_came', await until('the change', `document.querySelector('.diff .m')?.innerText.includes('let x = 1;') && document.querySelector('.diff .p')?.innerText.includes('let _x = 1;')`));
   add('event_msg', { type: 'task_complete', last_agent_message: 'Two warnings are **gone**.' });
-  check('g_quick_replies_wait_under_a_finished_answer', await until('the replies', `document.querySelector('.quick')?.offsetParent && document.querySelector('.quick').innerText.includes('Continue')`));
+  await until('it at rest', `document.querySelector('.cpa') || !document.querySelector('.now')`);
+  for (const [w, hgt] of [[320, 568], [375, 667], [430, 932], [844, 390], [390, 797]]) {
+    await metrics(w, hgt);
+    await wait(700);
+    const a = await audit();
+    check(`targets_and_edges_chat_${w}`, a === '', a);
+  }
+  await tap('.add');
+  check('g_quick_replies_wait_behind_the_plus', await until('the replies', `document.querySelector('.sheet .quick')?.offsetParent && document.querySelector('.quick').innerText.includes('Continue')`));
   const sends = await ev(`return [...document.querySelectorAll('.quick button')].map((e) => [e.innerText, e.getAttribute('aria-label'), !!e.querySelector('svg')].join('|')).join()`);
-  check('g_a_quick_reply_says_whether_it_sends', sends === 'Yes|Send Yes now|true,Continue|Send Continue now|true,/compact|Insert /compact into draft|false,/clear|Insert /clear into draft|false', sends);
+  check('g_a_quick_reply_says_that_it_sends', sends === 'Yes|Send Yes to Codex now|true,Continue|Send Continue to Codex now|true', sends);
   for (const [w, hgt] of [[320, 568], [375, 667], [430, 932], [844, 390], [390, 797]]) {
     await metrics(w, hgt);
     await wait(700);
@@ -494,11 +546,19 @@ async function main() {
     check(`targets_and_edges_replies_${w}`, a === '', a);
     await shot(`11a-replies-${w}`);
   }
-  await tap('.title');
-  check('g_the_title_opens_the_tabs_and_says_so', (await ev(`return !!document.querySelector('.title .n svg') && document.querySelector('.title').getAttribute('aria-label').startsWith('Switch tabs, current tab Lint fixes, ')`)) && (await until('the tabs', `document.querySelector('.sheet h2')?.innerText === 'Tabs'`)));
   await tap('.sheet .ib');
-  await tap('.quick button', '/clear');
-  check('g_a_command_is_written_not_sent', (await until('it written', `document.querySelector('#say').value === '/clear' && !document.querySelector('.quick').offsetParent`)) && !(await text()).includes('Sent'));
+  await tap('button.name');
+  check('g_the_name_opens_the_chats_and_says_so', (await ev(`return !!document.querySelector('.name b svg') && document.querySelector('.name').getAttribute('aria-label') === 'shop, Lint fixes. All chats'`)) && (await until('the chats', `document.querySelector('.sheet h2')?.innerText.trim() === 'Chats in shop'`)));
+  const subOf = (n) => `[...document.querySelectorAll('.sheet .o')].find((e) => e.innerText.includes('${n}'))?.querySelector('small')?.innerText`;
+  check('g_each_chat_says_whose_it_is_and_a_terminal_that_it_is_one', await until('whose', `/^Codex/.test(${subOf('Lint fixes')}) && ${subOf('dev server')} === 'Terminal'`));
+  check('g_the_one_shown_is_marked', (await text('.sheet [aria-current=true]')).startsWith('Lint fixes'));
+  await shot('11c-chats');
+  await tap('.sheet .ib');
+  await pick('.add', 'Clear the conversation');
+  check('g_a_command_is_written_not_sent', (await until('it written', `document.querySelector('#say').value === '/clear' && !document.querySelector('.sheet')`)) && !(await text()).includes('Sent'));
+  await tap('.add');
+  check('g_no_quick_reply_over_what_is_written', await ev(`return !!document.querySelector('.sheet') && !document.querySelector('.quick')`));
+  await tap('.sheet .ib');
   await ev(`(() => { const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new Event('input')); })()`);
   await tap('#say');
   await type('prompt and the docs');
@@ -506,25 +566,21 @@ async function main() {
   await tap('.send');
   check('g_what_you_send_joins_the_chat', await until('the message', `[...document.querySelectorAll('.bit.you')].some((e) => e.innerText.includes('and the docs'))`));
   await shot('11b-chat');
-  await tap('[data-seg=screen]');
-  check('g_the_terminal_is_one_tap_away', await until('its screen', shows('fake-codex prompt')));
+  await pick('.add', 'Show the terminal');
+  check('g_the_terminal_is_behind_the_plus', await until('its screen', shows('fake-codex prompt')));
   await tap('.back');
-  await until('Home', `document.querySelector('.hbody')`);
-  if (!(await ev(`return !!document.querySelector('.proj.open')`))) await tap('.phead', 'shop');
-  const tagOf = (n) => `[...document.querySelectorAll('.proj .row')].find((e) => e.innerText.includes('${n}'))?.querySelector('.tag')?.innerText`;
-  check('g_its_row_is_tagged_codex_and_a_shells_is_not', (await until('its tag', `${tagOf('Lint fixes')} === 'Codex'`)) && (await ev(`return [...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('dev server')) && ${tagOf('dev server')} === undefined`)));
-  await shot('11c-tags');
+  check('g_back_from_it_is_the_chat', await until('the chat', `document.querySelector('.bit.you')?.offsetParent && document.querySelector('.name .sub').innerText === 'Lint fixes'`));
+  await toHome();
   say({ type: 'kill', session_id: agentTab });
   tabsNow(names);
-  await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Lint fixes'))`);
+  await wait(800);
 
   // (i) An Enter the agent lost goes again by itself, and the text is taken once.
   const forgetful = await shell('.\\drop.ps1');
   tabsNow([...names, [forgetful, 'Forgetful']]);
-  await until('its row', `[...document.querySelectorAll('.proj .row')].some((e) => e.innerText.includes('Forgetful')) || document.querySelector('.hbody').innerText.includes('4 tabs')`);
   await wait(1500);
   await row('Forgetful');
-  await until('its text box', `document.querySelector('#say')?.placeholder.includes('Forgetful')`);
+  await until('its text box', `document.querySelector('#say')?.placeholder === 'Message Codex'`);
   await tap('#say');
   await type('look at the checkout form');
   await wait(500);
@@ -537,7 +593,108 @@ async function main() {
   await until('Home', `document.querySelector('.hbody')`);
   say({ type: 'kill', session_id: forgetful });
   tabsNow(names);
-  await until('its row gone', `![...document.querySelectorAll('.row')].some((e) => e.innerText.includes('Forgetful'))`);
+  await wait(800);
+
+  // (k) Claude and Codex in one project, told as one.
+  heard.length = 0;
+  const spawnAgent = async (agent) => {
+    say({ type: 'spawn_agent', agent, cwd: work, cols: 120, rows: 30 });
+    return (await hear((m) => m.type === 'spawned')).session.session_id;
+  };
+  const claudeTab = await spawnAgent('claude');
+  const codexTab = await spawnAgent('codex');
+  const two_ = (tabs) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }, { id: 'p3', name: 'website', folder: work, tabs }] });
+  two_([{ session_id: claudeTab, name: 'Pricing page' }, { session_id: codexTab, name: 'Second look' }]);
+  await wait(2000);
+  // One to each, and their answers the other way round: the order they came in, not one chat after the other.
+  say({ type: 'input', session_id: claudeTab, data: 'read the prices\r' });
+  await wait(700);
+  say({ type: 'input', session_id: codexTab, data: 'prompt check the footer\r' });
+  await wait(700);
+  const newest = (root) => path.join(root, fs.readdirSync(root, { recursive: true }).map(String).filter((f) => f.endsWith('.jsonl')).sort((x, y) => fs.statSync(path.join(root, y)).mtimeMs - fs.statSync(path.join(root, x)).mtimeMs)[0]);
+  const [claudeLog, codexLog] = [newest(path.join(claudeHome, 'projects')), newest(codexHome)];
+  const codexSays = (type, payload) => fs.appendFileSync(codexLog, `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type, ...payload } })}\n`);
+  const claudeSays = (words) => fs.appendFileSync(claudeLog, `${JSON.stringify({ type: 'assistant', uuid: `a${Date.now()}`, sessionId: path.basename(claudeLog, '.jsonl'), timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: words }] } })}\n`);
+  codexSays('agent_message', { message: 'The footer is fine.' });
+  await wait(300);
+  claudeSays('The yearly price is hidden.');
+  await project('website');
+  check('k_a_project_with_both_opens_together', await until('both', `document.querySelector('.side [data-side=both]')?.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('.bit').length >= 4`));
+  const told = () => ev(`return [...document.querySelectorAll('.chat .bit:not(.now)')].map((e) => (e.querySelector('.bub, .md, p') ?? e).innerText.replace(/^You:\\s*/, '').trim() + (e.querySelector('small') ? ' > ' + e.querySelector('small').innerText : '') + (e.querySelector('.who') ? ' < ' + e.querySelector('.who').innerText : '')).join('; ')`);
+  const inOrder = await told();
+  check('k_told_in_the_order_it_happened_each_named', inOrder === 'read the prices > To Claude; check the footer > To Codex; The footer is fine. < Codex; The yearly price is hidden. < Claude', inOrder);
+  await shot('26-together');
+  for (const [w, hgt] of [[320, 568], [844, 390], [390, 797]]) {
+    await metrics(w, hgt);
+    await wait(500);
+    const a = await audit();
+    check(`targets_and_edges_together_${w}`, a === '', a);
+  }
+  // To both: each session gets it, and it stands there once.
+  const claudeHas = (words) => fs.readFileSync(claudeLog, 'utf8').split('\n').filter((l) => l.includes('"type":"user"') && l.includes(words)).length;
+  const sendIt = async (words) => {
+    await tap('#say');
+    await type(words);
+    await wait(500);
+    await tap('.send');
+  };
+  check('k_it_says_whom_it_goes_to', (await text('.to')).trim() === 'To both' && (await ev(`return document.querySelector('#say').placeholder`)) === 'Message both');
+  await sendIt('is the total right');
+  for (let k = 0; k < 60 && claudeHas('is the total right') === 0; k += 1) await wait(100);
+  codexSays('user_message', { message: 'is the total right' });
+  await wait(1500);
+  const mine = `[...document.querySelectorAll('.bit.you')].filter((e) => e.innerText.includes('is the total right'))`;
+  check('k_sent_to_both_it_is_shown_once', (await until('it once', `${mine}.length === 1 && ${mine}[0].querySelector('small').innerText === 'To both'`)) && claudeHas('is the total right') === 1, await told());
+  await pick('.add', "Show Codex's terminal");
+  check('k_codex_has_it_too', await until('it on its screen', shows('is the total right')), await text('.grid'));
+  await tap('.back');
+  check('k_back_from_its_terminal_is_both', await until('both', `document.querySelector('.side [data-side=both]')?.getAttribute('aria-pressed') === 'true' && ${mine}.length === 1`));
+  // Two lines: Claude takes them whole, this Codex would run each. The one that has it is never sent it again.
+  await tap('#say');
+  await ev(`const b = document.querySelector('#say'); b.value = 'first line\\nsecond line'; b.dispatchEvent(new Event('input'))`);
+  await wait(500);
+  await tap('.send');
+  check('k_one_of_two_failing_says_which', await until('the note', `document.querySelector('.noteat')?.innerText.startsWith("Claude has it. Codex doesn't: it would run each line by itself")`), await text('.noteat'));
+  check('k_the_text_stays_for_that_one_only', (await ev(`return document.querySelector('#say').value`)) === 'first line\nsecond line' && (await text('.to')).trim() === 'To Codex');
+  await shot('27-one-of-two');
+  await ev(`const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new Event('input'))`);
+  await tap('.noteat button', 'OK');
+  // To one of them: the other hears nothing.
+  await tap('.to');
+  await tap('.sheet .o', 'Claude');
+  await sendIt('only you');
+  await wait(1500);
+  check('k_to_one_it_goes_to_that_one', claudeHas('only you') === 1 && (await until('its name', `[...document.querySelectorAll('.bit.you')].some((e) => e.innerText.includes('only you') && e.querySelector('small').innerText.startsWith('To Claude'))`)));
+  await pick('.add', "Show Codex's terminal");
+  await until('its screen', shows('is the total right'));
+  check('k_and_not_to_the_other', !(await ev(`return ${shows('only you')}`)));
+  await tap('.back');
+  await tap('.side button', 'Claude');
+  check('k_the_switch_shows_one_alone', await until('Claude alone', `document.querySelector('.name .sub').innerText === 'Pricing page' && !document.querySelector('.who') && !document.querySelector('.chat').innerText.includes('footer') && document.querySelector('#say').placeholder === 'Message Claude'`));
+  await toHome();
+
+  // Both ask at once: one question is shown, the other is said and one tap away.
+  const askTab = await shell('.\\ask.ps1 "npm run build"');
+  two_([{ session_id: claudeTab, name: 'Pricing page' }, { session_id: askTab, name: 'Build' }]);
+  say({ type: 'input', session_id: claudeTab, data: 'waiting\r' });
+  await until('it asking', `${line('website')}?.includes('+1') || document.querySelector('.list .row.need')`);
+  await wait(1500);
+  await project('website');
+  check('k_two_questions_one_shown', await until('one and the word', `document.querySelectorAll('.ask').length === 1 && /^(Claude|Codex) is asking too\\. Show it$/.test(document.querySelector('.second')?.innerText)`));
+  await shot('28-two-questions');
+  if ((await text('.second')).startsWith('Codex')) await tap('.second');
+  check('k_codexs_question_has_its_own_choices', await until('its choices', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.ask h2').innerText.startsWith('Codex') && document.querySelector('.qt').innerText.includes('npm run build') && document.querySelector('.second').innerText.startsWith('Claude')`));
+  await tap('.second');
+  check('k_the_other_is_one_tap_away', await until("Claude's", `document.querySelector('.ask h2').innerText.startsWith('Claude') && document.querySelectorAll('.ch').length === 0 && document.querySelector('.second').innerText.startsWith('Codex')`));
+  await tap('.second');
+  await until('its choices', `document.querySelectorAll('.ch').length === 3`);
+  await wait(700);
+  await tap('.ch', 'Yes, proceed');
+  check('k_the_answer_goes_to_the_one_shown', (await until("Claude's left", `document.querySelector('.ask h2')?.innerText.startsWith('Claude') && !document.querySelector('.second')`)) && fs.readFileSync(path.join(work, 'picked.txt'), 'utf8').includes('npm run build=1'));
+  await toHome();
+  for (const id of [claudeTab, codexTab, askTab]) say({ type: 'kill', session_id: id });
+  tabsNow(names);
+  await wait(800);
 
   // (j) Tasks: real copies in a real repository, two stand-ins for Codex at work in them; this script is
   // the PC's window, which tells how each stands and opens the ones the phone gives.
@@ -569,19 +726,16 @@ async function main() {
   const window_ = (tasks, gives = ['codex', 'claude']) =>
     say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }, { id: 'p2', name: 'clock', folder: repo, tabs: [{ session_id: lead, name: 'Clock face', gives }, ...tasks.filter((t) => t.session_id).map((t) => ({ session_id: t.session_id, name: t.title }))] }], tasks });
   window_(list);
-  check('j_home_says_how_the_tasks_stand', await until('the tasks', `document.querySelector('.tasksrow')?.innerText.replace(/\\s+/g, ' ').includes('2 tasks 1 ready · 1 working')`));
-  await shot('17-home-tasks');
   taps = 0;
-  await tap('.tasksrow .row');
-  const rowsNow = async () => (await text('.tbody .card .row')).replace(/\s+/g, ' ');
-  check('j_each_has_its_title_agent_state_and_tab', await until('the list', `document.querySelectorAll('.tbody .row').length === 2`) && /^Show seconds on the clock Ready to look at · Codex · from Clock face .*\+2 −1.*Read the time zone Working · Codex · from Clock face$/.test(await rowsNow()), await rowsNow());
-  check('j_the_same_files_are_said_in_the_list', (await rowsNow()).includes('Same files as “Read the time zone”'), await rowsNow());
-  await shot('18-tasks');
-  await tap('.tbody .row', 'Show seconds');
-  check('j_what_it_changed_is_read_from_its_copy', await until('its files', `document.querySelectorAll('.tfile').length === 2 && document.querySelector('.tbody').innerText.includes('2 files changed')`));
+  await project('clock');
+  const cardsNow = async () => (await text('.go')).replace(/\s+/g, ' ');
+  check('j_a_leads_chat_has_its_tasks_as_cards', (await until('the cards', `document.querySelectorAll('.go').length === 2 && document.querySelector('.name .sub').innerText === 'Clock face'`)) && (await cardsNow()) === 'Show seconds on the clock Codex finished · 2 files Read the time zone Codex is working on it, in its own copy', await cardsNow());
+  await shot('17-lead-chat');
+  await tap('.go', 'Show seconds');
+  check('j_what_it_changed_is_read_from_its_copy', await until('its files', `document.querySelectorAll('.tfile').length === 2 && document.querySelector('.tbody h2').textContent === '2 files changed'`));
   check('j_two_taps', taps === 2, String(taps));
-  check('j_the_file_both_changed_says_so', await ev(`const f = [...document.querySelectorAll('.tfile')]; const of = (n) => f.find((e) => e.innerText.includes(n)).innerText; return of('time.rs').includes('Also changed by “Read the time zone”') && !of('seconds.rs').includes('Also')`));
-  check('j_the_pc_keeps_the_rest', await ev(`return document.querySelector('.tbody').innerText.includes('use Kaava on the PC') && ![...document.querySelectorAll('button')].some((e) => /bring|remove/i.test(e.innerText))`));
+  check('j_the_file_both_changed_says_so', await ev(`const f = [...document.querySelectorAll('.tfile')]; const of = (n) => f.find((e) => e.innerText.includes(n)).innerText; return !!of('time.rs') && !!of('seconds.rs') && document.querySelector('.warn').innerText.startsWith('“Read the time zone” also changed time.rs.')`));
+  check('j_the_pc_keeps_the_rest', await ev(`return document.querySelector('.foot').innerText === 'Bring this into your folder at the PC.' && ![...document.querySelectorAll('button')].some((e) => /bring|remove/i.test(e.innerText))`));
   await shot('19-task');
   await tap('.tfile summary', 'time.rs');
   check('j_a_file_opens_to_its_lines', await until('its lines', `document.querySelector('.diff .m')?.innerText.includes('0') && document.querySelector('.diff .p')?.innerText.includes('1000')`));
@@ -593,15 +747,25 @@ async function main() {
     const a = await audit();
     check(`targets_and_edges_task_${w}x${hgt}`, a === '', a);
   }
-  await tap('.home-actions .btn', 'Open its chat');
-  check('j_its_chat_is_one_tap_away', await until('its chat', `document.querySelector('.title .n')?.innerText.includes('Show seconds') && document.querySelector('.tstrip')?.innerText.includes('Ready to look at · 2 files')`));
+  await tap('.sum button', 'Open its chat');
+  check('j_its_chat_is_one_tap_away', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Show seconds on the clock' && document.querySelector('.go')?.innerText.replace(/\\s+/g, ' ') === 'What this task changed Codex finished · 2 files'`));
   await shot('21-task-chat');
   await tap('.back');
   check('j_back_is_the_task_as_it_was', await until('the task', `document.querySelectorAll('.tfile').length === 2 && document.querySelector('.tfile[open] .diff')`));
-  await tap('.back');
-  await until('the list', `document.querySelectorAll('.tbody .row').length === 2`);
+  await tap('.head .ib');
+  await until('the chat', `document.querySelectorAll('.go').length === 2`);
+  // All of the project's tasks, in a list of their own.
+  await tap('.opt');
+  check('j_more_says_how_the_tasks_stand', await until('the line', `[...document.querySelectorAll('.sheet .o')].some((e) => e.innerText.replace(/\\s+/g, ' ') === 'The 2 tasks here 1 ready · 1 working')`));
+  await tap('.sheet .o', 'The 2 tasks here');
+  const rowsNow = async () => (await text('.tbody .trow')).replace(/\s+/g, ' ');
+  check('j_each_has_its_title_agent_state_and_tab', await until('the list', `document.querySelectorAll('.tbody .row').length === 2`) && /^Show seconds on the clock \+2 −1 Ready to look at · Codex · from Clock face .*Read the time zone Working · Codex · from Clock face$/.test(await rowsNow()), await rowsNow());
+  check('j_the_same_files_are_said_in_the_list', (await rowsNow()).includes('Same files as “Read the time zone”'), await rowsNow());
+  await shot('18-tasks');
+  const at = await audit();
+  check('targets_and_edges_tasks', at === '', at);
   await tap('.tbody .row .n', 'Read the time zone');
-  check('j_one_at_work_opens_as_its_chat', await until('its chat', `document.querySelector('.title .n')?.innerText.includes('Read the time zone') && document.querySelector('#say')`));
+  check('j_one_at_work_opens_as_its_chat', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Read the time zone' && document.querySelector('#say')`));
   // It ends its turn; what stands on the page follows.
   await tap('.back');
   list[1] = { ...list[1], stage: 'needs_you' };
@@ -610,14 +774,14 @@ async function main() {
 
   // Given from the phone: the window opens it, and it is in the list.
   heard.length = 0;
-  await tap('.home-actions .btn', 'Give a task');
+  await tap('.foot .btn', 'Give a task');
   check('j_give_waits_for_words', await until('the sheet', `document.querySelector('#gift')`) && (await ev(`return document.querySelector('.sheet .btn.gold').disabled`)));
   await tap('#gift');
   await type('--help me');
   check('j_a_flag_is_no_task', (await ev(`return document.querySelector('.sheet .btn.gold').disabled`)) && (await text('.gnote')).includes('dash'));
   await ev(`const b = document.querySelector('#gift'); b.value = ''; b.dispatchEvent(new Event('input'))`);
   await type('Round the corners of the clock');
-  await tap('.sheet .opts button', 'Claude');
+  await tap('.sheet .seg button', 'Claude');
   // The keyboard takes the lower part of the screen: all that is needed is still in sight.
   for (const [w, hgt, kb] of [[375, 667, 375], [390, 844, 500], [390, 797, 797]]) {
     await metrics(w, hgt);
@@ -626,11 +790,11 @@ async function main() {
     await metrics(w, kb);
     await wait(500);
     const a = await audit();
-    const seenAll = await ev(`return ['#gift', '.sheet .opts', '.sheet .btn.gold'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })`);
+    const seenAll = await ev(`return ['#gift', '.sheet .seg', '.sheet .btn.gold'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })`);
     check(`targets_and_edges_give_${w}x${kb}`, a === '' && seenAll, `${a} all in sight: ${seenAll}`);
     if (kb < hgt) await shot(`22-give-keyboard-${w}x${hgt}`);
   }
-  await tap('.sheet .btn.gold', 'Give the task');
+  await tap('.sheet .btn.gold', 'Start');
   const asked = await hear((m) => m.type === 'task_asked');
   check('j_the_window_is_asked_for_just_that', asked.session_id === lead && asked.agent === 'claude' && asked.text === 'Round the corners of the clock', JSON.stringify(asked));
   check('j_it_says_it_is_being_given', (await text('.sheet .btn.gold')) === 'Giving it…');
@@ -643,13 +807,13 @@ async function main() {
   await shot('23-given');
 
   // No answer: said in ten seconds, the words kept, and the same task when it is given again.
-  await tap('.home-actions .btn', 'Give a task');
+  await tap('.foot .btn', 'Give a task');
   await tap('#gift');
   await type('Add an alarm');
-  await tap('.sheet .btn.gold', 'Give the task');
+  await tap('.sheet .btn.gold', 'Start');
   const lost = await hear((m) => m.type === 'task_asked');
   check('j_no_answer_is_said', await until('the doubt', `document.querySelector('.gnote')?.innerText.includes('has not answered') && document.querySelector('#gift').value === 'Add an alarm'`, 13000));
-  await tap('.sheet .btn.gold', 'Give the task');
+  await tap('.sheet .btn.gold', 'Start');
   await wait(800);
   check('j_given_again_it_is_still_one', !heard.some((m) => m.type === 'task_asked'));
   say({ type: 'task_taken', ask: lost.ask, task: null });
@@ -659,7 +823,7 @@ async function main() {
   pc.close();
   check('j_the_closed_window_is_said', await until('it said', `document.querySelector('.gnote')?.innerText.includes('window is closed') && document.querySelector('.sheet .btn.gold').disabled`));
   await tap('.sheet .ib');
-  check('j_and_no_task_can_be_given', await ev(`return document.querySelector('.tnote').innerText.includes('window is closed') && document.querySelector('.home-actions .btn').disabled`));
+  check('j_and_no_task_can_be_given', await ev(`return document.querySelector('.tnote').innerText.includes('window is closed') && document.querySelector('.foot .btn').disabled`));
   await shot('24-window-closed');
   await tap('.tbody .row', 'Show seconds');
   check('j_but_what_changed_is_still_read', await until('its files', `document.querySelectorAll('.tfile').length === 2`));
@@ -669,31 +833,27 @@ async function main() {
   // A copy taken away on the PC.
   window_(list.slice(1));
   check('j_a_task_removed_on_the_pc_is_said', await until('it gone', `document.querySelector('.tbody')?.innerText.includes('no longer open on the PC') && !document.querySelector('.tnote')`));
-  await tap('.back');
+  await tap('.head .ib');
   await until('the list', `document.querySelectorAll('.tbody .row').length === 2`);
-  await tap('.back');
-  await until('Home', `document.querySelector('.hbody')`);
+  await tap('.head .ib');
 
   // From the lead's own chat: its tasks, and one more.
-  await tap('.home-actions .btn', 'All tabs');
-  await tap('.sheet .row', 'Clock face');
-  check('j_a_leads_chat_says_its_tasks', await until('the strip', `document.querySelector('.tstrip')?.innerText.includes('2 tasks · 1 needs you · 1 working')`));
+  check('j_the_cards_follow_the_pc', (await until('the cards', `document.querySelectorAll('.go').length === 2 && document.querySelector('.go').innerText.includes('Codex needs you')`)) && (await cardsNow()).includes('Round the corners'), await cardsNow());
   await shot('25-lead-chat');
-  await tap('.back.opt');
-  await tap('.sheet .btn', 'Give a task');
+  await pick('.add', 'Give a task');
   check('j_a_task_from_this_tab', await until('the sheet', `document.querySelector('.gfrom')?.innerText === 'From Clock face, in its own copy of clock.'`));
   window_([2, 3, 4, 5, 6, 7].map((n) => ({ id: 70 + n, lead, title: `Part ${n}`, agent: 'codex', stage: 'working' })), []);
   check('j_six_is_the_most_and_said', await until('the most', `document.querySelector('.gnote')?.innerText.includes('6 tasks open') && document.querySelector('.sheet .btn.gold').disabled`));
   await tap('.sheet .ib');
-  await tap('.tstrip');
+  check('j_many_tasks_are_one_card', (await until('the card', `document.querySelectorAll('.go').length === 1`)) && (await cardsNow()) === '6 tasks 6 working', await cardsNow());
+  await tap('.go');
   await until('its tasks', `document.querySelectorAll('.tbody .row').length === 6`);
-  await tap('.back');
-  check('j_back_is_the_chat_it_was_opened_from', await until('the chat', `document.querySelector('.title .n')?.innerText.includes('Clock face') && document.querySelector('#say')`));
-  await tap('.back');
-  await until('Home', `document.querySelector('.hbody')`);
+  await tap('.head .ib');
+  check('j_back_is_the_chat_it_was_opened_from', await until('the chat', `document.querySelector('.name .sub')?.innerText === 'Clock face' && document.querySelector('#say')`));
+  await toHome();
   for (const id of [lead, one.session, two.session]) say({ type: 'kill', session_id: id });
   tabsNow(names);
-  await until('the tasks gone', `!document.querySelector('.tasksrow')`);
+  await until('the project gone', `!${line('clock')}`);
 
   // (f) The connection drops mid-typing: the text stays, nothing is sent by itself, then Send works.
   await row('dev server');
@@ -722,7 +882,7 @@ async function main() {
   check('a_new_version_waits_for_your_text', await ev(`return window.oldPage === true && document.querySelector('#say').value === 'half a tho'`));
   await ev(`document.activeElement?.blur(); const b = document.querySelector('#say'); b.value = ''; b.dispatchEvent(new InputEvent('input'))`);
   say({ type: 'input', session_id: plainTab, data: 'echo newer\r' });
-  check('then_it_loads_and_comes_back_to_the_tab', await until('the tab again', `!window.oldPage && document.querySelector('.title .n')?.innerText === 'dev server' && ${shows('newer')}`, 20000));
+  check('then_it_loads_and_comes_back_to_the_tab', await until('the tab again', `!window.oldPage && document.querySelector('.name .sub')?.innerText === 'dev server' && ${shows('newer')}`, 20000));
 
   // The question changes under the finger: nothing is answered.
   say({ type: 'input', session_id: plainTab, data: '.\\ask.ps1 "rm -r build"\r' });
@@ -737,7 +897,10 @@ async function main() {
     check(`targets_and_edges_question_${name}`, a === '', a);
     await shot(`13-question-${name}`);
   }
-  await tap('.plain', 'Use terminal keys');
+  check('a_terminal_that_became_an_agents_is_a_chat', await ev(`return document.querySelector('.side [data-side=codex]').getAttribute('aria-pressed') === 'true'`));
+  await pick('.opt', 'Show the terminal');
+  await tap('.keys .all');
+  await wait(500);
   for (const [w, hgt, name] of [[375, 667, 'small'], [844, 390, 'sideways'], [390, 797, 'usual']]) {
     await metrics(w, hgt);
     await wait(700);
@@ -748,10 +911,10 @@ async function main() {
   check('send_is_off_while_it_asks', await ev(`return document.querySelector('.send').disabled`));
   check('the_pause_is_said', (await text('.noteat')).replace(/\s+/g, ' ') === 'Enter selects the highlighted answer. Message sending is paused. Show choices', await text('.noteat'));
   await tap('.noteat button', 'Show choices');
+  check('show_choices_is_the_question_again', await until('the card', `document.querySelectorAll('.ch').length === 3 && document.querySelector('.ask').offsetParent`));
   await wait(700);
-  await tap('.back');
-  await until('Home', `document.querySelector('.hbody')`);
-  await tap('.hhead .ib');
+  await toHome();
+  await tap('[aria-label=Settings]');
   await until('Settings', `document.body.innerText.includes('Ask for a PIN')`);
   const a = await audit();
   check('targets_and_edges_settings', a === '', a);

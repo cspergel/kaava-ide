@@ -167,6 +167,28 @@ export const stageMark = (t: Task): Mark => {
       return 'idle';
   }
 };
+/** A task on its card in the chat: who, and how far. */
+export function cardWords(t: Task): string {
+  const who = t.agent === 'claude' ? 'Claude' : t.agent === 'codex' ? 'Codex' : 'Its agent';
+  const files = t.files === 0 ? '' : ` · ${t.files === 1 ? '1 file' : `${t.files} files`}`;
+  switch (t.stage) {
+    case 'making':
+      return `${who} is getting its own copy`;
+    case 'working':
+      return `${who} is working on it, in its own copy`;
+    case 'needs_you':
+      return `${who} needs you`;
+    case 'ready':
+    case 'rested':
+      return `${who} finished${files}`;
+    case 'nothing':
+      return `${who} finished, nothing changed`;
+    case 'failed':
+      return `${who} failed`;
+    default:
+      return `${who} · ${WORDS[t.stage].replace(/^./, (x) => x.toLowerCase())}${files}`;
+  }
+}
 /** More than its state says, in a sentence; '' when there is none. */
 export function stageMore(t: Task): string {
   switch (t.stage) {
@@ -194,8 +216,16 @@ export function summary(all: Task[]): string {
     [part(n('needs_you'), 'needs you', 'need you'), part(n('failed', 'gone'), 'failed'), part(n('conflict'), "couldn't be brought in"), part(n('ready'), 'ready'), part(n('making', 'working', 'counting', 'bringing'), 'working'), part(n('not_begun'), 'not started'), part(n('nothing', 'rested', 'brought_in', 'unknown'), 'finished')].filter(Boolean).join(' · ')
   );
 }
-/** The tasks that changed `path` too. */
-export const alsoBy = (t: Task, path: string): string[] => t.same.filter((s) => s.files.includes(path)).map((s) => s.title);
+/** Which other tasks changed which of the same files; '' for none. */
+export function alsoWords(t: Task): string {
+  const files = (all: string[]): string => {
+    const n = all.map((f) => f.slice(f.lastIndexOf('/') + 1));
+    if (n.length === 0) return 'some of the same files';
+    if (n.length > 3) return `${n.slice(0, 2).join(', ')} and ${n.length - 2} more`;
+    return n.length === 1 ? n[0] : `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
+  };
+  return t.same.length === 0 ? '' : `${t.same.map((s) => `“${s.title}” also changed ${files(s.files)}.`).join(' ')} Whichever is brought in second may not fit.`;
+}
 
 /** Why `text` can't be a task, or null: the PC's own rule. */
 export function notATask(text: string): string | null {

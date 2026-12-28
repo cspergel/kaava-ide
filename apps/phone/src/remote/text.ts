@@ -82,6 +82,8 @@ export function boxHolds(rows: Row[], text: string): number {
   return want !== '' && ((want.length < 8 ? own === want : own.includes(want)) || /\[Pasted (text|content)\b/i.test(own)) ? at : -1;
 }
 
+/** A choice as its button says it, without the key that takes it at the PC: "Yes, proceed (y)". */
+export const choiceWords = (t: string): string => t.replace(/\s+\((?:[a-z]|esc|enter|tab)\)$/i, '');
 export interface Choice {
   text: string;
   /** Dimmed words under it. */

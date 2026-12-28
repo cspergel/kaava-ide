@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import recorded from './recorded.json';
-import { gist, inline, joinRows, markdown, plain, readMenu, rowText, type Row, type Run } from './text';
+import { choiceWords, gist, inline, joinRows, markdown, plain, readMenu, rowText, type Row, type Run } from './text';
 
 const row = (text: string, o: { dim?: boolean; wrapped?: boolean } = {}): Row => {
   const col = Math.max(0, text.search(/\S/));
@@ -36,6 +36,10 @@ const CODEX = `
 
   Press enter to confirm or esc to cancel
 `;
+
+it("a choice is said without the key that takes it at the PC, and with everything else", () => {
+  expect(['Yes, proceed (y)', 'No, and tell it more (esc)', 'Yes, all edits (this session)', '(y)'].map(choiceWords)).toEqual(['Yes, proceed', 'No, and tell it more', 'Yes, all edits (this session)', '(y)']);
+});
 
 describe('a question on the screen', () => {
   it("is the program's own words and its numbered choices, for Claude and Codex alike", () => {
