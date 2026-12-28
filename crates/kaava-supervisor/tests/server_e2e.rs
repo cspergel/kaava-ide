@@ -521,7 +521,8 @@ async fn spawn_answers_come_in_the_order_the_spawns_were_sent() {
 /// Found 2026-12-15 (FEATURE_SPAWN_REQ): a spawn sent inside `request` is answered by `answer` with
 /// the same id, its `spawned` or its refusal (by its start: no such folder; or by the reader before
 /// any start: a Claude tab with a command), so the client never needs the order; a spawn sent
-/// alone is answered as before, unwrapped; a request inside a request is refused, and so is the
+/// alone is answered as before, unwrapped, and neither waits for the other (2026-12-28: the answers
+/// came in the order sent, so a copy being made held back every tab opened after it); a request inside a request is refused, and so is the
 /// bridge role's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_requests_spawn_is_answered_with_its_id() {
@@ -543,7 +544,8 @@ async fn a_requests_spawn_is_answered_with_its_id() {
     // One alone, after them: unwrapped.
     c.send(&shell(dir(3))).await;
     let mut answers: Vec<(u64, Result<String, String>)> = Vec::new();
-    while answers.len() < sent.len() {
+    let mut alone = None;
+    while answers.len() < sent.len() || alone.is_none() {
         match c.expect(|m| matches!(m, ServerMsg::Answer { .. } | ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await {
             ServerMsg::Answer { req, msg } => answers.push((
                 req,
@@ -553,13 +555,15 @@ async fn a_requests_spawn_is_answered_with_its_id() {
                     other => panic!("answer {req}: {other:?}"),
                 },
             )),
-            other => panic!("before the requests' answers: {other:?}"),
+            ServerMsg::Spawned { session } if alone.is_none() => alone = Some(session),
+            other => panic!("neither an id's answer nor the lone spawn's: {other:?}"),
         }
     }
-    let ServerMsg::Spawned { session: alone } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Answer { .. } | ServerMsg::Error { .. })).await else { panic!("the spawn sent alone is answered unwrapped") };
-    assert_eq!(alone.cwd, Some(dir(3)));
+    assert_eq!(alone.unwrap().cwd, Some(dir(3)), "the spawn sent alone is answered unwrapped");
     let by = |req: u64| answers.iter().find(|(r, _)| *r == req).map(|(_, a)| a.clone()).unwrap();
-    assert_eq!(answers.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [40, 7, 12, 99], "each once, in the order sent");
+    let mut ids: Vec<u64> = answers.iter().map(|(r, _)| *r).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [7, 12, 40, 99], "each once");
     assert_eq!(by(40), Ok(dir(0)));
     assert!(by(7).is_err_and(|e| e.contains("does not exist")), "{:?}", by(7));
     assert!(by(12).is_err_and(|e| e.contains("a command is for a shell tab only")), "{:?}", by(12));

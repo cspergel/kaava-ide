@@ -17,6 +17,7 @@
 //!   aside as `state.db.corrupt-<Unix ms>` (with its `-wal` and `-shm`), and a new one is created.
 //!   Any other failure (busy, locked, an I/O error, a file that cannot be opened) sets nothing
 //!   aside: the open fails, the supervisor runs with nothing saved, and the file is kept as it is.
+//!   What can still be read of a set-aside file comes into the new one ([`super::salvage`]).
 //!   Set-aside files are deleted once what they hold is [`policy::CORRUPT_KEEP`] old (by their last
 //!   write, not the set-aside), and by Clear all.
 //!
@@ -128,6 +129,8 @@ pub struct Opened {
     pub quick_checked: bool,
     /// Where a damaged file was set aside.
     pub set_aside: Option<PathBuf>,
+    /// How many sessions were still read from it ([`super::salvage`]).
+    pub salvaged: usize,
 }
 
 /// The open database: one connection, used by one thread, and the day keys it seals with.
@@ -191,6 +194,19 @@ impl Db {
         }
         let creating = user_version(&conn)? == 0 && table_count(&conn)? == 0;
         apply_pragmas(&conn, creating)?;
+        // What the damaged file still says of the tabs comes along, read at its own schema version. A
+        // rescue that fails leaves the new file empty, as it was.
+        let old = opened.set_aside.as_deref().filter(|_| creating).and_then(|p| Some((p, super::salvage::version(p)?)));
+        if let Some((from, v)) = old.filter(|(_, v)| (1..=steps.len() as u32).contains(v)) {
+            migrate(&mut conn, &steps[..v as usize])?;
+            match super::salvage::take(from, &mut conn) {
+                Ok(n) => {
+                    opened.salvaged = n;
+                    eprintln!("state.db: {n} sessions were read from the damaged file");
+                }
+                Err(e) => eprintln!("state.db: nothing could be read from the damaged file: {e:#}"),
+            }
+        }
         opened.migrated_from = migrate(&mut conn, steps)?;
         opened.version = user_version(&conn)?;
         opened.created = creating;
@@ -544,6 +560,54 @@ mod tests {
         let filler: u32 = db.conn().query_row("SELECT count(*) FROM sqlite_master WHERE name = 'filler'", [], |r| r.get(0)).unwrap();
         assert_eq!(filler, 0, "the new file starts empty");
         assert_eq!(pragma::<String>(&mut db, "quick_check"), "ok");
+    }
+
+    /// One bad page (a saved screen's, or the sessions' own) used to lose every tab with it.
+    #[test]
+    fn a_damaged_file_gives_back_its_tabs_and_layout() {
+        use super::super::records;
+        let uuid = |n: usize| format!("0b6f2c1e-8d1a-4c3e-9f00-{n:012}");
+        for hurt in ["snapshots", "sessions"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut db, _) = open(dir.path());
+            let tabs: Vec<_> = (0..60).map(|n| kaava_ipc::TabRecord { position: n as u32, session_key: uuid(n), project: Some(format!(r"C:\p{}", n % 3)) }).collect();
+            for n in 0..60 {
+                let new = records::NewSession { uuid: uuid(n), run_id: "r".into(), program: kaava_ipc::Program::Shell, cwd: format!(r"C:\p{}\{}", n % 3, "x".repeat(300)), cols: 80, rows: 24, cmdline: "x".into() };
+                records::session_spawned(&mut db, &new).unwrap();
+                let noise: Vec<u8> = (0..9000u32).map(|i| (i.wrapping_mul(2654435761).wrapping_add(n as u32) >> 11) as u8 % 95 + 32).collect();
+                let snap = super::super::snapshots::Snapshot { stream: noise, cols: 80, rows: 24, stream_offset: 14, kitty_flags: 0, alt_screen: false, width_table: 1 };
+                super::super::snapshots::store(&mut db, &uuid(n), &snap).unwrap();
+            }
+            let layout = serde_json::json!({ "v": 1, "projects": ["C:\\p0", "C:\\p1"] });
+            records::save_layout(&mut db, "native", &tabs, &layout).unwrap();
+            records::set_setting(&mut db, "restore_mode", "tabs").unwrap();
+            let (page, size): (i64, i64) = (db.conn().query_row("SELECT pageno FROM dbstat WHERE name = ?1 AND pagetype = 'leaf' ORDER BY pageno LIMIT 1 OFFSET 2", [hurt], |r| r.get(0)).unwrap(), pragma(&mut db, "page_size"));
+            drop(db);
+            let path = dir.path().join(FILE);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let at = ((page - 1) * size) as usize;
+            bytes[at..at + size as usize].fill(0xa5);
+            std::fs::write(&path, &bytes).unwrap();
+
+            let (mut db, opened) = open(dir.path());
+            assert!(opened.set_aside.is_some() && opened.created, "{hurt}: {opened:?}");
+            assert_eq!(std::fs::read(opened.set_aside.as_ref().unwrap()).unwrap(), bytes, "the damaged file is only read");
+            let st = records::load_state(&mut db, "native").unwrap();
+            assert_eq!(st.layout, Some(layout), "{hurt}");
+            assert_eq!(st.restore_mode, kaava_ipc::RestoreMode::Tabs);
+            assert_eq!(st.tabs.len(), opened.salvaged);
+            // Of the sessions, all but the bad page's.
+            assert!(if hurt == "sessions" { (40..60).contains(&st.tabs.len()) } else { st.tabs.len() == 60 }, "{hurt}: {}", st.tabs.len());
+            assert!(st.tabs.iter().all(|t| t.project.is_some()));
+            records::settle_at_open(&mut db).unwrap();
+            let back = records::restorable(&mut db).unwrap();
+            assert_eq!(back.len(), st.tabs.len());
+            // Their screens open, under their own keys.
+            let screens = back.iter().filter(|r| matches!(super::super::snapshots::load(&mut db, &r.uuid), Ok(Some(_)))).count();
+            assert!(screens > 40, "{hurt}: {screens}");
+            assert_eq!(pragma::<String>(&mut db, "integrity_check"), "ok");
+            assert_eq!(db.conn().prepare("PRAGMA foreign_key_check").unwrap().query_map([], |_| Ok(())).unwrap().count(), 0);
+        }
     }
 
     #[test]

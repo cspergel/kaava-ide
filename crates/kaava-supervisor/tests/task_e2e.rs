@@ -311,3 +311,52 @@ async fn claude_takes_a_task_too_and_what_doesnt_start_leaves_nothing() {
     c.close().await;
     w.stop(child).await;
 }
+
+/// 2026-12-28: what a stopped supervisor left half made is gone at the next start; and that the saved
+/// state can't be written (SQLite's own "disk is full" here) is told to a window that saves, and at once to
+/// one that comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_clears_a_half_made_copy_and_a_full_disk_is_told() {
+    use kaava_supervisor::{server, session::SessionManager, state::Store, task_copy};
+    let w = World::new();
+    let r = Repo::new(&[("a.txt", b"a\n")]);
+    let made = task_copy::make(&w.state, &r.path, "Half").unwrap().task;
+    let own = r.git_dir().join("worktrees").join(Path::new(&made.copy).file_name().unwrap());
+    for f in ["kaava-task.json", "kaava-task.again.json"] {
+        std::fs::remove_file(own.join(f)).unwrap();
+    }
+    let mark = serde_json::json!({ "copy": made.copy, "from": made.from, "branch": made.branch, "commit": r.git(&["rev-parse", "HEAD"]).trim() });
+    std::fs::write(w.state.join("copies").join(".making-1.json"), mark.to_string()).unwrap();
+
+    let store = std::sync::Arc::new(Store::open(&w.state).unwrap());
+    let manager = std::sync::Arc::new(SessionManager::new(1 << 20).with_store(std::sync::Arc::clone(&store)).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(server::serve_with(listener, "tok".into(), manager, std::sync::Arc::default(), server::ServerConfig::default()));
+    let window = async || {
+        let mut c = Client::connect_raw(port).await;
+        c.send(&ClientMsg::Hello { token: "tok".into(), role: None }).await;
+        c.send(&ClientMsg::LoadState { client: "native".into() }).await;
+        c
+    };
+    let told = |m: &ServerMsg| matches!(m, ServerMsg::State { .. } | ServerMsg::Saving { .. });
+    let full = ServerMsg::Saving { trouble: Some(kaava_ipc::SaveTrouble::DiskFull) };
+    let mut c = window().await;
+    assert!(matches!(c.expect(told).await, ServerMsg::State { .. }), "all is well at first");
+    let deadline = Instant::now() + START;
+    while Path::new(&made.copy).exists() {
+        assert!(Instant::now() < deadline, "the copy half made is still there");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pages = |n: u32| store.exec(move |db| Ok(db.conn().execute_batch(&format!("PRAGMA max_page_count = {n};"))?)).unwrap();
+    let save = ClientMsg::SaveLayout { client: "native".into(), tabs: Vec::new(), layout: serde_json::json!({ "v": "w".repeat(60_000) }) };
+    pages(1);
+    c.send(&save).await;
+    assert_eq!(c.expect(told).await, full);
+    let mut late = window().await;
+    assert_eq!(late.expect(told).await, full, "before its saved tabs");
+    pages(100_000);
+    c.send(&save).await;
+    assert_eq!(c.expect(told).await, ServerMsg::Saving { trouble: None });
+    server.abort();
+}

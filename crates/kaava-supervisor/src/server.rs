@@ -695,6 +695,15 @@ pub async fn serve_with(
     let desk = crate::desk::Desk::default();
     desk.pin.lock().unwrap().load(kept_pin);
     desk.log.lock().unwrap().load(manager.store().and_then(|store| store.exec(crate::phone_log::load).ok()).unwrap_or_default());
+    // A supervisor killed as it made a task's copy left it half made.
+    if manager.store().is_some() {
+        let manager = Arc::clone(&manager);
+        tokio::task::spawn_blocking(move || {
+            if let Ok(d) = data_dir(&manager) {
+                crate::task_copy::clean(&d);
+            }
+        });
+    }
     let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), desk, toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
@@ -952,7 +961,8 @@ struct Conn {
 /// 2026-12-15: after a restart every project's shell came back in another project). The work
 /// itself still runs at once.
 /// A spawn sent inside a `request` (FEATURE_SPAWN_REQ) is answered with its id, so the client
-/// matches exactly; the order is kept for every client.
+/// matches exactly: it waits for no other, and none waits for it (found 2026-12-28: a new terminal
+/// stayed empty for up to [`TURN_WAIT`] while a task's copy of a large project was made).
 #[derive(Default)]
 struct InOrder {
     last: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -964,6 +974,9 @@ impl InOrder {
     /// The next spawn's place in line.
     fn turn(&mut self) -> Turn {
         let (done, next) = tokio::sync::oneshot::channel();
+        if self.req.is_some() {
+            return Turn { before: None, done, req: self.req };
+        }
         Turn { before: self.last.replace(next), done, req: self.req }
     }
 }
@@ -1242,13 +1255,21 @@ impl Conn {
                     turn.send(&backlog, msgs).await;
                 });
             }
-            ClientMsg::TaskLook { copy, diff } => self.task_reply(move |manager| {
-                let looked = data_dir(manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, diff));
-                match looked {
-                    Ok(changes) => ServerMsg::TaskLooked { copy, changes: Some(Box::new(changes)), why: None, gone: false },
-                    Err(n) => ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone },
-                }
-            }),
+            ClientMsg::TaskLook { copy, diff } => {
+                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                tokio::task::spawn_blocking(move || {
+                    let looked = data_dir(&manager).map_err(|e| crate::task_copy::Not::from(format!("{e:#}"))).and_then(|d| crate::task_copy::look(&d, &copy, diff).map(|c| (d, c)));
+                    match looked {
+                        Ok((d, changes)) => {
+                            backlog.send(ServerMsg::TaskLooked { copy: copy.clone(), changes: Some(Box::new(changes)), why: None, gone: false });
+                            if let Some((files, more)) = crate::task_copy::ignored(&d, &copy) {
+                                backlog.send(ServerMsg::TaskIgnored { copy, files, more });
+                            }
+                        }
+                        Err(n) => _ = backlog.send(ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone }),
+                    }
+                });
+            }
             ClientMsg::TaskBring { copy, tree } => self.task_reply(move |manager| {
                 let brought = match data_dir(manager) {
                     Ok(d) => crate::task_copy::bring(&d, &copy, &tree),
@@ -1833,6 +1854,9 @@ impl Conn {
                 let store = Arc::clone(manager.store().ok_or_else(|| anyhow!("nothing is saved: the state database is not open"))?);
                 self.state_client = true;
                 self.client = Some(client.clone());
+                if self.role.is_none() && client.starts_with("native") {
+                    store.saving().watch(&self.backlog);
+                }
                 // A desktop (not the bridge): told of each start from the phone, to make its tab.
                 if self.role.is_none() {
                     self.shared.starts.desktop(&self.backlog);
@@ -1865,7 +1889,10 @@ impl Conn {
             ClientMsg::SaveLayout { client, tabs, layout } => {
                 records::check_client(&client)?;
                 records::check_layout(&tabs, &layout)?;
-                self.store()?.submit(move |db| log_failure("the layout", records::save_layout(db, &client, &tabs, &layout)));
+                if self.role.is_none() && client.starts_with("native") {
+                    self.store()?.saving().watch(&self.backlog);
+                }
+                self.store()?.save("the layout", move |db| records::save_layout(db, &client, &tabs, &layout));
                 // Project binders: the tabs moved this run keep their binder in their new rows.
                 if let Some(b) = &self.shared.binders {
                     b.tabs_saved();
@@ -3042,6 +3069,29 @@ mod tests {
     use crate::session::{Chunk, Event};
     use kaava_ipc::{Program, SessionInfo, decode_output, encode_output};
     use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// Found 2026-12-28: a spawn sent with its id waits for none before it, and none waits for it;
+    /// those without one keep their order.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_with_its_id_waits_for_no_other() {
+        let backlog = Backlog::new(1 << 20, 1 << 16);
+        let error = |m: &str| [ServerMsg::Error { message: m.into() }];
+        let mut line = InOrder { req: Some(1), ..InOrder::default() };
+        let slow = line.turn();
+        line.req = Some(2);
+        let at = tokio::time::Instant::now();
+        line.turn().send(&backlog, error("second")).await;
+        line.req = None;
+        let (old, older) = (line.turn(), line.turn());
+        old.send(&backlog, error("old")).await;
+        assert_eq!(at.elapsed(), Duration::ZERO, "held back by a copy still being made");
+        slow.send(&backlog, error("first")).await;
+        older.send(&backlog, error("older")).await;
+        // Without an id: in order, as ever.
+        let (before, after) = (line.turn(), line.turn());
+        assert!(tokio::time::timeout(Duration::from_secs(1), after.send(&backlog, error("too soon"))).await.is_err());
+        drop(before);
+    }
 
     /// Frames as (session, payload) for output, or the JSON text for control messages.
     fn shown(ms: Vec<Message>) -> Vec<String> {

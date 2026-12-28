@@ -27,7 +27,9 @@ pub mod project_models;
 pub mod redact;
 pub mod records;
 pub mod restore;
+pub(crate) mod salvage;
 pub mod saver;
+pub mod saving;
 pub mod seal;
 pub mod secrets;
 pub mod snapshots;
@@ -71,6 +73,7 @@ pub struct Store {
     closed: AtomicBool,
     thread: Option<JoinHandle<()>>,
     opened: Opened,
+    saving: Arc<saving::Saving>,
 }
 
 impl Store {
@@ -128,7 +131,7 @@ impl Store {
             }
         })?;
         match ready_rx.recv() {
-            Ok(Ok(opened)) => Ok(Self { tx: Some(tx), closed: AtomicBool::new(false), thread: Some(thread), opened }),
+            Ok(Ok(opened)) => Ok(Self { tx: Some(tx), closed: AtomicBool::new(false), thread: Some(thread), opened, saving: Arc::default() }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -172,6 +175,18 @@ impl Store {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Box::new(f));
         }
+    }
+
+    /// As [`Self::submit`], for what must be written: a failure is logged, and the windows hear of one
+    /// that is the disk's ([`saving`]). `what`: in the log's words.
+    pub fn save(&self, what: &'static str, f: impl FnOnce(&mut Db) -> Result<()> + Send + 'static) {
+        let saving = Arc::clone(&self.saving);
+        self.submit(move |db| saving.note(what, &f(db)));
+    }
+
+    /// Whether what is saved can be written.
+    pub fn saving(&self) -> &saving::Saving {
+        &self.saving
     }
 
     /// A graceful stop: the work already handed over is done, the file is marked clean (the next

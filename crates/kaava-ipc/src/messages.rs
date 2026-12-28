@@ -1347,6 +1347,17 @@ pub const FEATURE_WORKTREE: &str = "worktree";
 /// (the `agent_hooks` setting) or off.
 pub const FEATURE_HOOKS: &str = "hooks";
 
+/// Why what a client saves can't be written ([`ServerMsg::Saving`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveTrouble {
+    DiskFull,
+    ReadOnly,
+    /// The disk or the file reported an error; or a value this build doesn't know.
+    #[serde(other)]
+    Failed,
+}
+
 /// In [`ServerMsg::Welcome`]'s `features` (found 2026-12-15): the supervisor understands
 /// [`ClientMsg::Request`] and answers it with [`ServerMsg::Answer`].
 pub const FEATURE_SPAWN_REQ: &str = "spawn_req";
@@ -1534,6 +1545,16 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         gone: bool,
     },
+    /// After a [`ServerMsg::TaskLooked`] with its changes, when it could be told soon: the files git
+    /// ignores that were made in the copy, which are not brought in and go with it (`files`: some, a
+    /// folder's name for all in it, `/` at its end; `more`: how many beyond). Not what builds make.
+    TaskIgnored {
+        copy: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+    },
     /// The reply to [`ClientMsg::TaskBring`].
     TaskBrought { copy: String, brought: crate::TaskBrought },
     /// The reply to [`ClientMsg::TaskRemove`]: `why`: it is still there; `unbrought`: because it holds
@@ -1544,6 +1565,12 @@ pub enum ServerMsg {
         why: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         unbrought: bool,
+    },
+    /// To a `native` client that loaded or saved its state (found 2026-12-28): what it saves can't be
+    /// written now, and why; absent: it can again. Said when that changes, and at once if it is so.
+    Saving {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<SaveTrouble>,
     },
     /// The reply to [`ClientMsg::LoadState`]: the client's saved window (absent if none), its tabs
     /// in order (each names a session in the `sessions` list this connection now gets), its layout
