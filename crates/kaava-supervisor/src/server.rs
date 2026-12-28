@@ -949,7 +949,8 @@ struct Conn {
 /// 2026-12-15: after a restart every project's shell came back in another project). The work
 /// itself still runs at once.
 /// A spawn sent inside a `request` (FEATURE_SPAWN_REQ) is answered with its id, so the client
-/// matches exactly; the order is kept for every client.
+/// matches exactly: it waits for no other, and none waits for it (found 2026-12-28: a new terminal
+/// stayed empty for up to [`TURN_WAIT`] while a task's copy of a large project was made).
 #[derive(Default)]
 struct InOrder {
     last: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -961,6 +962,9 @@ impl InOrder {
     /// The next spawn's place in line.
     fn turn(&mut self) -> Turn {
         let (done, next) = tokio::sync::oneshot::channel();
+        if self.req.is_some() {
+            return Turn { before: None, done, req: self.req };
+        }
         Turn { before: self.last.replace(next), done, req: self.req }
     }
 }
@@ -2972,6 +2976,29 @@ mod tests {
     use crate::session::{Chunk, Event};
     use kaava_ipc::{Program, SessionInfo, decode_output, encode_output};
     use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// Found 2026-12-28: a spawn sent with its id waits for none before it, and none waits for it;
+    /// those without one keep their order.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_with_its_id_waits_for_no_other() {
+        let backlog = Backlog::new(1 << 20, 1 << 16);
+        let error = |m: &str| [ServerMsg::Error { message: m.into() }];
+        let mut line = InOrder { req: Some(1), ..InOrder::default() };
+        let slow = line.turn();
+        line.req = Some(2);
+        let at = tokio::time::Instant::now();
+        line.turn().send(&backlog, error("second")).await;
+        line.req = None;
+        let (old, older) = (line.turn(), line.turn());
+        old.send(&backlog, error("old")).await;
+        assert_eq!(at.elapsed(), Duration::ZERO, "held back by a copy still being made");
+        slow.send(&backlog, error("first")).await;
+        older.send(&backlog, error("older")).await;
+        // Without an id: in order, as ever.
+        let (before, after) = (line.turn(), line.turn());
+        assert!(tokio::time::timeout(Duration::from_secs(1), after.send(&backlog, error("too soon"))).await.is_err());
+        drop(before);
+    }
 
     /// Frames as (session, payload) for output, or the JSON text for control messages.
     fn shown(ms: Vec<Message>) -> Vec<String> {
