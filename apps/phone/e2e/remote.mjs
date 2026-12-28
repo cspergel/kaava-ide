@@ -249,7 +249,10 @@ async function main() {
   // Home.
   check('home_has_the_pcs_names', await until('the names', `['shop', 'dev server', 'Checkout form', 'import'].every((x) => document.querySelector('.hbody')?.innerText.includes(x))`));
   check('what_asks_is_first', await until('Needs you', `document.querySelector('.asks')?.innerText.includes('Checkout form')`));
-  check('each_tab_is_there_once', await ev(`return [...document.querySelectorAll('.hbody .row')].filter((e) => e.innerText.includes('Checkout form')).length === 1`));
+  // What asks is a shortcut above; every tab also stays under its project. Nothing else is there twice.
+  const homes = (name) => ev(`const n = (s) => [...document.querySelectorAll(s)].filter((e) => e.innerText.includes(${JSON.stringify(name)})).length; return n('.asks .row') + ',' + n('.proj .row') + ',' + n('.hbody .row')`);
+  const placed = `${await homes('Checkout form')} ${await homes('dev server')}`;
+  check('what_asks_is_above_and_in_its_project_once_each', placed === '1,1,2 0,1,1', placed);
   await shot('04-home');
 
   // (a) Answer a question: from Home here, one tap to the tab (as an alert's tap opens it) and one to answer.
@@ -399,6 +402,24 @@ async function main() {
   await tap('.btn.bad', 'Close');
   check('closed_and_back_home', await until('Home', `document.querySelector('.hbody')`));
   await hear((m) => m.type === 'remote_closed');
+
+  // An agent at work, then finished, stands in its section on Home until it is opened; its project keeps it.
+  const job = await shell("$r = { param($s) [Console]::Write([char]27 + ']7501;state=' + $s + ':app=codex' + [char]7) }; & $r working; [void][Console]::ReadKey($true); & $r idle; Start-Sleep 600");
+  say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: [...names, [job, 'Night job']].map(([session_id, name]) => ({ session_id, name })) }] });
+  const inPart = (part) => `[...document.querySelectorAll('.${part} .row')].some((e) => e.innerText.includes('Night job'))`;
+  check('home_lists_what_works', await until('it under Working', `${inPart('running')} && !${inPart('fresh')}`));
+  await shot('11d-working');
+  say({ type: 'input', session_id: job, data: 'x' });
+  check('home_lists_what_finished', await until('it under Finished', `${inPart('fresh')} && !${inPart('running')}`));
+  await shot('11e-finished');
+  await tap('.fresh .row', 'Night job');
+  await until('its tab', `document.querySelector('.title .n')?.innerText.includes('Night job')`);
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  await row('dev server');
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  check('once_opened_it_is_only_in_its_project', await until('it gone from Finished', `!${inPart('fresh')} && ${inPart('proj')}`));
 
   // A PC's shell seen as cards is never narrowed, even when tabs always fit the phone; its terminal is.
   const setSize = async (words) => {

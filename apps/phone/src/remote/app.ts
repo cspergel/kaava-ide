@@ -7,7 +7,7 @@ import { alertsOff, alertsOn, alertsPossible } from './alerts';
 import { pairViews } from './pair';
 import { isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
 import { promptLine, type Shell } from './shell';
-import { bits, callMore, callWords, sumWords, type Bit, type Call } from './talk';
+import { bits, callMore, callWords, sumWords, type Bit, type Call, type Step } from './talk';
 import type { Link } from '../channel/run';
 
 export interface Env {
@@ -132,7 +132,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   function place(): void {
     const t = toastAt.firstElementChild as HTMLElement | null;
     if (!t) return;
-    const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .fab')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
+    const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .home-actions')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
     t.style.bottom = `${over ? app.getBoundingClientRect().bottom - over.getBoundingClientRect().top + 10 : 24}px`;
   }
   c.onSay = (w) => say(w, /^Sent: /.test(w) && c.needs().some((t) => t.id !== tabId) ? ['Next question', () => open(c.needs().find((t) => t.id !== tabId)!.id)] : undefined);
@@ -156,8 +156,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const toTab = (t: Tab, cls: string, current: boolean, ...inside: HTMLElement[]): HTMLElement => h(`button.row${cls}`, { type: 'button', 'aria-current': current && 'true', onclick: () => (shut(), open(t.id)) }, tabMark(t), ...inside);
   /** Two lines, where tabs of several projects stand together. */
   const tabRow = (t: Tab, current = false): HTMLElement => toTab(t, '', current, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), `${t.project} · ${saying(t)}`)), h('span.w', null, when(t)));
-  /** A finished one says what it answered; its heading has said that it finished. */
-  const doneRow = (t: Tab): HTMLElement => toTab(t, '', false, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), t.mark === 'done' ? `${t.project} · ${PROGRAM[t.kind]}` : `${t.project} · ${saying(t)}`), t.gist ? h('span.gist', null, t.gist) : null), h('span.w', null, when(t)));
+  /** The section heading already describes activity. Keep the project and program together. */
+  const activityRow = (t: Tab): HTMLElement => toTab(t, '', false, h('span.t', null, h('span.n', null, t.name), h('span.d', null, spot(t.color), t.mark === 'done' || t.mark === 'work' ? `${t.project} · ${PROGRAM[t.kind]}` : `${t.project} · ${saying(t)}`), t.gist ? h('span.gist', null, t.gist) : null), h('span.w', null, when(t)));
   /** One line, under its project: which agent it runs is a tag by its name; a quiet tab has no state to say. */
   const lineRow = (t: Tab): HTMLElement => {
     const quiet = t.alive && t.mark === 'idle';
@@ -176,10 +176,13 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     let body = view.querySelector<HTMLElement>('.hbody');
     if (!body) {
       view.replaceChildren(
-        h('header.hhead', null, h('h1'), h('span.link', { role: 'img' }), h('button.ib', { type: 'button', 'aria-label': 'Settings', onclick: () => push({ v: 'settings' }) }, icon('gear'))),
+        h('header.hhead', null, icon('kaava'), h('h1'), h('span.link', { role: 'img' }), h('button.ib', { type: 'button', 'aria-label': 'Settings', onclick: () => push({ v: 'settings' }) }, icon('gear'))),
         h('div.off'),
         (body = h('main.scroll.hbody')),
-        h('button.fab', { type: 'button', 'aria-label': 'New tab', onclick: () => show('new') }, icon('plus')),
+        h('div.home-actions', null,
+          h('button.btn', { type: 'button', onclick: () => show('tabs') }, icon('tabs'), 'All tabs'),
+          h('button.btn.gold.fab', { type: 'button', 'aria-label': 'New tab', onclick: () => show('new') }, icon('plus'), 'New tab'),
+        ),
       );
     }
     const q = (s: string): HTMLElement => view.querySelector<HTMLElement>(s)!;
@@ -190,23 +193,29 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     const projects = c.projects();
     const needs = c.needs();
-    const fresh = c.tabs().filter((t) => t.unseen);
-    const key = JSON.stringify([projects, needs, fresh, c.live, folds, Math.floor(Date.now() / 60_000)]);
+    const tabs = projects.flatMap((p) => p.groups.flatMap((g) => g.tabs));
+    const working = tabs.filter((t) => t.mark === 'work');
+    const failures = tabs.filter((t) => t.unseen && t.mark === 'fail');
+    const fresh = tabs.filter((t) => t.unseen && t.mark === 'done');
+    const key = JSON.stringify([projects, c.live, folds, Math.floor(Date.now() / 60_000)]);
     body.classList.toggle('old', c.conn !== 'live');
     fill(body, key, () => {
       const out: HTMLElement[] = [];
-      if (needs.length > 0) out.push(h('h2.sec', null, 'Needs you'), h('div.asks', null, ...needs.map((t) => tabRow(t))));
-      if (fresh.length > 0) out.push(h('h2.sec', null, 'Finished'), h('div.card.fresh', null, ...fresh.map(doneRow)));
-      // Each tab is on Home once: what waits above is not listed again under its project.
-      const above = new Set([...needs, ...fresh].map((t) => t.id));
-      if (out.length > 0 && projects.length > 0) out.push(h('h2.sec', null, 'Projects'));
+      const heading = (name: string, count: number) => h('h2.sec', null, name, h('span.total', null, String(count)));
+      if (needs.length > 0) out.push(heading('Needs you', needs.length), h('div.asks', null, ...needs.map((t) => tabRow(t))));
+      if (failures.length) out.push(heading('Failed', failures.length), h('div.card.failures', null, ...failures.map(activityRow)));
+      if (working.length > 0) out.push(heading('Working', working.length), h('div.card.running', null, ...working.map(activityRow)));
+      if (fresh.length > 0) out.push(heading('Finished', fresh.length), h('div.card.fresh', null, ...fresh.map(activityRow)));
+      // Activity is a shortcut. The project directory always retains every tab and its mission.
+      if (projects.length) out.push(heading('All projects', projects.length));
       for (const p of projects) {
-        const all = p.groups.flatMap((g) => g.tabs);
-        const groups = p.groups.map((g) => ({ ...g, tabs: g.tabs.filter((t) => !above.has(t.id)) })).filter((g) => g.tabs.length > 0);
-        const n = (m: string): number => all.filter((t) => t.mark === m).length;
-        const busy = [n('work') && `${n('work')} working`, n('fail') && `${n('fail')} failed`].filter(Boolean).join(' · ');
-        const isOpen = folds[p.id] ?? (projects.length === 1 || busy !== '');
+        const { groups } = p;
+        const all = groups.flatMap((g) => g.tabs);
+        const failed = all.filter((t) => t.mark === 'fail').length;
+        const hasOtherTabs = all.some((t) => t.mark !== 'work' && t.mark !== 'need' && !t.unseen);
+        const isOpen = folds[p.id] ?? (hasOtherTabs && (projects.length === 1 || failed > 0));
         const count = all.length === 0 ? 'No tabs' : `${all.length} ${all.length === 1 ? 'tab' : 'tabs'}`;
+        const summary = failed ? `${failed} failed` : count;
         const flip = (): void => {
           folds = { ...folds, [p.id]: !isOpen };
           put('folds', JSON.stringify(folds));
@@ -216,9 +225,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
           h(
             `section.card.proj${isOpen ? '.open' : ''}`,
             { 'aria-label': p.name },
-            h('div.phead', null, h('h2', null, h('button.fold', { type: 'button', 'aria-expanded': String(isOpen), onclick: flip }, tile(p.name, p.color), h('span.pn', null, p.name), h('span.pc', null, isOpen ? '' : busy || count), icon('fold')))),
+            h('div.phead', null, h('h2', null, h('button.fold', { type: 'button', 'aria-expanded': String(isOpen), onclick: flip }, tile(p.name, p.color), h('span.pn', null, p.name), h('span.pc', null, isOpen ? '' : summary), icon('fold')))),
             ...(isOpen ? groups.flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : null, ...g.tabs.map(lineRow)]) : []),
-            isOpen && groups.length === 0 ? h('p.none', null, all.length === 0 ? 'No tabs' : 'Its tabs are listed above.') : null,
+            isOpen && !groups.length ? h('p.none', null, 'No tabs') : null,
           ),
         );
       }
@@ -657,13 +666,16 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const asking = (): boolean => c.tab(tabId)?.mark === 'need';
   const callEl = (x: Call): HTMLElement => {
     const more = callMore(x);
+    // Show a single edit path in its diff header. Until the details arrive, keep the original path.
+    const isEditPath = more && !more.includes('\n') && /^(Edit|Write|MultiEdit|NotebookEdit|apply_patch)$/.test(x.tool);
     const line = [h('span.cw', null, callWords(x)), x.state === 'failed' ? h('span.cf', null, 'failed') : x.state === 'open' ? h('span.co', null, asking() ? 'waiting for you' : 'running') : null];
     if (!more && !c.canStep) return h('div.call', null, h('div.cl', null, ...line));
-    const el = fold(x.id, h('details.call', null, h('summary', null, ...line, icon('fold')), more ? h('pre', { tabindex: 0 }, more) : null));
+    const el = fold(x.id, h('details.call', null, h('summary', null, ...line, icon('fold')), more ? h(isEditPath ? 'pre.edit-path' : 'pre', { tabindex: 0 }, more) : null));
     if (c.canStep) {
       const key = c.stepKey(tabId, x.id, x.state);
       const out = stepEl(c.steps.get(key), x.state === 'open');
       out.dataset.step = key;
+      hideRepeatedPath(el, c.steps.get(key));
       out.dataset.open = x.state === 'open' ? '1' : '';
       out.dataset.wait = c.steps.get(key) === undefined ? '1' : '';
       el.append(out);
@@ -674,12 +686,17 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     }
     return el;
   };
+  function hideRepeatedPath(el: HTMLElement, step: Step | null | undefined): void {
+    const path = el.querySelector<HTMLElement>('pre.edit-path');
+    if (path) path.hidden = step?.changes.length === 1 && step.changes[0].path === path.textContent;
+  }
   /** Opened calls the PC has answered for since. */
   const stepsFill = (list: HTMLElement): void => {
     for (const out of list.querySelectorAll<HTMLElement>('.out[data-wait="1"]')) {
       const s = c.steps.get(out.dataset.step!);
       if (s === undefined) continue;
       out.replaceChildren(...stepEl(s, out.dataset.open === '1').childNodes);
+      hideRepeatedPath(out.parentElement!, s);
       out.dataset.wait = '';
     }
   };

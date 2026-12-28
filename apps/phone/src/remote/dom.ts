@@ -39,6 +39,8 @@ function svg(size: number, box: number, body: string, cls = ''): SVGElement {
   return s;
 }
 const ICONS = {
+  tabs: [20, '<rect x="7" y="3" width="14" height="14" rx="3"/><path d="M3 7v11a3 3 0 0 0 3 3h11"/>'],
+  kaava: [24, '<path d="M2 17l7-10 6 8 7-10"/>'],
   back: [26, '<path d="M15 4l-8 8 8 8"/>'],
   plus: [22, '<path d="M12 5v14M5 12h14"/>'],
   x: [22, '<path d="M6 6l12 12M18 6L6 18"/>'],
@@ -233,7 +235,7 @@ export function stepEl(s: Step | null | undefined, open: boolean): HTMLElement {
     const lines = c.diff ? c.diff.split('\n') : [];
     const n = (m: string): number => lines.filter((l) => l.startsWith(m)).length;
     el.append(
-      h('p.dfile', null, h('span', null, c.path.split(/[\\/]/).pop() ?? c.path), c.cut ? null : h('span.dn', null, h('i.p', null, `+${n('+')}`), ' ', h('i.m', null, `−${n('-')}`))),
+      h('p.dfile', null, h('span', null, c.path), c.cut ? null : h('span.dn', null, h('i.p', null, `+${n('+')}`), ' ', h('i.m', null, `−${n('-')}`))),
       lines.length > 0
         ? h('div.diff', { tabindex: 0, role: 'group', 'aria-label': `Changes to ${c.path}` }, ...lines.map((l) => (l === '@@' ? h('div.gap', null, '⋯') : h(`div${l.startsWith('+') ? '.p' : l.startsWith('-') ? '.m' : ''}`, null, h('span', null, l[0] ?? ' '), h('span', null, l.slice(1) || ' ')))))
         : h('p.rsrc', null, 'Deleted, or nothing to show.'),
