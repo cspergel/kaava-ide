@@ -9,6 +9,7 @@ import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
 import { merge, type Shell } from './shell';
 import { agents, cleanTask, seen as seenOf, tasks as tasksOf, type Agent, type Seen, type Task } from './tasks';
+import { lastAt, pressing, type How, type Round } from './together';
 import { boxHolds, gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
 export const APP = '0.3.0';
@@ -70,7 +71,7 @@ export interface Tab {
   unseen: boolean;
   /** The agents that can be given a task from it now. */
   gives: Agent[];
-  /** Unseen and done: how its answer starts, once the PC has sent it. */
+  /** An agent at rest: how its answer starts, once the PC has sent it. */
   gist: string;
 }
 export interface Project {
@@ -116,6 +117,8 @@ export interface Pending {
   id: string;
   text: string;
   at: number;
+  /** Tells whoever sent it how it went; without it, the tab's own box is told. */
+  done?: (how: How) => void;
 }
 
 interface Session {
@@ -167,9 +170,17 @@ export class Client {
   steps = new Map<string, Step | null | undefined>();
   /** What was sent from here and is not in the conversation yet. */
   sent = new Map<number, Array<{ text: string; at: number }>>();
-  /** The text being sent, and the one a drop left in doubt. */
-  pending: Pending | null = null;
+  /** The texts being sent, one a tab, and the one a drop left in doubt. */
+  private going = new Map<number, Pending>();
   unsure: number | null = null;
+  /** What was sent to several at once. */
+  rounds: Round[] = [];
+  /** The chats shown as one. The PC sends one screen at a time, so theirs take turns. */
+  pair: number[] = [];
+  /** Whose question is shown, when several of them ask. */
+  private front: number | null = null;
+  /** Tabs of the pair whose screen is to be looked at after a send, in turn. */
+  private checks: number[] = [];
   /** The choice being picked. */
   picking: number | null = null;
   /** The PC's Kaava window is open: how far a task is comes from there, and only it takes a new one. */
@@ -226,7 +237,7 @@ export class Client {
   private shellMoved = false;
   private shellWaits = false;
   private paged = 0;
-  private talkAsked: { id: number; at: number } | null = null;
+  private talkAsked = new Map<number, number>();
   private talkTick = 0;
   /** How many items each tab's chat starts with. */
   private talkMost = new Map<number, number>();
@@ -273,9 +284,14 @@ export class Client {
     if (this.conn === 'live') this.asOf = this.clock.now();
     // Switched off at the PC stays the reason, until the PC answers again.
     if (this.conn !== 'old' && !(this.conn === 'off' && conn === 'lost')) this.conn = conn;
-    const p = this.pending;
-    if (p) {
-      this.pending = null;
+    const going = [...this.going.values()];
+    this.going.clear();
+    this.checks = [];
+    for (const p of going) {
+      if (p.done) {
+        p.done('maybe');
+        continue;
+      }
       this.unsure = p.tab;
       this.drafts.set(p.tab, p.text);
       this.onDraft(p.tab);
@@ -287,6 +303,17 @@ export class Client {
     this.idle = [];
     this.picking = null;
     this.onChange();
+  }
+
+  get pending(): Pending | null {
+    return this.going.values().next().value ?? null;
+  }
+  sending(id: number): Pending | null {
+    return this.going.get(id) ?? null;
+  }
+  /** Its conversation is on the phone's screen. */
+  private here(id: number): boolean {
+    return this.screen?.id === id || this.pair.includes(id);
   }
 
   get live(): boolean {
@@ -320,6 +347,7 @@ export class Client {
     this.send({ type: 'list' });
     this.send({ type: 'phone_push', op: 'state' });
     if (this.screen) this.view(this.screen.id, this.screen.history, true);
+    for (const id of this.pair) this.askTalk(id);
   }
 
   private take(text: string): void {
@@ -357,11 +385,10 @@ export class Client {
         this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
-        this.talkAsked = null;
+        this.talkAsked.clear();
         this.every(TALK_MS, () => {
-          const t = this.screen && this.tab(this.screen.id);
           this.talkTick += 1;
-          if (t && t.kind !== 'shell' && (t.mark === 'work' || this.sent.has(t.id) || this.talkTick % 4 === 0)) this.askTalk(t.id);
+          for (const t of [...new Set([this.screen?.id ?? -1, ...this.pair])].map((id) => this.tab(id))) if (t && t.kind !== 'shell' && (t.mark === 'work' || this.sent.has(t.id) || this.talkTick % 4 === 0)) this.askTalk(t.id);
         });
         this.every(PING_MS, () => {
           this.send({ type: 'ping' });
@@ -380,6 +407,7 @@ export class Client {
       case 'remote_off':
         this.conn = 'off';
         this.screen = null;
+        this.pair = [];
         break;
       case 'remote_unlocked':
         this.pinSet = m.pin === true;
@@ -415,8 +443,8 @@ export class Client {
         break;
       case 'tab_state':
         this.states.set(id, { agent: str(m.agent) ? m.agent : null, state: (m.state as AgentState | undefined) ?? null, since: num(m.since) ? m.since : this.clock.now() });
-        if (this.screen?.id === id && m.state === 'done') this.askAnswer(id);
-        if (this.screen?.id === id) this.askTalk(id);
+        if (this.here(id) && m.state === 'done') this.askAnswer(id);
+        if (this.here(id)) this.askTalk(id);
         if (!this.sessions.has(id)) this.send({ type: 'list' });
         break;
       case 'mission':
@@ -506,14 +534,16 @@ export class Client {
         return;
     }
     this.askGists();
+    this.turn();
     this.onChange();
   }
 
-  /** Asks once a turn for the answer of each tab that finished unseen: Home says how it starts. */
+  /** Asks once a turn for the answer Home tells of a project: its most pressing chat's, at rest. */
   private askGists(): void {
     if (!this.subscribed) return;
-    for (const t of this.tabs()) {
-      if (!t.unseen || t.mark !== 'done' || this.asked.get(t.id) === t.since) continue;
+    for (const p of this.projects()) {
+      const t = pressing(p.groups.flatMap((g) => g.tabs))[0];
+      if (!t || t.kind === 'shell' || !t.alive || (t.mark !== 'done' && t.mark !== 'idle') || this.asked.get(t.id) === t.since) continue;
       this.asked.set(t.id, t.since);
       this.answers.delete(t.id);
       this.askAnswer(t.id);
@@ -528,6 +558,8 @@ export class Client {
     this.shells.delete(id);
     this.sent.delete(id);
     this.talkMost.delete(id);
+    this.rounds = this.rounds.filter((r) => !r.tabs.has(id));
+    this.pair = this.pair.filter((x) => x !== id);
     delete this.seen[id];
     if (this.unsure === id) this.unsure = null;
     if (this.screen?.id === id) this.screen = null;
@@ -573,7 +605,7 @@ export class Client {
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
     const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
-    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, gist: unseen && mark === 'done' ? gist(this.answers.get(id)?.text ?? '') : '' };
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? gist(this.answers.get(id)?.text ?? '') : '' };
   }
 
   projects(): Project[] {
@@ -693,6 +725,45 @@ export class Client {
   // ---- one tab ----
 
   view(id: number, history = HISTORY, again = false): void {
+    if (!again) this.pair = [];
+    this.open(id, history, again);
+  }
+  /** Shows the chats `ids` as one. */
+  both(ids: number[]): void {
+    this.pair = ids;
+    this.front = null;
+    this.checks = [];
+    for (const id of ids) {
+      this.askAnswer(id);
+      this.askTalk(id);
+    }
+    if (!this.live && !ids.includes(this.screen?.id ?? -1)) this.open(ids[0]);
+    this.turn();
+    this.onChange();
+  }
+  /** Those of the pair that ask, the one shown first. */
+  askers(): number[] {
+    const all = this.pair.flatMap((id) => this.tab(id) ?? []).filter((t) => t.mark === 'need').sort((a, b) => a.since - b.since).map((t) => t.id);
+    return this.front !== null && all.includes(this.front) ? [this.front, ...all.filter((id) => id !== this.front)] : all;
+  }
+  /** Shows that one's question. */
+  ask(id: number): void {
+    if (this.picking !== null) return;
+    this.front = id;
+    this.turn();
+    this.onChange();
+  }
+  /** The pair's one screen goes where it is needed: to a text just sent, then to a question. */
+  private turn(): void {
+    if (this.pair.length === 0 || this.picking !== null || !this.live) return;
+    const asks = this.askers()[0] ?? null;
+    // The question shown stays the one shown.
+    this.front = asks;
+    const at = this.screen?.id ?? -1;
+    const next = this.checks[0] ?? asks ?? (this.pair.includes(at) ? at : this.pair[0]);
+    if (at !== next) this.open(next);
+  }
+  private open(id: number, history = HISTORY, again = false): void {
     if (!again || this.screen?.id !== id) this.screen = { id, cols: 0, rows: 0, top: 0, alt: false, mouse: false, fast: false, phone: false, cursor: null, lines: new Map(), version: 0, history };
     this.screen!.history = history;
     this.send({ type: 'view_open', session_id: id, lines: history });
@@ -716,6 +787,7 @@ export class Client {
     this.paged = 0;
   }
   closeView(): void {
+    this.pair = [];
     if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
     this.screen = null;
   }
@@ -745,12 +817,12 @@ export class Client {
     this.send({ type: 'last_answer', session_id: id });
   }
 
-  /** What is new in a tab's conversation, or its end. One question at a time, so nothing comes twice. */
+  /** What is new in a tab's conversation, or its end. One question a tab at a time, so nothing comes twice. */
   askTalk(id: number, afresh = false): void {
     if (!this.talks || !this.live) return;
     const now = this.clock.now();
-    if (this.talkAsked && now - this.talkAsked.at < REPLY_MS && !(this.talkAsked.id !== id)) return;
-    this.talkAsked = { id, at: now };
+    if (now - (this.talkAsked.get(id) ?? -REPLY_MS) < REPLY_MS) return;
+    this.talkAsked.set(id, now);
     const had = afresh ? null : this.chats.get(id);
     this.send({ type: 'talk', session_id: id, ...(had ? { conv: had.conv, from: had.to } : {}), most: this.talkMost.get(id) ?? TALK_FIRST });
   }
@@ -771,7 +843,7 @@ export class Client {
   /** Shows more of what came before. */
   earlier(id: number): void {
     this.talkMost.set(id, TALK_MOST);
-    this.talkAsked = null;
+    this.talkAsked.delete(id);
     this.askTalk(id, true);
   }
   /** Whether more of it can be asked for. */
@@ -779,7 +851,7 @@ export class Client {
     return this.live && this.chats.get(id)?.more === true && this.talkMost.get(id) !== TALK_MOST;
   }
   private takeTalk(id: number, t: Obj | undefined): void {
-    if (this.talkAsked?.id === id) this.talkAsked = null;
+    this.talkAsked.delete(id);
     if (!t || !str(t.conv) || !num(t.to) || !Array.isArray(t.items)) {
       this.chats.set(id, null);
       return;
@@ -829,9 +901,30 @@ export class Client {
     return req;
   }
 
+  /**
+   * Sends `text` to each of `ids`, each in its own right: one that can't take it keeps nobody else
+   * from having it. `done` hears how it went with every one.
+   */
+  sendAll(ids: number[], text: string, done: (went: Array<{ tab: number; how: How }>) => void): boolean {
+    if (!this.live || !text || ids.length === 0 || ids.some((id) => this.going.has(id))) return false;
+    const round: Round = { text, tabs: new Map() };
+    const told = new Map(ids.map((id) => [id, lastAt(this.chats.get(id))]));
+    const went = new Map<number, How>();
+    if (ids.length > 1) this.rounds = [...this.rounds.slice(-49), round];
+    for (const id of ids)
+      this.sendText(id, text, {
+        done: (how) => {
+          went.set(id, how);
+          if (how === 'has') round.tabs.set(id, told.get(id)!);
+          if (went.size === ids.length) done(ids.map((tab) => ({ tab, how: went.get(tab)! })));
+        },
+      });
+    return true;
+  }
+
   /** Sends `text` into tab `id` as one paste, then Enter unless `enter` is false. */
-  sendText(id: number, text: string, o: { enter?: boolean; lines?: boolean } = {}): boolean {
-    if (!this.live || this.pending || !text) return false;
+  sendText(id: number, text: string, o: { enter?: boolean; lines?: boolean; done?: (how: How) => void } = {}): boolean {
+    if (!this.live || this.going.has(id) || !text) return false;
     const enter = o.enter !== false;
     const item: Item = { kind: 'paste', text, ...(enter ? { enter: true as const } : {}), ...(o.lines ? { lines: true as const } : {}) };
     const back = (): void => {
@@ -840,9 +933,10 @@ export class Client {
     };
     this.unsure = this.unsure === id ? null : this.unsure;
     const req = this.input(id, [item], enter ? { not_asking: true } : {}, (r) => {
-      if (this.pending?.id !== req) return;
-      this.pending = null;
+      if (this.going.get(id)?.id !== req) return;
+      this.going.delete(id);
       if (r.ok) {
+        o.done?.('has');
         if (enter && this.talks && this.tab(id)?.kind !== 'shell') {
           this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now() }]);
           this.askTalk(id);
@@ -851,18 +945,22 @@ export class Client {
         if (!enter) this.onSay(`Typed into ${this.tab(id)?.name ?? 'the tab'}, without Enter.`);
         return;
       }
+      if (o.done) return o.done(r.why ?? 'bad');
       back();
       if (r.why === 'lines') this.onLines(id, text);
       else this.onSay(refusalWords(r.why));
     });
-    this.pending = { tab: id, id: req, text, at: this.clock.now() };
-    this.drafts.set(id, '');
+    this.going.set(id, { tab: id, id: req, text, at: this.clock.now(), done: o.done });
+    if (!o.done) this.drafts.set(id, '');
     this.clock.after(() => {
       // The PC is there but doesn't answer: in doubt, as after a drop.
-      if (this.pending?.id !== req) return;
-      this.pending = null;
-      this.unsure = id;
-      back();
+      if (this.going.get(id)?.id !== req) return;
+      this.going.delete(id);
+      if (o.done) o.done('maybe');
+      else {
+        this.unsure = id;
+        back();
+      }
       this.onChange();
     }, REPLY_MS);
     this.onChange();
@@ -878,14 +976,24 @@ export class Client {
   private entered(id: number, text: string): void {
     const n = (this.enters.get(id) ?? 0) + 1;
     this.enters.set(id, n);
+    // Of a pair, each has its turn at the one screen.
+    if (this.pair.includes(id) && !this.checks.includes(id)) this.checks.push(id);
+    this.turn();
+    const over = (): void => {
+      this.checks = this.checks.filter((x) => x !== id);
+      this.turn();
+    };
+    const until = this.clock.now() + REPLY_MS;
     const look = (left: number): void => {
       this.clock.after(() => {
-        if (!this.live || this.screen?.id !== id || this.enters.get(id) !== n) return;
+        if (this.enters.get(id) !== n) return;
+        if (this.live && this.checks.includes(id) && (this.screen?.id !== id || this.screen.version === 0) && this.clock.now() < until) return look(left);
+        if (!this.live || this.screen?.id !== id) return over();
         const rows = this.shown();
         const row = this.menu() ? -1 : boxHolds(rows, text);
-        if (row < 0) return;
-        if (left === 0) return this.onSay(`${this.tab(id)?.name ?? 'The tab'} hasn't taken it. It is still in its box: open the terminal and press Enter.`);
-        this.input(id, [{ kind: 'key', name: 'enter' }], { rows: [{ row, text: rowText(rows[row]) }], not_asking: true }, (r) => (r.ok || r.why === 'changed') && look(left - 1));
+        if (row < 0) return over();
+        if (left === 0) return over(), this.onSay(`${this.tab(id)?.name ?? 'The tab'} hasn't taken it. It is still in its box: open the terminal and press Enter.`);
+        this.input(id, [{ kind: 'key', name: 'enter' }], { rows: [{ row, text: rowText(rows[row]) }], not_asking: true }, (r) => (r.ok || r.why === 'changed' ? look(left - 1) : over()));
       }, ENTER_MS);
     };
     look(3);

@@ -30,7 +30,7 @@ interface Words {
   text: string;
   at: number | null;
 }
-export type Bit = ({ kind: 'you' } & Words) | ({ kind: 'said' } & Words) | ({ kind: 'noted' } & Words) | { kind: 'did'; calls: Call[] };
+export type Bit = ({ kind: 'you' } & Words) | ({ kind: 'said' } & Words) | ({ kind: 'noted' } & Words) | { kind: 'did'; calls: Call[]; /** When the first began. */ at: number | null };
 
 /** One of the PC's items, or null: nothing from outside is trusted to have its shape. */
 export function item(v: unknown): Item | null {
@@ -80,7 +80,7 @@ export function bits(all: Item[]): Bit[] {
     const call: Call = { id: i.id, tool: i.tool, what: i.what ?? '', about: i.about ?? '', state: ends.get(i.id) ?? (n < last ? 'done' : 'open') };
     const b = out[out.length - 1];
     if (b?.kind === 'did') b.calls.push(call);
-    else out.push({ kind: 'did', calls: [call] });
+    else out.push({ kind: 'did', calls: [call], at: i.at ?? null });
   });
   return out;
 }

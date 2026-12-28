@@ -123,7 +123,9 @@ describe('finding a tab', () => {
     expect(c.tab(1)!.gist).toBe('');
     c.sawTab(1);
     pc.say({ type: 'last_answer', session_id: 1, answer: { text: 'Read already.' } });
-    expect(c.tab(1)!.gist).toBe('');
+    expect(c.tab(1)!.gist, 'read, it is still what its project last said').toBe('Read already.');
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'working', since: 950 });
+    expect([c.tab(1)!.gist, pc.take('last_answer')]).toEqual(['', []]);
   });
 
   it("takes every one of the PC's messages without failing", () => {
@@ -426,7 +428,7 @@ it('never narrows a Codex tab', () => {
   expect([c.fits(1), pc.sent]).toEqual([false, []]);
   pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state: 'idle', since: 2 });
   c.fit(1, 49, 30);
-  expect([c.fits(1), pc.sent.length]).toEqual([true, 1]);
+  expect([c.fits(1), pc.take('size_take').length]).toEqual([true, 1]);
 });
 
 describe("a shell's commands", () => {
@@ -663,5 +665,99 @@ describe('tasks', () => {
     pc.pass(10_000);
     pc.say({ type: 'task_given', id: o.id, task: 5 });
     expect(pc.said.at(-1)).toBe('The PC has the task after all.');
+  });
+});
+
+describe('two chats shown as one', () => {
+  const state = (id: number, agent: string, st: string, since = 600): void => pc.say({ type: 'tab_state', session_id: id, agent, state: st, since });
+  const opened = (): number[] => pc.take('view_open').map((m) => m.session_id);
+  const reply = (id: number, type = 'remote_input_ok', o: object = {}): Record<string, any> => {
+    const m = pc.sent.find((x) => x.type === 'remote_input' && x.session_id === id)!;
+    pc.sent = pc.sent.filter((x) => x !== m);
+    pc.say({ type, session_id: id, id: m.id, ...o });
+    return m;
+  };
+  const Q2 = ['Run npm test?', '› 1. Yes', '  2. No'];
+  beforeEach(() => {
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk'] });
+    state(1, 'claude', 'idle');
+    state(2, 'codex', 'idle');
+    pc.sent = [];
+    c.both([1, 2]);
+  });
+
+  it('asks for both conversations, and goes on asking for each', () => {
+    expect(pc.take('talk').map((m) => m.session_id)).toEqual(expect.arrayContaining([1, 2]));
+    for (const id of [1, 2]) pc.say({ type: 'talk', session_id: id, talk: { conv: `k${id}`, from: 0, to: 9, items: [{ kind: 'said', text: 'x' }] } });
+    pc.take('talk');
+    state(1, 'claude', 'working', 700);
+    state(2, 'codex', 'working', 700);
+    for (const id of [1, 2]) pc.say({ type: 'talk', session_id: id, talk: { conv: `k${id}`, from: 9, to: 9, items: [] } });
+    pc.take('talk');
+    pc.pass(1_500);
+    expect(pc.take('talk')).toMatchObject([{ session_id: 1, from: 9 }, { session_id: 2, from: 9 }]);
+  });
+
+  it('a message to both is one to each session, and its way with each is told', () => {
+    let went: unknown = null;
+    expect(c.sendAll([1, 2], 'Is it clear?', (w) => (went = w))).toBe(true);
+    expect(pc.sent.filter((m) => m.type === 'remote_input')).toMatchObject([1, 2].map((session_id) => ({ session_id, items: [{ kind: 'paste', text: 'Is it clear?', enter: true }], guard: { not_asking: true } })));
+    expect(c.sendAll([1, 2], 'Again', () => {}), 'not while it is on its way').toBe(false);
+    reply(1);
+    expect(went, 'told once all have answered').toBeNull();
+    reply(2, 'remote_input_refused', { reason: 'asking' });
+    expect(went).toEqual([{ tab: 1, how: 'has' }, { tab: 2, how: 'asking' }]);
+    expect([c.sent.get(1)?.length, c.sent.get(2)]).toEqual([1, undefined]);
+    expect([...c.rounds[0].tabs.keys()]).toEqual([1]);
+    expect([c.drafts.get(2) ?? '', c.unsure, pc.said], 'no tab of its own is told').toEqual(['', null, []]);
+  });
+
+  it('one that never answers may have it, and so may what a drop cut off; nothing is sent again', () => {
+    const went: unknown[] = [];
+    c.sendAll([1, 2], 'One', (w) => went.push(w));
+    reply(1);
+    pc.pass(10_000);
+    expect(went).toEqual([[{ tab: 1, how: 'has' }, { tab: 2, how: 'maybe' }]]);
+    c.sendAll([2], 'Two', (w) => went.push(w));
+    pc.sent = [];
+    pc.drop();
+    expect(went[1]).toEqual([{ tab: 2, how: 'maybe' }]);
+    c.attach(pc.transport());
+    pc.say({ ...welcome, features: ['phone_remote', 'phone_talk'] });
+    expect(pc.take('remote_input')).toEqual([]);
+    expect(pc.take('talk').map((m) => m.session_id), 'both are followed again').toEqual(expect.arrayContaining([1, 2]));
+  });
+
+  it('shows the question of the one that asks, and of the longest waiting when both do', () => {
+    expect(opened()).toEqual([1]);
+    state(2, 'codex', 'needs_you', 800);
+    expect(opened()).toEqual([2]);
+    pc.say(view(2, 1, Q2));
+    expect(c.menu()?.choices).toHaveLength(2);
+    state(1, 'claude', 'needs_you', 700);
+    expect([opened(), c.askers()], 'the one being read stays').toEqual([[], [2, 1]]);
+    c.ask(1);
+    expect([opened(), c.askers()]).toEqual([[1], [1, 2]]);
+    pc.say(view(1, 1, Q));
+    pc.sent = [];
+    c.pick(1, 0, c.menu()!);
+    state(2, 'codex', 'needs_you', 800);
+    expect(opened(), 'never away from an answer on its way').toEqual([]);
+    expect(reply(1)).toMatchObject({ session_id: 1, items: [{ name: 'enter' }] });
+    state(1, 'claude', 'working', 900);
+    expect([opened(), c.askers()], 'then the other').toEqual([[2], [2]]);
+  });
+
+  it('looks after a lost Enter with each, one screen after the other', () => {
+    c.sendAll([1, 2], 'please look at the form', () => {});
+    reply(1);
+    reply(2);
+    pc.sent = [];
+    pc.say(view(1, 1, ['› please look at the form', '', '› ']));
+    pc.pass(800);
+    expect([opened(), pc.take('remote_input')], 'the first had it').toEqual([[2], []]);
+    pc.say(view(2, 1, ['an answer', '› please look at the form']));
+    pc.pass(1_600);
+    expect(reply(2)).toMatchObject({ session_id: 2, items: [{ kind: 'key', name: 'enter' }], guard: { rows: [{ row: 1, text: '› please look at the form' }] } });
   });
 });
