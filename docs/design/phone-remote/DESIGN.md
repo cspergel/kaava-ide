@@ -711,6 +711,20 @@ A task is an agent at work in its own copy of the project (`kaava-ipc/src/task.r
 - **How** (feature `phone_tasks`, rule Drive): the desktop lists its tasks in `workspace`; phones get them without folders. `task_see { task }` names the desktop's number, never a folder. `task_give` goes to the desktop as `task_asked`, answered `task_taken`. An id is given once, so a task whose answer was lost can be given again.
 - **The desktop's window closed** (`open` is missing): said at once. What an agent does since comes from its tab's state; counts may be old; a copy can still be read; nothing can be given.
 
+## 18c. One thing per screen (2026-12-28, `phone-layout`)
+
+The user, of a clickable mock with this layout: "way better". Where it differs from sections 3, 4, 6 and 18b, this holds. The page only: nothing new is asked of the PC.
+
+- **Home:** a row a project: its name, the time, and one line of its most pressing chat (`pressing`, `lineOf` in `together.ts`): needs you, failed, finished unread, working, then the rest. Projects that ask come first, in orange; the gold dot is an answer not read. No sections, no folding. The search finds projects, chats and missions.
+- **A project** opens with a switch: Together, Claude, Codex; with one agent, on that one. What asks, or finished unread, goes before the chat picked last. The name at the top lists every chat and terminal.
+- **Together** is Claude's and Codex's current chats in one, by the time each thing was said (`merged`). The PC's clock stamps nearly every item; one without a time stands with what came before it in its own chat, and a chat's own order is never changed. A chat with no times at all stands whole, before the other. Each answer has its agent's name, each message whom it went to. The same words to both within a minute are one message "To both".
+- **To both** is two sends, each with its own check (10.3). Whoever has the message is never sent it again: if one send fails the note says which, and the text stays, addressed to that one only (`afterSend`).
+- **Two questions:** one is shown, "Codex is asking too. Show it" under it. The PC shows a phone one screen at a time, so the page asks for the screen of the chat whose question is shown.
+- **A question** has the message box's place. **+** has Yes, Continue, a task, the terminal, compact and clear. An agent's terminal is a screen above its chat, with the keys; its message box comes with the other keys (the dots).
+- **Tasks** are cards at the end of the chat that gave them (the PC sends no time for a task); more than three are one card that opens the list. A task's page: the result (its agent's last answer, if its chat is still open), the files, then their lines.
+- **Found while building:** a finger drawn down a full screen program stopped scrolling when the row it began on was drawn again; the row now passes the touch on.
+- **Left out:** "Let them discuss it" needs the PC: a message that starts a discussion between two sessions, and its state told back.
+
 ## 19. Sources
 
 Read 2026-12-21. "(summary)" means seen only through a search summary, not opened.
