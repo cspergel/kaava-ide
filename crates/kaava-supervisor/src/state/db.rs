@@ -754,6 +754,59 @@ mod tests {
         assert_eq!(tabs(&mut open(dir.path()).0), 3);
     }
 
+    /// 2026-12-28, must fail: one value of the wrong kind in what was read of a damaged file, and the new
+    /// one opened at no start (a key's), or gave back no tabs (a window's size, a tab's place).
+    #[test]
+    fn no_value_of_the_wrong_kind_comes_out_of_a_damaged_file() {
+        for bad in [
+            "UPDATE keys SET day = x'00'",
+            "UPDATE keys SET wrapped = 'text'",
+            "UPDATE tabs SET position = -1 WHERE position = 2",
+            "UPDATE tabs SET position = 4294967296 WHERE position = 2",
+            "UPDATE tabs SET position = 2.5 WHERE position = 2",
+            "UPDATE tabs SET client = x'00' WHERE position = 2",
+            "UPDATE settings SET value = x'00'",
+            "UPDATE settings SET key = x'00' WHERE key = 'theme'",
+            "UPDATE projects SET path = x'00'",
+            "UPDATE layouts SET json = x'00'",
+            "UPDATE layouts SET json = 'not json'",
+            "UPDATE windows SET monitor = x'00'",
+            "UPDATE windows SET x = 'left'",
+            "UPDATE windows SET y = 99999999999",
+            "UPDATE windows SET width = -1",
+            "UPDATE windows SET height = 1.5",
+            "UPDATE windows SET dpi = x'00'",
+            "UPDATE windows SET maximized = 'yes'",
+            "UPDATE sessions SET cwd = x'00', exit_code = 'x', last_saved_at = 1.5 WHERE uuid LIKE '%2'",
+            "UPDATE sessions SET cols = 'wide' WHERE uuid LIKE '%2'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            damaged_with_tabs(dir.path());
+            let path = dir.path().join(FILE);
+            {
+                let c = Connection::open(&path).unwrap();
+                c.execute_batch(
+                    "INSERT INTO settings (key, value) VALUES ('theme', 'dark');
+                     INSERT INTO windows (client, monitor, x, y, width, height, dpi, updated_at) VALUES ('native', 'm', 1, 2, 3, 4, 96, 0);
+                     INSERT INTO projects (path, created_at) VALUES ('C:/q', 0); UPDATE tabs SET project_id = (SELECT max(id) FROM projects);",
+                )
+                .unwrap();
+                assert!(c.execute(bad, []).unwrap() > 0, "{bad}");
+            }
+            let (mut db, opened) = Db::open(dir.path(), clock_at(T0)).unwrap_or_else(|e| panic!("{bad}: {e:#}"));
+            assert!(opened.set_aside.is_some(), "{bad}");
+            let st = super::super::records::load_state(&mut db, "native").unwrap_or_else(|e| panic!("{bad}: {e:#}"));
+            let gone = ["tabs", "sessions SET cols"].iter().any(|t| bad.contains(&format!("UPDATE {t}")));
+            assert_eq!(st.tabs.len(), if gone { 2 } else { 3 }, "{bad}");
+            assert_eq!(st.window.is_some(), !bad.contains("windows") || bad.contains("monitor"), "{bad}");
+            super::super::records::settle_at_open(&mut db).unwrap();
+            assert_eq!(super::super::records::restorable(&mut db).unwrap_or_else(|e| panic!("{bad}: {e:#}")).len(), st.tabs.len(), "{bad}");
+            db.seal(Kind::Title, 1, "s", b"t").unwrap_or_else(|e| panic!("{bad}: {e:#}"));
+            drop(db);
+            open(dir.path());
+        }
+    }
+
     #[test]
     fn a_clean_end_skips_the_check() {
         let dir = tempfile::tempdir().unwrap();

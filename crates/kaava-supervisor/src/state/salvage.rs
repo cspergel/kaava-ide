@@ -19,10 +19,9 @@ const TABLES: &[&str] = &[
     "missions", "reviews", "snapshots",
 ];
 
-/// Columns read as text, and as whole numbers, whatever the row: one of another kind would fail the
-/// whole list it is read with.
-const TEXT: &[(&str, &str)] = &[("sessions", "uuid"), ("sessions", "run_id"), ("sessions", "program"), ("sessions", "state"), ("tabs", "client"), ("tabs", "session_uuid"), ("layouts", "json"), ("settings", "value"), ("projects", "path")];
-const WHOLE: &[(&str, &str)] = &[("sessions", "cols"), ("sessions", "rows"), ("sessions", "save_screen"), ("sessions", "created_at"), ("tabs", "position"), ("snapshots", "key_id"), ("keys", "id")];
+/// Whole numbers read into a smaller type, with what fits it: `state`'s readers fail their whole list on
+/// one that doesn't.
+const RANGES: &[(&str, &[&str], i64, i64)] = &[("tabs", &["position"], 0, u32::MAX as i64), ("windows", &["x", "y"], i32::MIN as i64, i32::MAX as i64), ("windows", &["width", "height", "dpi"], 1, u32::MAX as i64)];
 
 /// The schema version of the damaged file at `path`, if it can still be told.
 pub fn version(path: &Path) -> Option<u32> {
@@ -42,6 +41,26 @@ pub fn take(from: &Path, into: &mut Connection) -> Result<usize> {
     let taken = take_all(&old, into);
     into.execute_batch("PRAGMA foreign_keys = ON;")?;
     taken
+}
+
+/// SQLite keeps any kind of value in any column, and the readers of these tables fail their whole list, or
+/// the open itself, on one that is not the column's: that value goes, or its row where there must be one.
+fn only_its_kinds(tx: &Connection, table: &str) -> rusqlite::Result<()> {
+    let columns: Vec<(String, String, bool, bool)> = tx.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(5)? > 0)))?.collect::<rusqlite::Result<_>>()?;
+    for (c, declared, not_null, in_key) in columns {
+        let kind = match declared.to_ascii_uppercase().as_str() {
+            "TEXT" => "text",
+            "INTEGER" => "integer",
+            "BLOB" => "blob",
+            _ => continue,
+        };
+        if not_null || in_key {
+            tx.execute(&format!("DELETE FROM {table} WHERE typeof({c}) <> '{kind}'"), [])?;
+        } else {
+            tx.execute(&format!("UPDATE {table} SET {c} = NULL WHERE typeof({c}) NOT IN ('{kind}', 'null')"), [])?;
+        }
+    }
+    Ok(())
 }
 
 fn take_all(old: &Connection, into: &mut Connection) -> Result<usize> {
@@ -79,9 +98,12 @@ fn take_all(old: &Connection, into: &mut Connection) -> Result<usize> {
             }
         }
     }
-    for (kinds, kind) in [(TEXT, "text"), (WHOLE, "integer")] {
-        for (table, column) in kinds {
-            tx.execute(&format!("DELETE FROM {table} WHERE typeof({column}) <> '{kind}'"), [])?;
+    for table in TABLES {
+        only_its_kinds(&tx, table)?;
+    }
+    for (table, columns, least, most) in RANGES {
+        for c in *columns {
+            tx.execute(&format!("DELETE FROM {table} WHERE {c} NOT BETWEEN {least} AND {most}"), [])?;
         }
     }
     tx.execute("DELETE FROM layouts WHERE NOT json_valid(json)", [])?;
