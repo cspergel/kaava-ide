@@ -48,6 +48,9 @@ pub struct Taken {
     pub result_bytes: u32,
     /// The body was cut (by the forwarder, or it ended early).
     pub cut: bool,
+    /// Another agent's: Grok runs Claude's hooks too, and names its event twice, in Claude's words and in its
+    /// own (`hookEventName`, which Claude never writes).
+    pub others: bool,
     /// `UserPromptSubmit`'s `prompt`, [`crate::missions::PROMPT_MAX`] bytes at most: held by the
     /// mission book only until its turn is placed or named (missions), never sent.
     pub prompt: Option<Box<str>>,
@@ -61,6 +64,10 @@ pub fn scan(body: &[u8]) -> Option<Taken> {
     let complete = s.object(|s, key| {
         match key {
             "hook_event_name" => event = s.text(ID_MAX),
+            "hookEventName" => {
+                t.others = true;
+                s.skip();
+            }
             "session_id" => t.signal.claude_session = s.text(ID_MAX),
             "agent_id" => t.signal.agent_id = s.text(ID_MAX),
             "agent_type" => t.signal.agent_type = s.text(ID_MAX),
@@ -322,6 +329,14 @@ impl Scanner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groks_event_is_told_from_claudes_wherever_its_name_stands() {
+        for body in [&br#"{"hookEventName":"Stop","sessionId":"a","hook_event_name":"Stop","session_id":"a"}"#[..], br#"{"hook_event_name":"Stop","session_id":"a","hookEventName":"stop"}"#] {
+            assert!(scan(body).unwrap().others);
+        }
+        assert!(!scan(br#"{"hook_event_name":"Stop","session_id":"a","tool_input":{"hookEventName":"x"}}"#).unwrap().others, "a tool's own field is not the event's");
+    }
 
     #[test]
     fn the_wanted_fields_are_taken_and_the_rest_skipped() {

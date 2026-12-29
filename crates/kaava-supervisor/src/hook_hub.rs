@@ -481,10 +481,16 @@ impl HookHub {
         let (root, followed) = sessions.processes(req.session)?;
         let pid = req.pid?;
         let start = crate::agents::claude::shell_claude::process::started(pid)?;
-        let parents = crate::agents::claude::shell_claude::process::parents();
+        let table = crate::agents::claude::shell_claude::process::table();
+        let parents = table.iter().map(|(pid, (parent, _))| (*pid, *parent)).collect();
         let chain = crate::agents::claude::shell_claude::chain(pid, start, &parents, &crate::agents::claude::shell_claude::process::started);
         let at = |p: (u32, u64)| chain.iter().position(|c| *c == p);
+        // From the tab's own process down: another agent there runs Claude's hooks as its own (Grok), or runs
+        // a Claude of its own.
+        let own = &chain[..at(root).map_or(chain.len(), |i| i + 1)];
+        let others = own.iter().filter_map(|(pid, _)| table.get(pid)).any(|(_, name)| crate::agents::ADAPTERS.iter().filter_map(|a| a.process()).any(|p| p.eq_ignore_ascii_case(name)));
         let v = match (followed.and_then(at), at(root)) {
+            _ if others => Vet::Foreign,
             // Through the Claude this tab follows, two or more steps up: a Claude run by a tool.
             (Some(i), _) if i >= 2 => Vet::Nested,
             (_, Some(_)) => Vet::Own,
@@ -513,6 +519,10 @@ impl HookHub {
                 st.test_arrived = true;
                 return false;
             }
+        }
+        if taken.others {
+            lk(&self.inner).foreign += 1;
+            return false;
         }
         let conv = taken.signal.claude_session.clone().unwrap_or_default();
         match self.vet(req, &conv) {
