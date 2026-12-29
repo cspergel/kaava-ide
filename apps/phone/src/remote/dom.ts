@@ -56,6 +56,7 @@ const ICONS = {
   small: [22, '<path d="M9 4v5H4M15 20v-5h5M4 4l5 5M20 20l-5-5"/>'],
   clear: [22, '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>'],
   ok: [22, '<path d="M5 12.5l4.5 4.5L19 7"/>'],
+  del: [26, '<path d="M9 5h11v14H9l-6-7zM12 9.5l5 5M17 9.5l-5 5"/>'],
   fit: [18, '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>'],
 } as const;
 export type Icon = keyof typeof ICONS;

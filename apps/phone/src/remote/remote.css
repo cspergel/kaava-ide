@@ -367,9 +367,23 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .sas{font:650 2.75rem/1.2 var(--mono);letter-spacing:.06em;color:var(--gold2);text-align:center;margin:22px 0}
 .dots{display:flex;gap:16px;justify-content:center;margin:26px 0}
 .dots i{width:15px;height:15px;border-radius:50%;border:2px solid var(--b3)}.dots i.f{background:var(--gold);border-color:var(--gold)}
-.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:300px;margin:0 auto;width:100%}
-.pad button{height:62px;border-radius:14px;background:var(--s3);font-size:1.5rem;font-weight:500}
-.pad button:active{background:var(--gold);color:var(--on)}
+/* The PIN: round keys as the phone's own, low enough for a thumb, as big as the screen lets them be. */
+.full.pin{--k:clamp(46px,11dvh,78px);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.ask6{flex:1;display:flex;flex-direction:column;justify-content:center;max-width:360px;margin:0 auto}
+.pin p{text-wrap:balance;font-variant-numeric:tabular-nums}
+.pin .dots{margin:22px 0}
+.pin .dots i{width:14px;height:14px;transition:background-color .12s,border-color .12s}
+.pin .dots.sent i{animation:sent6 .9s .25s ease-in-out infinite alternate}
+.pin .dots.no{animation:no6 .42s cubic-bezier(.36,.07,.19,.97)}.pin .dots.no i:not(.f){border-color:var(--fail)}
+.pad{flex:none;display:grid;grid-template-columns:repeat(3,var(--k));gap:calc(var(--k)*.2) calc(var(--k)*.32);justify-content:center;margin:0 auto calc(var(--k)*.25);touch-action:none}
+.pad button{width:var(--k);height:var(--k);border-radius:50%;background:var(--up2);font-size:calc(var(--k)*.42);font-weight:400;line-height:1;display:grid;place-items:center;touch-action:none;font-variant-numeric:tabular-nums}
+.pad button.lit{animation:lit6 .38s ease-out}.pad button:active{background:var(--b3)}
+.pad .del{background:none;color:var(--tx2)}.pad .del.none{visibility:hidden}
+@keyframes lit6{0%,25%{background-color:#66666f}}
+@keyframes sent6{to{opacity:.35}}
+@keyframes no6{20%{transform:translateX(-9px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(3px)}}
+@media (prefers-reduced-motion:reduce){.pin .dots.no,.pin .dots.sent i{animation:none}}
+.land .full.pin{flex-direction:row;flex-wrap:wrap;align-items:center;--k:clamp(46px,17dvh,66px)}.land .pad{margin-bottom:0;gap:calc(var(--k)*.14) calc(var(--k)*.32)}
 .ntf{width:100%;text-align:left;background:#262b36;border-radius:18px;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
 .ntf .ic{width:38px;height:38px;border-radius:9px;background:var(--canvas);display:grid;place-items:center;color:var(--gold);font-weight:700;flex:none}
 .ntf b{display:block;font-size:1rem}.ntf span{font-size:0.9375rem;color:var(--tx)}

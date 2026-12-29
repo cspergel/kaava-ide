@@ -1034,10 +1034,45 @@ async function main() {
 
   // The PIN: set, then asked of the phone once it has been away... by a supervisor that never saw it.
   await tap('.li', 'Ask for a PIN');
-  for (let k = 0; k < 2; k += 1) {
-    for (const d of '481516') await tap('.pad button', d);
-    await wait(300);
+  // Real fingers: each key counts as it lands, so two thumbs at once and one that slides lose nothing.
+  const keyAt = (d) => ev(`const e = [...document.querySelectorAll('.pad button')].find((e) => (e.getAttribute('aria-label') ?? e.innerText) === ${JSON.stringify(d)}); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`);
+  const fingers = (type, ...touchPoints) => c('Input.dispatchTouchEvent', { type, touchPoints });
+  const filled = () => ev(`return document.querySelectorAll('.pin .dots .f').length`);
+  await until('the pad', `document.querySelectorAll('.pad button').length === 11`);
+  const [k4, k8, k1] = [await keyAt('4'), await keyAt('8'), await keyAt('1')];
+  await fingers('touchStart', { ...k4, id: 1 });
+  const landed = await filled();
+  await fingers('touchStart', { ...k4, id: 1 }, { ...k8, id: 2 });
+  await fingers('touchEnd', { ...k8, id: 2 });
+  await fingers('touchEnd');
+  const twoUp = await filled();
+  await fingers('touchStart', { ...k1, id: 1 });
+  await fingers('touchMove', { x: k1.x + 30, y: k1.y + 34, id: 1 });
+  await fingers('touchEnd');
+  await wait(80);
+  check('a_pin_key_counts_as_it_lands', landed === 1 && twoUp === 2 && (await filled()) === 3, `${landed} ${twoUp} ${await filled()}`);
+  await shot('15-pin');
+  const pinAudit = await audit();
+  check('targets_and_edges_pin', pinAudit === '', pinAudit);
+  await ev(`document.querySelector('.pad .del').click()`);
+  const fewer = await filled();
+  await ev(`[...document.querySelectorAll('.pad button')].find((e) => e.innerText === '1').click()`);
+  check('a_pin_key_clicked_without_a_finger_counts_once', fewer === 2 && (await filled()) === 3, `${fewer} ${await filled()}`);
+  for (const [w, t] of [[320, 568], [844, 390]]) {
+    await metrics(w, t);
+    await wait(400);
+    const cut = await ev(`const m = document.querySelector('.pin'), out = [...m.querySelectorAll('h1,p,.dots,.pad button:not(.none),.btn')].filter((e) => { const r = e.getBoundingClientRect(); return r.top < 0 || r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5; }); return out.map((e) => e.outerHTML.slice(0, 60)).join(' ')`);
+    check(`the_pin_fits_${w}`, cut === '', cut);
+    await shot(`15-pin-${w}`);
   }
+  await metrics(390, 797);
+  await wait(300);
+  // The six, and one more before the screen goes on: no part of the next.
+  for (const d of '5167') await fingers('touchStart', { ...(await keyAt(d)), id: 1 }).then(() => fingers('touchEnd'));
+  await until('the PIN again', `document.body.innerText.includes('The same PIN again')`);
+  check('a_seventh_key_is_no_part_of_the_next_pin', (await filled()) === 0, `${await filled()}`);
+  for (const d of '481516') await tap('.pad button', d);
+  await wait(300);
   check('the_pin_is_set', await until('Settings again', `[...document.querySelectorAll('[role=switch]')].some((e) => e.innerText.includes('PIN') && e.getAttribute('aria-checked') === 'true')`));
 
   // Switched off at the PC: the phone says so.

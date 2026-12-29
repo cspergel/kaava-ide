@@ -1806,24 +1806,56 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   // ---- the PIN: asked of a locked phone, or set ----
   let pin = '';
   let firstPin = '';
-  function pinPad(title: string, sub: string, done: (p: string) => void, skip?: () => void): void {
-    const dots = h('div.dots', { 'aria-hidden': 'true' }, ...Array.from({ length: 6 }, () => h('i')));
-    const show6 = (): void => [...dots.children].forEach((d, i) => d.classList.toggle('f', i < pin.length));
-    const tap = (d: string): void => {
-      pin = d === 'x' ? pin.slice(0, -1) : (pin + d).slice(0, 6);
-      show6();
-      if (pin.length < 6) return;
-      const p = pin;
+  /** `wrong`: the last one was refused, so the dots shake their head once. */
+  function pinPad(title: string, sub: string, done: (p: string) => void, { skip, wrong = false }: { skip?: () => void; wrong?: boolean } = {}): void {
+    fill(view, `pin${title}${sub}`, () => {
       pin = '';
-      setTimeout(() => (show6(), done(p)), 120);
-    };
-    fill(view, `pin${title}${sub}`, () => [
-      h('main.full.mid', null, h('h1', null, title), h('p', { role: 'status' }, sub), dots, h('div.pad', null, ...'123456789'.split('').map((d) => h('button', { type: 'button', onclick: () => tap(d) }, d)), h('span'), h('button', { type: 'button', onclick: () => tap('0') }, '0'), h('button', { type: 'button', 'aria-label': 'Delete', onclick: () => tap('x') }, '⌫')), h('div.sp'), skip ? btn('Not now', skip) : null),
-    ]);
+      let sent = false;
+      const dots = h(`div.dots${wrong ? '.no' : ''}`, { 'aria-hidden': 'true' }, ...Array.from({ length: 6 }, () => h('i')));
+      const del = h('button.del', { type: 'button', 'aria-label': 'Delete' }, icon('del'));
+      const show6 = (): void => {
+        [...dots.children].forEach((d, i) => d.classList.toggle('f', i < pin.length));
+        del.classList.toggle('none', pin === '');
+      };
+      const tap = (d: string): void => {
+        // The six are on their way: a seventh is no part of the next try.
+        if (sent) return;
+        pin = d === 'x' ? pin.slice(0, -1) : pin + d;
+        show6();
+        if (pin.length < 6) return;
+        sent = true;
+        dots.classList.add('sent');
+        // Long enough to see the last dot fill.
+        setTimeout(() => done(pin), 140);
+      };
+      // A key counts as the finger lands, as the phone's own passcode does: a click waits for it to
+      // lift, and is lost when it slides or a second thumb is down already.
+      const key = (el: HTMLElement, d: string): HTMLElement => {
+        let landed = false;
+        el.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          landed = true;
+          // Lit from the first instant, fading after: the shortest tap is still seen.
+          el.classList.remove('lit');
+          void el.offsetWidth;
+          el.classList.add('lit');
+          tap(d);
+        });
+        // A keyboard or VoiceOver clicks without landing.
+        el.addEventListener('click', (e) => {
+          if (!landed || e.detail === 0) tap(d);
+          landed = false;
+        });
+        return el;
+      };
+      const num = (d: string): HTMLElement => key(h('button', { type: 'button' }, d), d);
+      show6();
+      return [h('main.full.mid.pin', null, h('div.ask6', null, h('h1', null, title), h(`p${wrong ? '.bad' : ''}`, { role: 'status' }, sub), dots), h('div.pad', { role: 'group', 'aria-label': 'PIN' }, ...'123456789'.split('').map(num), h('span'), num('0'), key(del, 'x')), skip ? btn('Not now', skip) : null)];
+    });
   }
   function setPin(first: boolean): void {
     const done = (): void => (first ? ((stack = [{ v: 'home' }]), draw(true)) : back());
-    if (!firstPin) return pinPad('Choose a PIN', 'Six digits. Whoever holds this phone unlocked can run commands on your PC; the PIN is asked after 5 minutes away.', (p) => ((firstPin = p), draw(true)), first ? done : undefined);
+    if (!firstPin) return pinPad('Choose a PIN', 'Six digits. Whoever holds this phone unlocked can run commands on your PC; the PIN is asked after 5 minutes away.', (p) => ((firstPin = p), draw(true)), { skip: first ? done : undefined });
     pinPad('The same PIN again', 'So it is the one you meant.', (p) => {
       if (p === firstPin) {
         c.setPin(p);
@@ -1868,7 +1900,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       fill(view, t, () => [h('main.full.mid', null, h('h1', null, t), h('p', null, p), h('div.sp'), btn('Try again', () => location.reload(), '.gold'))]);
     } else if (whole === 'locked') {
       if (c.locked === 0) fill(view, 'out', () => [h('main.full.mid', null, h('h1', null, 'This phone is locked out'), h('p', null, "Too many wrong PINs. Remove the PIN in Kaava's Settings on the PC, then try again."), h('div.sp'), btn('Try again', () => location.reload(), '.gold'))]);
-      else pinPad('Enter your PIN', c.locked === 5 ? `To open ${c.pcName}.` : `Wrong PIN. ${c.locked} ${c.locked === 1 ? 'try' : 'tries'} left.`, (p) => c.unlock(p));
+      else pinPad('Enter your PIN', c.locked === 5 ? `To open ${c.pcName}.` : `Wrong PIN. ${c.locked} ${c.locked === 1 ? 'try' : 'tries'} left.`, (p) => c.unlock(p), { wrong: c.locked !== 5 });
     } else if (v.v === 'home') home();
     else if (v.v === 'tasks') tasksView(v.project);
     else if (v.v === 'task') taskView(v.id);
