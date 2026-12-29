@@ -179,7 +179,7 @@ fn grok(mut lines: impl Iterator<Item = Value>, call: &str) -> Option<Found> {
 }
 
 /// A call's output without the lines Codex puts before it.
-fn codex_output(v: &Value) -> String {
+pub(super) fn codex_output(v: &Value) -> String {
     let head = |t: &str| (t.starts_with("Script completed") || t.starts_with("Script failed")) && t.trim_end().ends_with("Output:");
     match v {
         Value::Array(parts) if parts.first().and_then(|p| str_of(p, "text")).is_some_and(head) => text_of(&Value::Array(parts[1..].to_vec())),
@@ -188,7 +188,7 @@ fn codex_output(v: &Value) -> String {
 }
 
 /// One file of a `FileChange`: all of a new or a deleted one, else its diff without its file lines.
-fn codex_diff(c: &Value) -> String {
+pub(super) fn codex_diff(c: &Value) -> String {
     let content = str_of(c, "content").unwrap_or_default();
     match str_of(c, "type") {
         Some("add") => each(content, '+'),
@@ -214,7 +214,7 @@ fn hunks<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// The files of a patch in Codex's own form, each with its lines.
-fn patch_changes(patch: &str) -> Vec<RemoteChange> {
+pub(super) fn patch_changes(patch: &str) -> Vec<RemoteChange> {
     let mut files: Vec<(String, Vec<&str>)> = Vec::new();
     for l in patch.lines() {
         let marked = ["*** Add File: ", "*** Update File: ", "*** Delete File: "].iter().find_map(|m| l.strip_prefix(m));

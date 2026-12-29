@@ -117,7 +117,7 @@ struct RunSink<'a> {
 
 /// The conversation's `tool-results` folder, where a long output spills: `<id>\tool-results` beside
 /// the lead's `<id>.jsonl`, or above a subagent's `<id>\subagents\agent-<x>.jsonl`.
-fn spill_dir(transcript: &Path) -> Option<PathBuf> {
+pub(super) fn spill_dir(transcript: &Path) -> Option<PathBuf> {
     let parent = transcript.parent()?;
     let conv = if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("subagents")) { parent.parent()?.to_path_buf() } else { transcript.with_extension("") };
     Some(conv.join("tool-results"))
@@ -355,7 +355,7 @@ fn content_text(r: &Value) -> Option<String> {
 }
 
 /// The `<task-notification>`s that start a user record's text.
-fn notifications(s: &str, at: Option<u64>, out: &mut Vec<Event>) {
+pub(super) fn notifications(s: &str, at: Option<u64>, out: &mut Vec<Event>) {
     if !s.trim_start().starts_with("<task-notification>") {
         return;
     }

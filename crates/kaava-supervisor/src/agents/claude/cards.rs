@@ -1,5 +1,5 @@
-//! A finished agent's result card, from its own transcript (`kaava_ipc::cards`; kaava-native's Step 3):
-//! read once, start to end, when it has ended. Read-only; nothing of it is kept but the card.
+//! A Claude agent's result card, from its own transcript, read-only (`agents::cards` has the rules): one it
+//! sent out, read once, start to end, when it has ended ([`read`]); or its own last turn ([`last_turn`]).
 //!
 //! - **Its report**: its last `SubagentHandback`'s message (how Claude Code 2.1.330 and later end an
 //!   agent), else its last text.
@@ -8,54 +8,31 @@
 //!   one: counted from the call's own text).
 //! - **The checks it ran**: [`crate::checks`]' runs, as the status bar's (never "passed" unless the exit
 //!   or the runner's own summary says so).
-//! - **The badge** ([`judge`]): fixed rules over the order these happened in. What was not seen is
-//!   never claimed: a shell command after the last passing test that may have written files
-//!   ([`may_write`]) means the test does not cover what is there now. Notes and scratch files
-//!   ([`tested`]) are no test's business: an agent's report written after its tests changes nothing
-//!   (measured 2026-12-21 on 1,495 real agents: 64 of 70 "edited after its tests" were these).
+//! - **A turn** goes from the last prompt (not a local command that Claude did not answer, nor a message
+//!   taken up in the middle of a turn) to the end. What an agent it sent out changed is in that agent's
+//!   card, not here: so an agent that worked after the last passing test counts as a command that may
+//!   have written. An interruption, or an API error as its last word, is `failed`.
 use std::{
     io::{BufRead, BufReader},
     path::Path,
 };
 
-use kaava_ipc::{
-    CheckState,
-    cards::{Badge, CardCheck, CardFile, MAX_CARD_CHECKS, MAX_CARD_FILES, MAX_CARD_REPORT, ResultCard, Why},
-};
+use kaava_ipc::cards::ResultCard;
 use serde_json::Value;
 
-use super::{checks, records::EDIT_TOOLS, tail::open_shared};
-use crate::checks::{Kind, Run};
+use super::{
+    brief, checks,
+    records::{self, EDIT_TOOLS},
+    tail::open_shared,
+};
+use crate::agents::{
+    cards::{Edit, Found, Seen, card, may_write},
+    record::Event,
+    transcript::Window,
+};
 
 /// The most of a transcript read (a longer one: no card, never a wrong one).
 pub const READ_MAX: u64 = 256 << 20;
-
-struct Edit {
-    call: String,
-    /// Where in the transcript its call is.
-    at: usize,
-    path: String,
-    added: u32,
-    removed: u32,
-    done: bool,
-}
-
-struct Check {
-    call: String,
-    at: usize,
-    run: Run,
-}
-
-/// What a transcript shows, in order.
-#[derive(Default)]
-struct Seen {
-    edits: Vec<Edit>,
-    checks: Vec<Check>,
-    /// Shell calls that may write files, but the checks themselves.
-    writes: Vec<usize>,
-    text: Option<String>,
-    handback: Option<String>,
-}
 
 /// The card of the agent whose transcript is `path`, of conversation `session`: what it did (whose it
 /// is, the caller fills in). `None`: it can't be read whole.
@@ -136,13 +113,7 @@ fn take(r: &Value, session: &str, at: usize, spill: Option<&Path>, open: &mut ch
         }
         _ => {}
     }
-    for run in runs {
-        // Its result takes its call's place: a check is where it started.
-        match seen.checks.iter_mut().find(|c| c.call == run.call && c.run.kind == run.kind) {
-            Some(c) => c.run = run,
-            None => seen.checks.push(Check { call: run.call.clone(), at, run }),
-        }
-    }
+    seen.ran(runs, at);
 }
 
 /// The lines an edit call's own text adds and removes: lines at both ends that stay are not counted.
@@ -166,141 +137,149 @@ fn lines_of(input: &Value) -> (u32, u32) {
     count(&s(input, "old_string"), &(s(input, "new_string") + &s(input, "new_source")))
 }
 
-/// Whether a shell command may change files: it names something that writes. Erring to yes only ever
-/// takes a Verified away.
-fn may_write(command: &str) -> bool {
-    const WRITERS: [&str; 32] = [
-        "sed -i", "perl -", "tee ", "mv ", "cp ", "rm ", "touch ", "patch ", "ruby ", "git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull", "git cherry-pick", "git revert",
-        "npm i", "npm un", "pnpm add", "pnpm i", "yarn add", "cargo add", "cargo fix", "cargo fmt", "--write", "--fix", "set-content", "out-file", "add-content",
-    ];
-    let c = command.to_ascii_lowercase();
-    // `>` that is no `2>&1`, `->`, `=>`, or into nothing.
-    let mut to_file = c.replace("2>&1", " ").replace(">&2", " ").replace("->", " ").replace("=>", " ");
-    for nothing in ["2>/dev/null", ">/dev/null", "> /dev/null", "2>$null", ">$null", "> $null", ">nul", "> nul"] {
-        to_file = to_file.replace(nothing, " ");
-    }
-    // An interpreter given its program in the command shows whether it writes; one given a script
-    // does not.
-    let interpreter = ["python", "node "].iter().any(|i| c.contains(i));
-    let inline = ["<<", " -c ", " -e "].iter().any(|i| c.contains(i));
-    if interpreter && (!inline || ["write", "open(", "replace(", "unlink", "remove(", "rename"].iter().any(|w| c.contains(w))) {
-        return true;
-    }
-    to_file.contains('>') || WRITERS.iter().any(|w| c.contains(w)) || ["copy-item", "move-item", "remove-item", "new-item", "writealltext", "-replace"].iter().any(|w| c.contains(w))
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
 }
 
-/// A file that decides how everything else is checked or run.
-fn watched(path: &str) -> bool {
-    let p = path.replace('\\', "/").to_ascii_lowercase();
-    let name = p.rsplit('/').next().unwrap_or_default();
-    name == ".env"
-        || name.starts_with(".env.") && !name.ends_with(".example")
-        || matches!(name, "claude.md" | "agents.md" | "cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "poetry.lock" | "uv.lock" | "go.sum" | ".gitlab-ci.yml" | "azure-pipelines.yml" | "jenkinsfile")
-        || p.contains("/.github/workflows/")
-        || p.starts_with(".github/workflows/")
-        || p.contains("/.circleci/")
+/// Record `line`, if it may matter to a turn and is conversation `id`'s own (no agent's it sent out).
+fn own(line: &[u8], id: &str) -> Option<Value> {
+    const NEEDLES: [&[u8]; 3] = [b"\"assistant\"", b"\"user\"", b"<task-notification>"];
+    let has = |l: &[u8], n: &[u8]| memchr::memmem::find(l, n).is_some();
+    if has(&line[..line.len().min(100)], b"\"api-request") || !NEEDLES.iter().any(|n| has(line, n)) {
+        return None;
+    }
+    let r: Value = serde_json::from_slice(line).ok()?;
+    (str_of(&r, "sessionId").is_none_or(|s| s == id) && r.get("isSidechain").and_then(Value::as_bool) != Some(true)).then_some(r)
 }
 
-/// Whether a test could say anything of a file: not of notes, nor of a scratch file.
-fn tested(path: &str) -> bool {
-    let p = path.replace('\\', "/").to_ascii_lowercase();
-    let notes = [".md", ".mdx", ".txt", ".rst", ".csv", ".log"].iter().any(|e| p.ends_with(e));
-    let scratch = p.contains("/temp/") || p.starts_with("/tmp/") || p.contains("/scratchpad/");
-    watched(path) || !(notes || scratch)
-}
-
-/// Whether a report says that something went wrong (so a failed check does not contradict it).
-fn says_trouble(report: &str) -> bool {
-    let mut t = report.to_lowercase().replace('\u{2019}', "'");
-    // Said to be none of it.
-    for none in ["no failures", "no failing", "0 failures", "0 failed", "zero failures", "without failures", "no errors", "0 errors", "zero errors", "without errors", "without error", "error handling", "error message", "error state", "nothing failed", "none failed"] {
-        t = t.replace(none, " ");
-    }
-    ["fail", "error", "broke", "not pass", "n't pass", "not work", "n't work", "unable", "could not", "couldn't", "cannot", "can't", "blocked", "unresolved", "incomplete", "not finish", "n't finish", "still red", "crash"].iter().any(|w| t.contains(w))
-}
-
-/// The badge, from what was seen, in order.
-fn judge(seen: &Seen, report: Option<&str>) -> (Badge, Why) {
-    let any = seen.edits.iter().any(|e| e.done);
-    let done: Vec<&Edit> = seen.edits.iter().filter(|e| e.done && tested(&e.path)).collect();
-    let ended = || seen.checks.iter().filter(|c| c.run.outcome.state != CheckState::Running);
-    let last_test = ended().filter(|c| c.run.kind == Kind::Tests).max_by_key(|c| c.at);
-    // A failed build after the last test counts too: nothing passed since.
-    if let Some(c) = ended().max_by_key(|c| (c.at, c.run.kind == Kind::Tests))
-        && c.run.outcome.state == CheckState::Failed
-    {
-        let said = report.is_none_or(says_trouble);
-        return (if said { Badge::Unverified } else { Badge::Contradicted }, Why::LastFailed { said });
-    }
-    if done.is_empty() {
-        return (Badge::None, if any { Why::OnlyNotes } else { Why::NoChanges });
-    }
-    let Some(test) = last_test else {
-        return (Badge::Unverified, Why::NoTests { built: ended().any(|c| c.run.outcome.state == CheckState::Passed) });
-    };
-    if test.run.outcome.state != CheckState::Passed {
-        return (Badge::Unverified, Why::Unclear);
-    }
-    let mut after: Vec<&str> = done.iter().filter(|e| e.at >= test.at).map(|e| e.path.as_str()).collect();
-    after.sort_unstable();
-    after.dedup();
-    if !after.is_empty() {
-        return (Badge::Unverified, Why::EditsAfter { files: after.len() as u32 });
-    }
-    if seen.writes.iter().any(|w| *w >= test.at) {
-        return (Badge::Unverified, Why::CommandAfter);
-    }
-    if let Some(e) = done.iter().find(|e| watched(&e.path)) {
-        return (Badge::Unverified, Why::Watched { file: e.path.replace('\\', "/").rsplit('/').next().unwrap_or_default().to_owned() });
-    }
-    (Badge::Verified, Why::Passed)
-}
-
-fn card(mut seen: Seen, failed: bool) -> ResultCard {
-    let report = seen.handback.take().or(seen.text.take());
-    let (badge, why) = if failed { (Badge::None, Why::NoChanges) } else { judge(&seen, report.as_deref()) };
-    let mut files: Vec<CardFile> = Vec::new();
-    for e in seen.edits.iter().filter(|e| e.done) {
-        match files.iter_mut().find(|f| f.path == e.path) {
-            Some(f) => (f.added, f.removed) = (f.added + e.added, f.removed + e.removed),
-            None => files.push(CardFile { path: e.path.clone(), added: e.added, removed: e.removed }),
-        }
-    }
-    let tests: Vec<&Check> = seen.checks.iter().filter(|c| c.run.kind == Kind::Tests && c.run.outcome.state != CheckState::Running).collect();
-    let cut = report.as_ref().is_some_and(|r| r.len() > MAX_CARD_REPORT);
-    let report = report.map(|mut r| {
-        if cut {
-            let mut n = MAX_CARD_REPORT;
-            while !r.is_char_boundary(n) {
-                n -= 1;
+/// The last turn in `w`, of conversation `id`, whose transcript is `path`; `None`: its prompt is not in `w`.
+pub fn last_turn(w: &Window, id: &str, path: &Path) -> Option<Found> {
+    let lines: Vec<&[u8]> = w.records().collect();
+    let mut answered = false;
+    let start = lines.iter().rposition(|line| {
+        let Some(r) = own(line, id) else { return false };
+        match str_of(&r, "type") {
+            Some("assistant") => answered = true,
+            // A command of Claude Code's own (`/model`, `!ls`) that Claude did not take up is no turn.
+            Some("user") => {
+                // A skill called by its name.
+                let named = || answered && r["isMeta"] != true && brief::content_text(&r).is_some_and(|t| t.starts_with("<command-message>"));
+                return brief::prompt(&r).map_or_else(named, |p| answered || !(p.starts_with('/') || p.starts_with("<bash-")));
             }
-            r.truncate(n);
+            _ => {}
         }
-        r
-    });
-    ResultCard {
-        failed,
-        badge,
-        why,
-        report,
-        report_cut: cut,
-        files_n: files.len() as u32,
-        added: files.iter().map(|f| f.added).sum(),
-        removed: files.iter().map(|f| f.removed).sum(),
-        tests_n: tests.len() as u32,
-        tests_failed: tests.iter().filter(|c| c.run.outcome.state == CheckState::Failed).count() as u32,
-        checks: seen.checks[seen.checks.len().saturating_sub(MAX_CARD_CHECKS)..]
-            .iter()
-            .map(|c| CardCheck { command: c.run.command.clone(), tests: c.run.kind == Kind::Tests, state: c.run.outcome.state, passed: c.run.outcome.passed, failed: c.run.outcome.failed })
-            .collect(),
-        files: files.into_iter().take(MAX_CARD_FILES).collect(),
-        ..ResultCard::default()
+        false
+    })?;
+    let spill = records::spill_dir(path);
+    let (mut out, mut open, mut agents) = (Found::default(), checks::Open::default(), Agents::default());
+    for (at, line) in lines[start..].iter().enumerate() {
+        let Some(r) = own(line, id) else { continue };
+        let time = str_of(&r, "timestamp").and_then(super::clock::parse);
+        if at == 0 {
+            out.started = time;
+        }
+        take(&r, id, at, spill.as_deref(), &mut open, &mut out.seen);
+        let noted = agents.take(&r, at, &mut out.seen.writes);
+        for (call, status) in noted {
+            let mut runs = Vec::new();
+            open.notification(call.as_deref(), status.as_deref(), time, &mut runs);
+            out.seen.ran(runs, at);
+        }
+        end(&r, &mut out);
+        // Not a command of Claude Code's own typed after it.
+        if at == 0 || str_of(&r, "type") == Some("assistant") || out.failed || r.get("toolUseResult").is_some() {
+            out.finished = time.or(out.finished);
+        }
+    }
+    if !agents.out.is_empty() {
+        out.seen.writes.push(usize::MAX);
+    }
+    Some(out)
+}
+
+/// What record `r` says of the turn's end, over what the ones before it said.
+fn end(r: &Value, out: &mut Found) {
+    let flag = |k: &str| r.get(k).and_then(Value::as_bool) == Some(true);
+    match str_of(r, "type") {
+        Some("assistant") => {
+            let m = &r["message"];
+            let has = |kind: &str| m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["type"] == kind));
+            out.failed = flag("isApiErrorMessage");
+            out.ended = out.failed || !has("tool_use") && str_of(m, "stop_reason").map_or(has("text"), |s| s != "tool_use");
+        }
+        Some("user") => {
+            let stopped = str_of(r, "toolDenialKind") == Some("interrupted") || brief::content_text(r).is_some_and(|t| t.trim_start().starts_with("[Request interrupted"));
+            if stopped {
+                (out.ended, out.failed) = (true, true);
+            } else if r.get("toolUseResult").is_some() || brief::content_text(r).is_some_and(|t| t.trim_start().starts_with("<task-notification>")) {
+                // Claude goes on from here.
+                (out.ended, out.failed) = (false, false);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The agents a turn sent out: where one may have written files, which its lead's transcript doesn't show.
+#[derive(Default)]
+struct Agents {
+    calls: Vec<String>,
+    /// Sent out, and not back.
+    out: Vec<String>,
+    back: Vec<String>,
+}
+
+impl Agents {
+    /// Marks in `writes` that one may have written by line `at`; the calls a notification in `r` names,
+    /// with their status.
+    fn take(&mut self, r: &Value, at: usize, writes: &mut Vec<usize>) -> Vec<(Option<String>, Option<String>)> {
+        for b in r["message"]["content"].as_array().into_iter().flatten() {
+            match str_of(b, "type") {
+                Some("tool_use") if matches!(str_of(b, "name"), Some("Agent" | "Task")) => {
+                    self.calls.extend(str_of(b, "id").map(str::to_owned));
+                    writes.push(at);
+                }
+                Some("tool_result") if str_of(b, "tool_use_id").is_some_and(|id| self.calls.iter().any(|c| c == id)) => {
+                    let result = &r["toolUseResult"];
+                    match str_of(result, "agentId").filter(|_| result["status"] == "async_launched") {
+                        Some(agent) => self.out.push(agent.to_owned()),
+                        None => writes.push(at),
+                    }
+                }
+                _ => {}
+            }
+        }
+        let text = str_of(r, "content").map(str::to_owned).or_else(|| str_of(&r["attachment"], "prompt").map(str::to_owned)).or_else(|| brief::content_text(r));
+        let mut notes = Vec::new();
+        if let Some(t) = text {
+            records::notifications(&t, None, &mut notes);
+        }
+        let mut said = Vec::new();
+        for n in notes {
+            let Event::TaskNotification { task_id, tool_use_id, status, .. } = n else { continue };
+            // The same one is written twice (as it is queued, and as Claude takes it up).
+            if self.back.contains(&task_id) {
+                continue;
+            }
+            if self.out.contains(&task_id) {
+                writes.push(at);
+            }
+            self.out.retain(|a| *a != task_id);
+            self.back.push(task_id);
+            said.push((tool_use_id, status));
+        }
+        said
     }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use kaava_ipc::{
+        CheckState,
+        cards::{Badge, MAX_CARD_CHECKS, MAX_CARD_REPORT, Why},
+    };
 
     use super::*;
 
@@ -377,14 +356,7 @@ mod tests {
 
     #[test]
     fn files_are_counted_once_with_their_lines_and_a_refused_edit_not_at_all() {
-        let c = T::default()
-            .edit("src/a.rs")
-            .edit("src/a.rs")
-            .call("Write", json!({ "file_path": "new.md", "content": "one\ntwo\nthree\n" }), false, "ok", json!({ "type": "create", "structuredPatch": [] }))
-            .call("Edit", json!({ "file_path": "src/b.rs", "old_string": "keep\nold\nkeep2", "new_string": "keep\nnew\nnewer\nkeep2" }), false, "ok", Value::Null)
-            .call("Edit", json!({ "file_path": "src/never.rs", "old_string": "x", "new_string": "y" }), true, "String to replace not found", Value::Null)
-            .says("Done.")
-            .card();
+        let c = T::default().edit("src/a.rs").edit("src/a.rs").call("Write", json!({ "file_path": "new.md", "content": "one\ntwo\nthree\n" }), false, "ok", json!({ "type": "create", "structuredPatch": [] })).call("Edit", json!({ "file_path": "src/b.rs", "old_string": "keep\nold\nkeep2", "new_string": "keep\nnew\nnewer\nkeep2" }), false, "ok", Value::Null).call("Edit", json!({ "file_path": "src/never.rs", "old_string": "x", "new_string": "y" }), true, "String to replace not found", Value::Null).says("Done.").card();
         let files: Vec<_> = c.files.iter().map(|f| (f.path.as_str(), f.added, f.removed)).collect();
         assert_eq!(files, [("src/a.rs", 4, 2), ("new.md", 3, 0), ("src/b.rs", 2, 1)]);
         assert_eq!((c.files_n, c.added, c.removed), (3, 9, 3));
@@ -423,15 +395,5 @@ mod tests {
         std::fs::write(&p, T::default().edit("a.rs").0.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
         let c = read(&p, CONV, true).unwrap();
         assert_eq!((c.failed, c.badge, c.files_n), (true, Badge::None, 1), "its files are still told");
-    }
-
-    #[test]
-    fn commands_that_may_write_and_ones_that_only_read() {
-        for w in ["echo x > a.txt", "cat a >> b", "npm install zod", "git checkout -- a.rs", "python fix.py", "npx prettier --write .", "Set-Content a.txt x", "(Get-Content a) -replace 'x','y'"] {
-            assert!(may_write(w), "{w}");
-        }
-        for r in ["git status 2>&1", "rg foo 2>/dev/null", "ls -la", "cat a.rs | head", "python -c \"import json; print(json.load(f))\"", "git diff --stat", "Get-Content a.txt 2>$null", "rg 'fn a() -> b'"] {
-            assert!(!may_write(r), "{r}");
-        }
     }
 }

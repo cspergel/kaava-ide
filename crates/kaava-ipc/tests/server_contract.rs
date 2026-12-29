@@ -314,6 +314,7 @@ fn expected(name: &str) -> ServerMsg {
         "remote_pin_refused" => ServerMsg::RemotePinRefused { reason: kaava_ipc::PinRefusal::Wrong, tries: 4 },
         "links_told" => ServerMsg::LinksTold,
         "remote_off" => ServerMsg::RemoteOff,
+        "card_turn" => ServerMsg::Card(Box::new(kaava_ipc::cards::ResultCard { session_id: 3, started_at: 5, finished_at: 9, ..Default::default() })),
         "card" => ServerMsg::Card(Box::new(kaava_ipc::cards::ResultCard {
             session_id: 3,
             agent: "a1".into(),

@@ -39,15 +39,20 @@ pub(super) const FIRST_BACK: u64 = 1 << 20;
 /// What `read` finds in the transcript at `path`, looking back as far as it must: a window four times
 /// as long each time, until `read` says that no longer one would change its answer, the window is
 /// the whole file, or it is [`MAX_BACK`].
-pub fn look_back<T>(path: &Path, mut read: impl FnMut(&Window) -> (T, bool)) -> io::Result<T> {
-    let mut back = FIRST_BACK;
+pub fn look_back<T>(path: &Path, read: impl FnMut(&Window) -> (T, bool)) -> io::Result<T> {
+    look_back_within(path, MAX_BACK, read)
+}
+
+/// [`look_back`], at most `most` bytes.
+pub(super) fn look_back_within<T>(path: &Path, most: u64, mut read: impl FnMut(&Window) -> (T, bool)) -> io::Result<T> {
+    let mut back = FIRST_BACK.min(most);
     loop {
         let w = tail(path, back)?;
         let (found, settled) = read(&w);
-        if settled || !w.cut || back >= MAX_BACK {
+        if settled || !w.cut || back >= most {
             return Ok(found);
         }
-        back = (back * 4).min(MAX_BACK);
+        back = (back * 4).min(most);
     }
 }
 

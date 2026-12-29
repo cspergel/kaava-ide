@@ -19,6 +19,7 @@
 //! ([`crate::agents::guard_home`]). Kaava never writes in it.
 
 pub mod adapter;
+pub mod cards;
 pub mod link;
 pub mod records;
 pub mod resume;

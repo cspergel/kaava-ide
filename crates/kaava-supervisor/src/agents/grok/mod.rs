@@ -22,6 +22,7 @@
 //! write: a session kept only there is not linked.
 
 pub mod adapter;
+pub mod cards;
 pub mod records;
 pub mod resume;
 pub mod review;

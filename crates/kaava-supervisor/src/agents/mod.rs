@@ -18,6 +18,7 @@ pub mod codex;
 pub mod grok;
 // The call such an agent runs now, for the agents card and the phone.
 pub mod calls;
+pub mod cards;
 // Any Agent Client Protocol agent, as a Kaava-drawn conversation (docs/plans/2026-11-29-acp-adapter.md).
 pub mod acp;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).

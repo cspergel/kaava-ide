@@ -12,6 +12,13 @@ use crate::{SessionId, repo::CheckState};
 
 pub const FEATURE_CARDS: &str = "result_cards";
 
+/// The feature: a tab's **own** agent has a card too ([`ResultCard::agent`] empty), of its last turn alone:
+/// from the prompt that began it (one sent while it worked is part of it) to its end. Made each time its turn
+/// ends, in the last one's place, even with no file and no check in it. Two cases send none, so a client that
+/// saw the tab work again hides the old card until another comes: a turn too long to read back, and a
+/// conversation with no prompt in it.
+pub const FEATURE_TURN_CARDS: &str = "turn_cards";
+
 /// The most of a report a card carries, in bytes, cut at a character.
 pub const MAX_CARD_REPORT: usize = 8 * 1024;
 /// The most files and checks a card lists; the rest are counted.
@@ -89,12 +96,15 @@ pub struct CardFile {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ResultCard {
     pub session_id: SessionId,
-    /// The agent's id, as in the Spy's [`crate::Child`].
+    /// The agent's id, as in the Spy's [`crate::Child`]; empty: the tab's own ([`FEATURE_TURN_CARDS`]), whose
+    /// `name` is empty too.
     pub agent: String,
     pub name: String,
-    /// It ended without finishing (failed, or its session went away).
+    /// It ended without finishing (failed, or its session went away; a turn: interrupted, or ended by an
+    /// error, as its records say).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// Unix ms. A Grok turn's: to the minute.
     pub started_at: u64,
     pub finished_at: u64,
     #[serde(default)]
@@ -119,7 +129,8 @@ pub struct ResultCard {
     /// The latest, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CardCheck>,
-    /// All of its test runs that ended, and how many of them failed.
+    /// All of its test runs that ended, and how many of them failed (the others did not all pass: a
+    /// [`CardCheck::state`] of `finished` says only that it ended).
     #[serde(default)]
     pub tests_n: u32,
     #[serde(default)]

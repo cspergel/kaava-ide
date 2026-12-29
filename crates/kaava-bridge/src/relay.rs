@@ -624,6 +624,17 @@ mod tests {
         assert_eq!(r.from_phone(r#"{"type":"shell_suggestions"}"#, true), not_allowed());
     }
 
+    /// A result card is the desktop's alone: an agent's it sent out, and a tab's own turn (`agent` empty);
+    /// nor can a phone ask for them.
+    #[test]
+    fn no_result_card_goes_on_to_a_phone() {
+        for agent in ["a1", ""] {
+            assert!(!forwarded(&ServerMsg::Card(Box::new(kaava_ipc::cards::ResultCard { session_id: 3, agent: agent.into(), ..Default::default() }))), "{agent:?}");
+        }
+        assert_eq!(relay().from_phone(r#"{"type":"watch_cards"}"#, true), not_allowed());
+        assert!(!PHONE_FEATURES.iter().any(|f| [kaava_ipc::cards::FEATURE_CARDS, kaava_ipc::cards::FEATURE_TURN_CARDS].contains(f)));
+    }
+
     /// New project (docs/plans/2026-11-29-new-project.md): a folder and `git init` on the PC are
     /// never asked for from the phone, and neither reply goes on to it.
     #[test]

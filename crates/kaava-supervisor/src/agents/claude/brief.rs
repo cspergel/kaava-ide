@@ -202,7 +202,7 @@ fn blocks(r: &Value) -> Vec<&Value> {
 }
 
 /// A user record's text: its string content, or its text blocks joined.
-fn content_text(r: &Value) -> Option<String> {
+pub(super) fn content_text(r: &Value) -> Option<String> {
     match r.get("message").and_then(|m| m.get("content")) {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Array(a)) => {
