@@ -130,7 +130,8 @@ impl SentRuns {
                 return;
             }
             let home = s.homes.entry(claude.to_path_buf()).or_default();
-            // Not there until the plugin first runs: tried again at each link.
+            // Not there until the plugin first runs: tried again at each link, and as Claude goes on
+            // ([`Self::decorate`]).
             if home.watch.is_none() && root.is_dir() {
                 let (me, at) = (self.me.clone(), claude.to_path_buf());
                 home.watch = DirWatch::start_tree(&root, FALLBACK, DEGRADED, move || {
@@ -188,7 +189,16 @@ impl SentRuns {
 
     /// Tab `id`'s state with the runs its Claude sent; `None`: none.
     pub fn decorate(&self, id: SessionId, s: &SpyState) -> Option<SpyState> {
-        let sent = self.state.lock().unwrap().told.get(&id).filter(|r| !r.is_empty()).cloned()?;
+        let (sent, late) = {
+            let st = self.state.lock().unwrap();
+            // The plugin's first run ever made its folder after this tab was linked: watched from here on.
+            let late = st.tabs.get(&id).filter(|(home, conv)| !conv.is_empty() && st.homes.get(home).is_none_or(|h| h.watch.is_none())).filter(|(home, _)| STATE.iter().fold(home.clone(), |p, s| p.join(s)).is_dir()).map(|(_, conv)| conv.clone());
+            (st.told.get(&id).filter(|r| !r.is_empty()).cloned(), late)
+        };
+        if let Some(conv) = late {
+            self.linked(id, &conv);
+        }
+        let sent = sent?;
         Some(SpyState { sent, ..s.clone() })
     }
 
@@ -261,6 +271,7 @@ fn runs(bytes: &[u8], dir: &Path) -> Option<Vec<Run>> {
                         phase,
                         started_at: time(j, "startedAt").or_else(|| time(j, "createdAt")).unwrap_or(0),
                         finished_at: time(j, "completedAt"),
+                        folder: text(j, "workspaceRoot"),
                         conversation: None,
                     },
                 })
@@ -432,6 +443,25 @@ mod tests {
         assert!(sent(&r, 1).is_empty());
         r.ended(2);
         let _ = (fs::remove_dir_all(&claude), fs::remove_dir_all(&codex));
+    }
+
+    /// Must fail: the plugin's first run ever, in a tab linked before its folder was there, would never show.
+    #[test]
+    fn the_first_run_ever_is_found_as_claude_goes_on() {
+        let claude = scratch("first");
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let r = SentRuns::new(None, Box::new(move |id| tx.lock().unwrap().send(id).unwrap()));
+        r.claude_tab(1, &claude);
+        r.linked(1, "c1");
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        let dir = STATE.iter().fold(claude.clone(), |p, s| p.join(s)).join("shop-1");
+        write(&dir, &[job("task-1", "c1", "running", serde_json::json!({"pid": std::process::id()}))]);
+        assert!(sent(&r, 1).is_empty());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(1));
+        assert_eq!(sent(&r, 1).len(), 1);
+        r.ended(1);
+        let _ = fs::remove_dir_all(&claude);
     }
 
     /// Must fail: a run whose process is gone would be "working" for good; a review with no rollout

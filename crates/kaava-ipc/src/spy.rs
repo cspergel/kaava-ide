@@ -222,6 +222,9 @@ pub struct SentRun {
     pub started_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
+    /// The folder it works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Its own conversation, once it is over and only if it was kept: it can be continued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,

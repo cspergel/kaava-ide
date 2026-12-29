@@ -723,8 +723,8 @@ fn spy_expected(name: &str) -> ServerMsg {
             }),
         },
         "spy_sent" => {
-            let run = |id: &str, label: &str, state, started_at| kaava_ipc::SentRun { id: id.into(), agent: "codex".into(), label: label.into(), review: false, state, phase: None, started_at, finished_at: None, conversation: None };
-            let done = kaava_ipc::SentRun { phase: Some("done".into()), finished_at: Some(1_795_579_551_470), conversation: Some("c9".into()), ..run("task-1", "Fix the price", ChildState::Done, 1_795_579_541_470) };
+            let run = |id: &str, label: &str, state, started_at| kaava_ipc::SentRun { id: id.into(), agent: "codex".into(), label: label.into(), review: false, state, phase: None, started_at, finished_at: None, folder: None, conversation: None };
+            let done = kaava_ipc::SentRun { phase: Some("done".into()), finished_at: Some(1_795_579_551_470), folder: Some(r"C:\work".into()), conversation: Some("c9".into()), ..run("task-1", "Fix the price", ChildState::Done, 1_795_579_541_470) };
             let review = kaava_ipc::SentRun { review: true, ..run("review-1", "Review working tree", ChildState::Working, 1_795_579_561_470) };
             ServerMsg::Spy { session_id: 4, spy: Box::new(SpyState { sent: vec![done, review], ..SpyState::default() }) }
         }
