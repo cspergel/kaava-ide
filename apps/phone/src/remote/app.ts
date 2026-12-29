@@ -8,8 +8,8 @@ import { batch } from './batch';
 import { pairViews } from './pair';
 import { choiceWords, isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
 import { promptLine, type Shell } from './shell';
-import { alsoWords, cardWords, inOrder, MAX_TASK, notATask, stageMark, stageMore, stageWords, summary, type Agent, type Changed, type Task } from './tasks';
-import { afterSend, current, lineOf, merged, pressing, PROGRAM, type Line, type One, type Side } from './together';
+import { alsoWords, cardWords, inOrder, MAX_TASK, NAME, notATask, stageMark, stageMore, stageWords, summary, type Agent, type Changed, type Task } from './tasks';
+import { afterSend, current, lineOf, merged, opensOn, PAIR, pressing, PROGRAM, type Line, type One, type Side } from './together';
 import { DUO, duoLine, duoSub, LATE, notADuo, type DuoKind } from './duo';
 import { bits, callMore, callWords, sumWords, type Call, type Step } from './talk';
 import type { Photos } from './photos';
@@ -46,7 +46,7 @@ interface Both {
   note: string;
 }
 
-const AGENTS: Agent[] = ['claude', 'codex'];
+const AGENTS = Object.keys(NAME) as Agent[];
 const GRID: Array<[number, number]> = [[11, 15], [12, 17], [13, 18], [15, 21], [17, 24], [20, 28]];
 const READ = [15, 17, 19, 22, 25];
 /** The five always in reach; every other key is one tap away, behind the dots. */
@@ -170,15 +170,17 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   /** A project from Home: what asks in it or answered since is shown, whichever chat was picked before. */
   function openProject(id: string): void {
     const tabs = tabsOf(project(id));
-    const has: Kind[] = [];
+    const [has, news]: [Kind[], Kind[]] = [[], []];
     for (const kind of [...AGENTS, 'shell'] as Kind[]) {
       const t = chatFor(project(id), kind, true);
       if (!t) continue;
       has.push(kind);
-      if (t.mark === 'need' || t.unseen) picked.set(id + kind, t.id);
+      if (t.mark !== 'need' && !t.unseen) continue;
+      picked.set(id + kind, t.id);
+      if (kind !== 'shell') news.push(kind);
     }
     const agents = has.filter((k) => k !== 'shell');
-    push({ v: 'tab', project: id, side: agents.length === 2 ? 'both' : (agents[0] ?? (tabs.length > 0 ? 'shell' : 'claude')) });
+    push({ v: 'tab', project: id, side: opensOn(agents, news) ?? (tabs.length > 0 ? 'shell' : 'claude') });
   }
   /** The chat or terminal `id`, in its project. */
   function open(id: number): void {
@@ -216,7 +218,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const p = project(v.project);
     const was = (v.ids ?? []).filter((id) => tabsOf(p).some((t) => t.id === id));
     if (v.side === 'both') {
-      const ids = was.length === 2 ? was : AGENTS.flatMap((a) => chatFor(p, a)?.id ?? []);
+      const ids = was.length === 2 ? was : PAIR.flatMap((a) => chatFor(p, a)?.id ?? []);
       if (ids.length === 2) {
         visit += 1;
         fitted = true;
@@ -852,7 +854,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const v = top();
     const p = here();
     if (v.v === 'tab' && !starting && c.conn === 'live') {
-      const has = AGENTS.map((a) => chatFor(p, a));
+      const has = PAIR.map((a) => chatFor(p, a));
       // One of the two was closed, or the chat that was missing is there: the view follows.
       if (v.side === 'both' && (c.pair.length !== 2 || c.pair.some((id) => !c.tab(id)))) {
         if (!has[0] && !has[1]) return back();
@@ -898,14 +900,17 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     if (chats) q('.name').setAttribute('aria-label', `${title}, ${sub}. All chats${inside > 0 ? `. ${inside} more ${inside > 1 ? 'need' : 'needs'} you` : ''}`);
     // The switch: for a project with an agent in it.
     const agents = AGENTS.filter((a) => chatFor(p, a) || starting?.kind === a);
+    const pair = PAIR.every((a) => agents.includes(a));
     q('.side').hidden = v.v !== 'tab' || kind === 'shell' || agents.length === 0;
     for (const b of view.querySelectorAll<HTMLButtonElement>('.side button')) {
       const x = b.dataset.side as Side;
       b.setAttribute('aria-pressed', String(v.v === 'tab' && v.side === x));
-      b.disabled = x === 'both' && agents.length < 2;
+      // Of an agent that is seldom here, only once it has a chat.
+      b.hidden = x !== 'both' && x !== 'shell' && !PAIR.includes(x) && !agents.includes(x);
+      b.disabled = x === 'both' && !pair;
       const asks = !!p && asksAside(p, x);
       b.classList.toggle('asks', asks);
-      b.setAttribute('aria-label', x === 'both' ? (agents.length < 2 ? 'Together, once both have a chat' : 'Together') : `${PROGRAM[x]}${asks ? ', needs you' : ''}`);
+      b.setAttribute('aria-label', x === 'both' ? (!pair ? 'Together, once Claude and Codex both have a chat' : 'Together') : `${PROGRAM[x]}${asks ? ', needs you' : ''}`);
     }
     fill(q('.off'), `${c.conn}${c.asOf}`, () => [strip()]);
     // A shell is its commands, except while one of them has the whole screen.
@@ -1705,7 +1710,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       const all = c.projects().filter((x) => x.id !== '');
       const p = inTab() && here()?.id ? here() : null;
       if (all.length === 0) return ['New chat', [h('p', null, 'Open Kaava on the PC once, so this phone knows your projects.')]];
-      const kinds = seg([['claude', 'Claude'], ['codex', 'Codex'], ['shell', 'Terminal']], kindNew, (k) => ((kindNew = k as Kind), show('new')));
+      const kinds = seg([...AGENTS.filter((a) => PAIR.includes(a) || all.some((x) => x.groups.some((g) => g.tabs.some((t) => t.kind === a || t.gives.includes(a))))), 'shell' as const].map((k): [string, string] => [k, PROGRAM[k]]), kindNew, (k) => ((kindNew = k as Kind), show('new')));
       return [
         p ? `New chat in ${p.name}` : 'New chat',
         p ? [kinds, btn('Start', () => start(p.id, kindNew), '.gold.full1', !c.live)] : [kinds, h('div.lines', null, ...all.map((x) => line(kindNew === 'shell' ? 'term' : 'chat', `In ${x.name}`, () => start(x.id, kindNew), { off: !c.live })))],
@@ -1735,7 +1740,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     to: () => {
       const b = boxOf();
       const pick = (to: Both['to']): void => (Object.assign(b, { to, narrowed: false }), shut(), tabFill());
-      return ['Send to', [...AGENTS.map((a) => line(null, PROGRAM[a], () => pick(a), { on: b.to === a })), line(null, 'Both', () => pick('both'), { sub: 'Best for questions. Asked for a change, both would make it.', on: b.to === 'both' })], 'list'];
+      return ['Send to', [...PAIR.map((a) => line(null, PROGRAM[a], () => pick(a), { on: b.to === a })), line(null, 'Both', () => pick('both'), { sub: 'Best for questions. Asked for a change, both would make it.', on: b.to === 'both' })], 'list'];
     },
     more: () => {
       const t = c.tab(tabId);

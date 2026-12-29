@@ -9,7 +9,7 @@ import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
 import { merge, type Shell } from './shell';
 import { duos as duosOf, type Duo, type DuoKind } from './duo';
-import { agents, cleanTask, seen as seenOf, tasks as tasksOf, type Agent, type Seen, type Task } from './tasks';
+import { agents, cleanTask, isAgent, NAME, seen as seenOf, tasks as tasksOf, type Agent, type Seen, type Task } from './tasks';
 import { lastAt, pressing, type How, type Round } from './together';
 import { boxHolds, gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
 
@@ -48,7 +48,7 @@ export type AgentState = 'working' | 'needs_you' | 'done' | 'idle';
 export type Key =
   | 'enter' | 'esc' | 'tab' | 'shift_tab' | 'up' | 'down' | 'left' | 'right' | 'home' | 'end' | 'page_up' | 'page_down'
   | 'backspace' | 'delete' | 'ctrl_c' | 'ctrl_d' | 'ctrl_l' | 'ctrl_o' | 'ctrl_r' | 'ctrl_z';
-export type Kind = 'shell' | 'claude' | 'codex';
+export type Kind = 'shell' | Agent;
 /** How a change of the PIN went: null once the PC has saved it. */
 export type PinWent = { why: 'wrong' | 'not_saved' | 'late' | 'unsent'; tries: number } | null;
 export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed' | 'no_window' | 'no_task' | 'no_photo';
@@ -575,7 +575,7 @@ export class Client {
         this.sessions.set(tab, { alive: true, exitCode: null, title: str(s?.title) ? s.title : '', agent: str(s?.agent) ? s.agent : s?.program === 'claude' ? 'claude' : null, key: str(s?.key) ? s.key : null });
         const p = this.workspace.find((w) => w.id === m.project);
         // The desktop names it when it has made the tab; until then the phone's own word.
-        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell', gives: [], critic: null });
+        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: isAgent(s?.agent) ? NAME[s.agent] : s?.program === 'claude' ? 'Claude' : 'Shell', gives: [], critic: null });
         this.onStarted(String(m.id), tab);
         break;
       }
@@ -663,7 +663,7 @@ export class Client {
     if (!s) return null;
     const st = this.states.get(id);
     const agent = st?.agent ?? s.agent;
-    const kind: Kind = agent === 'claude' || agent === 'codex' ? agent : 'shell';
+    const kind: Kind = isAgent(agent) ? agent : 'shell';
     const state = s.alive && kind !== 'shell' ? (st?.state ?? null) : null;
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;

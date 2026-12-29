@@ -6,7 +6,10 @@ import type { Mark } from './client';
 type Obj = Record<string, unknown>;
 /** `rested`: this page's own, when the PC's window is closed and the agent has stopped since. */
 export type Stage = 'making' | 'not_begun' | 'working' | 'needs_you' | 'counting' | 'nothing' | 'ready' | 'bringing' | 'brought_in' | 'conflict' | 'failed' | 'gone' | 'rested' | 'unknown';
-export type Agent = 'claude' | 'codex';
+export type Agent = 'claude' | 'codex' | 'grok';
+/** Each agent's name. Another agent is one line here and in `Agent`, and its colour in `remote.css`. */
+export const NAME: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
+export const isAgent = (x: unknown): x is Agent => typeof x === 'string' && Object.hasOwn(NAME, x);
 
 export interface Task {
   /** The PC's number for it. */
@@ -56,7 +59,7 @@ const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(
 const id = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const words = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const list = (v: unknown): Obj[] => (Array.isArray(v) ? (v as unknown[]).filter((x): x is Obj => typeof x === 'object' && x !== null) : []);
-export const agents = (v: unknown): Agent[] => (Array.isArray(v) ? v.filter((x): x is Agent => x === 'claude' || x === 'codex') : []);
+export const agents = (v: unknown): Agent[] => (Array.isArray(v) ? v.filter(isAgent) : []);
 
 export function tasks(v: unknown): Task[] {
   return list(v).flatMap((t) => {
@@ -169,7 +172,7 @@ export const stageMark = (t: Task): Mark => {
 };
 /** A task on its card in the chat: who, and how far. */
 export function cardWords(t: Task): string {
-  const who = t.agent === 'claude' ? 'Claude' : t.agent === 'codex' ? 'Codex' : 'Its agent';
+  const who = t.agent ? NAME[t.agent] : 'Its agent';
   const files = t.files === 0 ? '' : ` · ${t.files === 1 ? '1 file' : `${t.files} files`}`;
   switch (t.stage) {
     case 'making':

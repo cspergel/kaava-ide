@@ -3,11 +3,23 @@
 // message sent to both.
 import type { Chat, Kind, Refusal, Tab } from './client';
 import { bits, type Bit } from './talk';
-import type { Task } from './tasks';
+import { NAME, type Agent, type Task } from './tasks';
 
-export const PROGRAM: Record<Kind, string> = { claude: 'Claude', codex: 'Codex', shell: 'Terminal' };
+export const PROGRAM: Record<Kind, string> = { ...NAME, shell: 'Terminal' };
 /** What a project is opened on: both its agents' chats as one, one agent's, or a terminal. */
 export type Side = 'both' | Kind;
+/** The two that "Together" shows as one conversation; another agent has a chat of its own beside it. */
+export const PAIR: Agent[] = ['claude', 'codex'];
+
+/**
+ * What a project is opened on, of the agents with a chat in it (`has`) and those that ask or answered unread
+ * (`news`): the two as one, unless only another agent has news. `null`: no agent has a chat.
+ */
+export function opensOn(has: Kind[], news: Kind[]): Side | null {
+  const pair = PAIR.every((a) => has.includes(a));
+  if (pair && (news.length === 0 || news.some((k) => (PAIR as Kind[]).includes(k)))) return 'both';
+  return news[0] ?? has[0] ?? null;
+}
 
 // ---- which chat ----
 

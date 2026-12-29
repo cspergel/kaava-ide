@@ -7,7 +7,7 @@
   --gold:#d6b25e;--gold2:#ecd08a;--on:#1a1206;
   --work:#6cb6f0;--done:#5fd39a;--need:#ff9e5e;--fail:#ff8585;
   --ink:#e4e4e8;--need-bg:#241d1a;--fail-bg:#24191c;
-  --claude:#c2b1ff;--codex:#5fd3c4;
+  --claude:#c2b1ff;--codex:#5fd3c4;--grok:#dfe3ea;
   /* names the pairing screens and the terminal still use */
   --s2:var(--up);--b3:#4a4a52;--b1:var(--line);
   --ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -33,7 +33,7 @@ svg{display:block;flex:none}
 
 /* ---- states and colours ---- */
 .c-need{color:var(--need)}.c-work{color:var(--work)}.c-done{color:var(--done)}.c-fail{color:var(--fail)}.c-idle{color:var(--tx2)}
-.a-claude{color:var(--claude)}.a-codex{color:var(--codex)}.a-shell{color:var(--tx2)}
+.a-claude{color:var(--claude)}.a-codex{color:var(--codex)}.a-grok{color:var(--grok)}.a-shell{color:var(--tx2)}
 .p-gold{--p:#e2bf6b}.p-blue{--p:#8fc1ff}.p-teal{--p:#5fd3c4}.p-green{--p:#9bd66f}.p-violet{--p:#c2b1ff}.p-pink{--p:#f79ac4}
 .spot{display:inline-block;flex:none;width:8px;height:8px;border-radius:2.5px;background:var(--p);margin-left:9px;vertical-align:2px}
 .dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--gold)}

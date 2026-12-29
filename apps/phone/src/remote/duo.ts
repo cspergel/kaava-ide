@@ -1,6 +1,6 @@
 // "Build, then critique" and "Let them discuss it" (crates/kaava-ipc/src/duo.rs): the PC's window runs
 // both, by its own rules. The phone asks, shows the PC's words for how it goes, and has Stop. No DOM here.
-import { MAX_TASK, type Agent } from './tasks';
+import { MAX_TASK, NAME, type Agent } from './tasks';
 
 type Obj = Record<string, unknown>;
 export type DuoKind = 'critique' | 'discuss';
@@ -15,7 +15,6 @@ export interface Duo {
   /** When it ended, by the PC's clock. */
   at: number | null;
 }
-const NAME: Record<Agent, string> = { claude: 'Claude', codex: 'Codex' };
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const words = (v: unknown): string => (typeof v === 'string' ? v : '');
 

@@ -81,6 +81,13 @@ env.KAAVA_CODEX_PATH = path.join(dir, 'codex.exe');
 env.KAAVA_CODEX_HOME = codexHome;
 fs.copyFileSync(path.join(bin, 'kaava-test-fake-codex.exe'), env.KAAVA_CODEX_PATH);
 fs.writeFileSync(`${env.KAAVA_CODEX_PATH}.codex-home`, codexHome);
+// Grok's stand-in the same way (no real Grok runs).
+const grokHome = path.join(dir, 'grok');
+fs.mkdirSync(grokHome);
+env.KAAVA_GROK_PATH = path.join(dir, 'grok.exe');
+env.KAAVA_GROK_HOME = grokHome;
+fs.copyFileSync(path.join(bin, 'kaava-test-fake-grok.exe'), env.KAAVA_GROK_PATH);
+fs.writeFileSync(`${env.KAAVA_GROK_PATH}.grok-home`, grokHome);
 // Claude Code's stand-in the same way (no real Claude runs), each prompt a line of its transcript.
 const claudeHome = path.join(dir, 'claude');
 fs.mkdirSync(path.join(claudeHome, 'sessions'), { recursive: true });
@@ -506,6 +513,23 @@ async function main() {
   await setSize('Auto');
   say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }] });
 
+  // (l) Grok: a chat with its own name, whose button is there only while it has one.
+  say({ type: 'spawn_agent', agent: 'grok', cwd: work, cols: 120, rows: 30 });
+  const grokTab = (await hear((m) => m.type === 'spawned')).session.session_id;
+  tabsOf([...names, [grokTab, 'Score table']]);
+  await wait(1500);
+  say({ type: 'input', session_id: grokTab, data: 'prompt check the score table\r' });
+  await row('Score table');
+  check('l_groks_tab_is_a_chat_of_its_own', await until('the chat', `document.querySelector('.bit.you')?.innerText.includes('check the score table') && document.querySelector('.name .sub').innerText === 'Score table' && document.querySelector('.side [data-side=grok]').getAttribute('aria-pressed') === 'true' && document.querySelector('#say').placeholder === 'Message Grok'`));
+  say({ type: 'input', session_id: grokTab, data: 'answer Two equal scores swap places.\r' });
+  check('l_groks_answer_comes_by_itself', await until('the answer', `document.querySelector('.said-by')?.innerText.includes('Two equal scores')`));
+  const wide = await audit();
+  check('l_the_switch_fits_with_three_agents', wide === '' && (await ev(`return [...document.querySelectorAll('.side button')].filter((b) => b.offsetParent).length`)) === 4, wide);
+  await shot('12-grok-chat');
+  await tap('.back');
+  await until('Home', `document.querySelector('.hbody')`);
+  say({ type: 'kill', session_id: grokTab });
+
   // (g) An agent's tab opened from its project is its conversation, live: what was said, what it did.
   say({ type: 'spawn_agent', agent: 'codex', cwd: work, cols: 120, rows: 30 });
   const agentTab = (await hear((m) => m.type === 'spawned')).session.session_id;
@@ -515,6 +539,7 @@ async function main() {
   say({ type: 'input', session_id: agentTab, data: 'prompt fix the lint\r' });
   await row('Lint fixes');
   check('g_an_agents_tab_opens_as_a_chat', await until('the chat', `document.querySelector('.bit.you')?.innerText.includes('fix the lint') && !document.querySelector('.grid')?.offsetParent`));
+  check('l_no_button_for_an_agent_without_a_chat', await ev(`return !document.querySelector('.side [data-side=grok]').offsetParent`));
   check('g_its_head_says_which_agent', await until('Codex in its head', `document.querySelector('.name .sub').innerText === 'Lint fixes' && document.querySelector('.side [data-side=codex]').getAttribute('aria-pressed') === 'true' && document.querySelector('#say').placeholder === 'Message Codex'`));
   const rollout = fs.readdirSync(codexHome, { recursive: true }).map(String).find((f) => f.endsWith('.jsonl'));
   const add = (type, payload) => fs.appendFileSync(path.join(codexHome, rollout), `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Chat, Tab } from './client';
 import type { Item } from './talk';
 import type { Task } from './tasks';
-import { afterSend, current, lineOf, merged, pressing, type Line } from './together';
+import { afterSend, current, lineOf, merged, opensOn, pressing, type Line } from './together';
 
 const you = (text: string, at?: number): Item => ({ kind: 'you', text, at });
 const said = (text: string, at?: number): Item => ({ kind: 'said', text, at });
@@ -91,6 +91,14 @@ describe("a project's chats", () => {
   it('what asks comes first, the longest waiting; then failed, unread, at work, and the newest', () => {
     const l = [tab(1, { since: 9 }), tab(2, { mark: 'work' }), tab(3, { mark: 'done', unseen: true }), tab(4, { mark: 'fail', unseen: true }), tab(5, { mark: 'need', since: 8 }), tab(6, { mark: 'need', since: 3 }), tab(7, { since: 2 }), tab(8, { mark: 'done', since: 10 })];
     expect(ids(pressing(l))).toEqual([6, 5, 4, 3, 2, 8, 1, 7]);
+  });
+  it('a project opens on the two as one, on a third agent only when it alone has news', () => {
+    expect(opensOn(['claude', 'codex', 'grok'], [])).toBe('both');
+    expect(opensOn(['claude', 'codex', 'grok'], ['grok'])).toBe('grok');
+    expect(opensOn(['claude', 'codex', 'grok'], ['codex', 'grok'])).toBe('both');
+    expect(opensOn(['claude', 'grok'], ['grok'])).toBe('grok');
+    expect(opensOn(['claude', 'grok'], [])).toBe('claude');
+    expect(opensOn([], [])).toBeNull();
   });
   it('the current one is the one picked, unless another asks or answered as the project is opened', () => {
     const l = [tab(1), tab(2, { since: 5 }), tab(3, { mark: 'need', since: 1 }), tab(4, { kind: 'codex' })];
