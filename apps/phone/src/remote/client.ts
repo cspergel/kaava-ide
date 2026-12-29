@@ -47,6 +47,8 @@ export type Key =
   | 'enter' | 'esc' | 'tab' | 'shift_tab' | 'up' | 'down' | 'left' | 'right' | 'home' | 'end' | 'page_up' | 'page_down'
   | 'backspace' | 'delete' | 'ctrl_c' | 'ctrl_d' | 'ctrl_l' | 'ctrl_o' | 'ctrl_r' | 'ctrl_z';
 export type Kind = 'shell' | 'claude' | 'codex';
+/** How a change of the PIN went: null once the PC has saved it. */
+export type PinWent = { why: 'wrong' | 'not_saved' | 'late' | 'unsent'; tries: number } | null;
 export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed' | 'no_window' | 'no_task';
 type Item = { kind: 'text'; text: string } | { kind: 'paste'; text: string; enter?: true; lines?: true } | { kind: 'key'; name: Key };
 type Guard = { rows?: Array<{ row: number; text: string }>; not_asking?: true };
@@ -175,6 +177,10 @@ export class Client {
   sent = new Map<number, Array<{ text: string; at: number }>>();
   /** The texts being sent, one a tab, and the one a drop left in doubt. */
   private going = new Map<number, Pending>();
+  /** The change of the PIN on its way. */
+  private pinAsked: { set: boolean; done: (went: PinWent) => void } | null = null;
+  /** The tab `picking` is in, and which pick it is. */
+  private pickIn: { tab: number } | null = null;
   unsure: number | null = null;
   /** What was sent to several at once. */
   rounds: Round[] = [];
@@ -306,8 +312,7 @@ export class Client {
         continue;
       }
       this.unsure = p.tab;
-      this.drafts.set(p.tab, p.text);
-      this.onDraft(p.tab);
+      this.giveBack(p.tab, p.text);
     }
     this.waits.clear();
     if (this.looking !== null) this.lookedAt.delete(this.looking);
@@ -315,8 +320,15 @@ export class Client {
     this.given('late');
     this.duoDone(null, true);
     this.idle = [];
-    this.picking = null;
+    this.pinWent({ why: 'late', tries: 0 });
+    this.picking = this.pickIn = null;
     this.onChange();
+  }
+
+  /** A text that didn't go is in its box again, before what was written there since. */
+  private giveBack(id: number, text: string): void {
+    this.drafts.set(id, [text, this.drafts.get(id) ?? ''].filter((t) => t.trim() !== '').join('\n'));
+    this.onDraft(id);
   }
 
   get pending(): Pending | null {
@@ -428,7 +440,14 @@ export class Client {
         this.pinSet = m.pin === true;
         this.locked = null;
         this.subscribe();
+        if (this.pinAsked?.set === this.pinSet) this.pinWent(null);
         break;
+      case 'remote_pin_refused': {
+        const tries = num(m.tries) ? m.tries : 0;
+        if (m.reason === 'wrong' && tries === 0) this.locked = 0;
+        this.pinWent({ why: m.reason === 'wrong' ? 'wrong' : 'not_saved', tries });
+        break;
+      }
       case 'remote_locked':
         this.locked = num(m.tries) ? m.tries : 0;
         this.subscribed = false;
@@ -560,6 +579,7 @@ export class Client {
       default:
         return;
     }
+    this.leftPick();
     this.askGists();
     this.turn();
     this.onChange();
@@ -841,9 +861,14 @@ export class Client {
     const next = this.checks[0] ?? asks ?? (this.pair.includes(at) ? at : this.pair[0]);
     if (at !== next) this.open(next);
   }
+  /** A choice being made ends with its screen. */
+  private leftPick(): void {
+    if (this.pickIn && this.screen?.id !== this.pickIn.tab) this.picking = this.pickIn = null;
+  }
   private open(id: number, history = HISTORY, again = false): void {
     if (!again || this.screen?.id !== id) this.screen = { id, cols: 0, rows: 0, top: 0, alt: false, mouse: false, fast: false, phone: false, cursor: null, lines: new Map(), version: 0, history };
     this.screen!.history = history;
+    this.leftPick();
     this.send({ type: 'view_open', session_id: id, lines: history });
     if (this.tab(id)?.kind !== 'shell') {
       this.askAnswer(id);
@@ -868,6 +893,7 @@ export class Client {
     this.pair = [];
     if (this.screen) this.send({ type: 'view_close', session_id: this.screen.id });
     this.screen = null;
+    this.leftPick();
   }
   /** A shell's commands, those that changed since the last answer. One question at a time. */
   askShell(id: number): void {
@@ -1008,10 +1034,7 @@ export class Client {
     if (!this.live || this.going.has(id) || !text) return false;
     const enter = o.enter !== false;
     const item: Item = { kind: 'paste', text, ...(enter ? { enter: true as const } : {}), ...(o.lines ? { lines: true as const } : {}) };
-    const back = (): void => {
-      this.drafts.set(id, text);
-      this.onDraft(id);
-    };
+    const back = (): void => this.giveBack(id, text);
     this.unsure = this.unsure === id ? null : this.unsure;
     const req = this.input(id, [item], enter ? { not_asking: true } : {}, (r) => {
       if (this.going.get(id)?.id !== req) return;
@@ -1113,24 +1136,28 @@ export class Client {
   pick(id: number, i: number, read: Menu): void {
     if (!this.live || this.picking !== null || this.screen?.id !== id) return;
     const same = (m: Menu | null): m is Menu => m !== null && m.body === read.body && m.choices.length === read.choices.length && m.choices.every((c, k) => c.text === read.choices[k].text);
+    const mine = { tab: id };
     const stop = (words: string): void => {
-      this.picking = null;
+      if (this.pickIn !== mine) return;
+      this.picking = this.pickIn = null;
       this.onSay(words);
       this.onChange();
     };
     const until = this.clock.now() + ANSWER_MS;
     const changed = 'The question changed. Read it again.';
     this.picking = i;
+    this.pickIn = mine;
     this.onChange();
+    this.clock.after(() => stop("The PC hasn't answered. Read it again."), REPLY_MS);
     const step = (moved: boolean): void => {
-      if (this.picking !== i || this.screen?.id !== id) return;
+      if (this.pickIn !== mine) return;
       const m = this.menu();
       if (!same(m)) return stop(changed);
       const guard = this.guardOf(m, this.shown());
       if (m.at === i) {
         this.input(id, [{ kind: 'key', name: 'enter' }], guard, (r) => {
           if (!r.ok) return stop(r.why === 'changed' ? changed : refusalWords(r.why));
-          this.picking = null;
+          if (this.pickIn === mine) this.picking = this.pickIn = null;
           this.onSay(`Sent: ${m.choices[i].text}`);
         });
         return;
@@ -1179,12 +1206,30 @@ export class Client {
   unlock(pin: string): void {
     this.send({ type: 'remote_unlock', pin });
   }
-  setPin(pin: string | null): void {
-    this.send({ type: 'remote_pin', ...(pin ? { pin } : {}) });
+  /** Sets the PIN, or removes it (null); `old`: the one there is, if there is one. `done` hears what the PC says. */
+  setPin(pin: string | null, old: string | null, done: (went: PinWent) => void): void {
+    if (this.pinAsked) return;
+    if (!this.live || !this.send({ type: 'remote_pin', ...(pin ? { pin } : {}), ...(old ? { old } : {}) })) return done({ why: 'unsent', tries: 0 });
+    const asked = (this.pinAsked = { set: pin !== null, done });
+    this.clock.after(() => this.pinAsked === asked && this.pinWent({ why: 'late', tries: 0 }), REPLY_MS);
   }
-  sendPush(m: Obj): void {
-    this.send(m);
+  private pinWent(went: PinWent): void {
+    const a = this.pinAsked;
+    this.pinAsked = null;
+    a?.done(went);
   }
+  /** False: there is no connection to send it on. */
+  sendPush(m: Obj): boolean {
+    return this.send(m);
+  }
+}
+
+export function pinWords(went: PinWent): string {
+  if (!went) return '';
+  const { why, tries } = went;
+  if (why === 'wrong') return `Wrong PIN. ${tries ? `${tries} ${tries === 1 ? 'try' : 'tries'} left` : 'This phone is locked out'}.`;
+  if (why === 'late') return "The PC hasn't answered. Check in Settings.";
+  return `${why === 'unsent' ? 'Not connected' : "The PC didn't save it"}. Nothing was changed.`;
 }
 
 export function refusalWords(why: Refusal | undefined): string {

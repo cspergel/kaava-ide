@@ -12,6 +12,7 @@
 //! - [`relay`]: what passes between a phone and the supervisor, pure.
 //! - [`phone`]: one phone's connection, with its own supervisor connection ([`supervisor`]), as
 //!   `role: "bridge"`, whose allow-list the supervisor enforces.
+//! - [`slots`]: which connections may stay.
 //! - [`power`]: the suspend notice, the PC's last word to each phone.
 //!
 //! All the companion's network code lives here; the supervisor's own egress stays
@@ -26,6 +27,7 @@ pub mod port;
 pub mod power;
 pub mod relay;
 pub mod serve;
+pub mod slots;
 pub mod supervisor;
 pub mod tailscale;
 

@@ -14,12 +14,17 @@ export interface Socket {
   binaryType: string;
   onopen: (() => void) | null;
   onmessage: ((e: { data: unknown }) => void) | null;
-  onclose: (() => void) | null;
+  onclose: ((e?: { code?: number }) => void) | null;
   onerror: (() => void) | null;
   send(data: Bytes): void;
   close(): void;
 }
 export type OpenSocket = () => Socket;
+
+/** The PC's two words as it closes the socket (crates/kaava-bridge/src/channel.rs): it doesn't have this
+ *  phone; and this phone has connected again elsewhere (another page of it). */
+export const NOT_PAIRED = 4403;
+export const REPLACED = 4409;
 
 /** How long a handshake's reply may take. */
 export const HANDSHAKE_MS = 15_000;
@@ -43,6 +48,8 @@ class Frames {
   private queue: Bytes[] = [];
   private waiting: ((f: Bytes | null) => void) | null = null;
   closed = false;
+  /** The code the socket closed with. */
+  code = 0;
   constructor(private readonly ws: Socket) {
     ws.binaryType = 'arraybuffer';
     ws.onmessage = (e) => {
@@ -54,7 +61,10 @@ class Frames {
         w(f);
       } else this.queue.push(f);
     };
-    ws.onclose = () => this.end();
+    ws.onclose = (e) => {
+      this.code = e?.code ?? 0;
+      this.end();
+    };
     ws.onerror = () => this.end();
   }
 
@@ -181,11 +191,12 @@ export async function pair(open: OpenSocket, o: PairOptions): Promise<PairResult
   }
 }
 
-export type Connected = { kind: 'open'; transport: TextTransport } | { kind: 'refused' } | { kind: 'unreachable' };
+export type Connected = { kind: 'open'; transport: TextTransport; /** It ended because another page of this phone took its place. */ replaced?: () => boolean } | { kind: 'refused' } | { kind: 'unreachable' };
 
 /**
- * Connects as the paired device. `refused`: the PC closed the handshake at its first message, so it
- * no longer knows this phone (Revoke, or Unpair all); the caller erases the pairing.
+ * Connects as the paired device. `refused`: the PC said it no longer knows this phone (Revoke, or
+ * Unpair all); the caller erases the pairing. A socket that only closed says nothing of the kind: the
+ * network went, or the PC did.
  */
 export async function connect(open: OpenSocket, p: Pairing): Promise<Connected> {
   const hs = await Initiator.create({ kind: 'connect', suite: p.suite, s: p.key, rs: p.pcPublic });
@@ -200,7 +211,7 @@ export async function connect(open: OpenSocket, p: Pairing): Promise<Connected> 
   const m2 = await f.next(HANDSHAKE_MS);
   if (!m2) {
     ws.close();
-    return f.closed ? { kind: 'refused' } : { kind: 'unreachable' };
+    return f.code === NOT_PAIRED ? { kind: 'refused' } : { kind: 'unreachable' };
   }
   try {
     await hs.readMessage(m2);
@@ -208,7 +219,7 @@ export async function connect(open: OpenSocket, p: Pairing): Promise<Connected> 
     ws.close();
     return { kind: 'unreachable' };
   }
-  return { kind: 'open', transport: textTransport(ws, f, await hs.transport()) };
+  return { kind: 'open', transport: textTransport(ws, f, await hs.transport()), replaced: () => f.code === REPLACED };
 }
 
 /** The views' channel over a finished handshake: JSON text in order both ways, closed once on any failure. */

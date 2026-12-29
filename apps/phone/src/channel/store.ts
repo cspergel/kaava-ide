@@ -18,8 +18,10 @@ export interface Pairing {
 }
 
 export interface PairingStore {
+  /** Null: there is none. Rejects when it can't be read now, which is not the same. */
   load(): Promise<Pairing | null>;
   save(p: Pairing): Promise<void>;
+  /** Rejects when it is still there. */
   clear(): Promise<void>;
   /** Whether a key of this kind comes back once kept (a trial one, erased at once). Safari on an iPhone
    *  makes X25519 keys and takes them, then reads them back as nothing (WebKit bugs 312279, 328001). */
@@ -49,35 +51,48 @@ const valid = (p: unknown): p is Pairing => {
   return !!o && o.v === 1 && typeof o.deviceId === 'string' && (o.suite === 'x25519' || o.suite === 'p256') && o.pcPublic instanceof Uint8Array && !!o.key && o.key.privateKey instanceof CryptoKey;
 };
 
-/** The pairing in this origin's IndexedDB (null if none, or IndexedDB is unavailable). */
+/** iOS now and then loses the database for a moment as an app comes back: asked again before giving up. */
+const TRIES = 3;
+const TRY_MS = 150;
+
+/** The pairing in this origin's IndexedDB (none, where there is no IndexedDB). */
 export function indexedDbStore(idb: IDBFactory | undefined = globalThis.indexedDB): PairingStore {
-  const withStore = async <T,>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+  const once = async <T,>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
     if (!idb) throw new Error('no IndexedDB');
     const db = await open(idb);
     try {
-      return await request(f(db.transaction(STORE, mode).objectStore(STORE)));
+      const tx = db.transaction(STORE, mode);
+      const over = new Promise<void>((ok, fail) => {
+        tx.oncomplete = () => ok();
+        tx.onabort = () => fail(tx.error);
+      });
+      const [got] = await Promise.all([request(f(tx.objectStore(STORE))), over]);
+      return got;
     } finally {
       db.close();
     }
   };
+  const withStore = async <T,>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+    for (let n = 1; ; n += 1) {
+      try {
+        return await once(mode, f);
+      } catch (e) {
+        if (!idb || n >= TRIES) throw e;
+        await new Promise((ok) => setTimeout(ok, TRY_MS));
+      }
+    }
+  };
   return {
     load: async () => {
-      try {
-        const p = await withStore('readonly', (s) => s.get(KEY));
-        return valid(p) ? p : null;
-      } catch {
-        return null;
-      }
+      if (!idb) return null;
+      const p = await withStore('readonly', (s) => s.get(KEY));
+      return valid(p) ? p : null;
     },
     save: async (p) => {
       await withStore('readwrite', (s) => s.put(p, KEY));
     },
     clear: async () => {
-      try {
-        await withStore('readwrite', (s) => s.delete(KEY));
-      } catch {
-        // Nothing kept, nothing to erase.
-      }
+      if (idb) await withStore('readwrite', (s) => s.delete(KEY));
     },
     keeps: async (key) => {
       try {

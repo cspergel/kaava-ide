@@ -5,8 +5,8 @@
 //! says whether the phone is pairing (`Noise_XXpsk3`) or connecting (`Noise_IK`), every frame
 //! after the handshake must open under the next nonce, and any failure closes the connection.
 //!
-//! - **Pairing** proves the phone has the offer's code (its PSK), takes one of the offer's tries,
-//!   and ends in [`Opened::PairPending`]: the phone waits for Pair on the PC, and nothing else goes
+//! - **Pairing** proves the phone has the offer's code (its PSK; a wrong one takes one of the offer's
+//!   tries), and ends in [`Opened::PairPending`]: the phone waits for Pair on the PC, and nothing else goes
 //!   over that channel ([`Channel::ready`] stays false, so no action can pass).
 //! - **Connecting** proves the phone holds the static key of a paired device: any other is
 //!   refused at its first message. IK's first message can be replayed, so it must carry nothing:
@@ -43,6 +43,11 @@ pub enum Opened {
     PairPending { offer_id: String, until: u64 },
 }
 
+/// The WebSocket close codes the phone acts on (`apps/phone/src/channel/link.ts`): it is not paired with
+/// this PC any more, and it is connected elsewhere (its own newer connection).
+pub const NOT_PAIRED: u16 = 4403;
+pub const REPLACED: u16 = 4409;
+
 /// One phone connection's channel. Any `Err` closes the connection.
 pub trait Channel: Send {
     /// A frame from the phone.
@@ -61,6 +66,11 @@ pub trait Channel: Send {
     /// A pairing channel's outcomes (Pair or not, for any offer), from the channel's start.
     fn outcomes(&mut self) -> Option<broadcast::Receiver<(String, Outcome)>> {
         None
+    }
+    /// The phone tried to connect as a device this PC doesn't have: it is told so ([`NOT_PAIRED`]), and
+    /// nothing else may make it forget its pairing.
+    fn unknown(&self) -> bool {
+        false
     }
     /// The device list changed: `false` if this channel's device is no longer in it (the
     /// connection closes at once).
@@ -85,8 +95,8 @@ pub struct Noise(pub Arc<Pc>);
 
 impl ChannelKind for Noise {
     fn start(&self) -> Result<Box<dyn Channel>> {
-        ensure!(self.0.has_keys(), "pairing isn't available yet: the PC's keys have not arrived");
-        Ok(Box::new(NoiseChannel { pc: Arc::clone(&self.0), outcomes: Some(self.0.outcomes()), state: State::Start }))
+        ensure!(self.0.is_ready(), "pairing isn't available yet: the PC's keys and devices have not arrived");
+        Ok(Box::new(NoiseChannel { pc: Arc::clone(&self.0), outcomes: Some(self.0.outcomes()), state: State::Start, unknown: false }))
     }
 
     fn name(&self) -> &'static str {
@@ -107,7 +117,7 @@ struct PairHello {
 
 enum State {
     Start,
-    /// A pairing handshake after its second message: offer `offer_id`'s try is taken.
+    /// A pairing handshake after its second message.
     Pairing { hs: Box<HandshakeState>, offer_id: String, suite: Suite },
     /// Pairing done, waiting for Pair: no message is taken from the phone.
     Pending { offer_id: String, t: Transport },
@@ -121,6 +131,7 @@ struct NoiseChannel {
     pc: Arc<Pc>,
     outcomes: Option<broadcast::Receiver<(String, Outcome)>>,
     state: State,
+    unknown: bool,
 }
 
 impl NoiseChannel {
@@ -137,23 +148,20 @@ impl NoiseChannel {
                     let m2 = noise::write(&mut hs, &[])?;
                     Ok((hs, m2))
                 };
-                match step() {
-                    Ok((hs, m2)) => {
-                        self.state = State::Pairing { hs: Box::new(hs), offer_id, suite: header.suite };
-                        Ok(Opened::Handshake { reply: Some(m2) })
-                    }
-                    Err(e) => {
-                        self.pc.pair_failed(&offer_id);
-                        Err(e)
-                    }
-                }
+                let (hs, m2) = step()?;
+                self.state = State::Pairing { hs: Box::new(hs), offer_id, suite: header.suite };
+                Ok(Opened::Handshake { reply: Some(m2) })
             }
             Kind::Connect => {
                 let mut hs = noise::responder(&header, &private, None)?;
                 // IK's first message can be replayed: it carries nothing, and nothing in it is acted on.
-                ensure!(noise::read(&mut hs, m1)?.is_empty(), "a payload in IK's first message");
+                // It opens only under the key this phone paired with: after Unpair all the PC has another.
+                let payload = noise::read(&mut hs, m1).inspect_err(|_| self.unknown = true)?;
+                ensure!(payload.is_empty(), "a payload in IK's first message");
                 let public = hs.get_remote_static().ok_or_else(|| anyhow!("no static key"))?.to_vec();
-                let device = self.pc.device_for(header.suite, &public).ok_or_else(|| anyhow!("not a paired device"))?;
+                let device = self.pc.device_for(header.suite, &public);
+                self.unknown = device.is_none();
+                let device = device.ok_or_else(|| anyhow!("not a paired device"))?;
                 let m2 = noise::write(&mut hs, &[])?;
                 let t = Transport::new(hs)?;
                 self.pc.seen(&device.id);
@@ -235,6 +243,10 @@ impl Channel for NoiseChannel {
         self.outcomes.take()
     }
 
+    fn unknown(&self) -> bool {
+        self.unknown
+    }
+
     fn still_paired(&self) -> bool {
         match &self.state {
             State::Connected { device, .. } => self.pc.listed(&device.id),
@@ -244,13 +256,10 @@ impl Channel for NoiseChannel {
 }
 
 impl Drop for NoiseChannel {
-    /// A pairing phone that goes mid-handshake has used its try; one that goes while it waits for
-    /// Pair ends the offer (`left`).
+    /// A phone that goes while it waits for Pair ends the offer (`left`).
     fn drop(&mut self) {
-        match &self.state {
-            State::Pairing { offer_id, .. } => self.pc.pair_failed(offer_id),
-            State::Pending { offer_id, .. } => self.pc.pair_left(offer_id),
-            _ => {}
+        if let State::Pending { offer_id, .. } = &self.state {
+            self.pc.pair_left(offer_id);
         }
     }
 }
@@ -338,6 +347,7 @@ mod tests {
     fn pc() -> (Arc<Pc>, tokio::sync::mpsc::UnboundedReceiver<FromBridge>) {
         let (pc, mut rx) = Pc::new(clock);
         pc.control(ToBridge::Keys { x25519: None, p256: None });
+        pc.control(ToBridge::Devices { devices: vec![] });
         while rx.try_recv().is_ok() {}
         (pc, rx)
     }

@@ -1038,7 +1038,7 @@ async function main() {
   const keyAt = (d) => ev(`const e = [...document.querySelectorAll('.pad button')].find((e) => (e.getAttribute('aria-label') ?? e.innerText) === ${JSON.stringify(d)}); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`);
   const fingers = (type, ...touchPoints) => c('Input.dispatchTouchEvent', { type, touchPoints });
   const filled = () => ev(`return document.querySelectorAll('.pin .dots .f').length`);
-  await until('the pad', `document.querySelectorAll('.pad button').length === 11`);
+  await until('the pad', `document.querySelectorAll('.pad button').length === 12`);
   const [k4, k8, k1] = [await keyAt('4'), await keyAt('8'), await keyAt('1')];
   await fingers('touchStart', { ...k4, id: 1 });
   const landed = await filled();
@@ -1074,6 +1074,16 @@ async function main() {
   for (const d of '481516') await tap('.pad button', d);
   await wait(300);
   check('the_pin_is_set', await until('Settings again', `[...document.querySelectorAll('[role=switch]')].some((e) => e.innerText.includes('PIN') && e.getAttribute('aria-checked') === 'true')`));
+
+  // Only whoever knows it takes it away again.
+  await tap('.li', 'Ask for a PIN');
+  await until('the PIN there is', `document.querySelector('.pin h1')?.innerText === 'Enter your PIN'`);
+  await shot('15-pin-old');
+  for (const d of '000000') await tap('.pad button', d);
+  check('a_wrong_old_pin_changes_nothing', await until('the refusal', `document.querySelector('.pin p.bad')?.innerText === 'Wrong PIN. 4 tries left.'`), await text('.pin'));
+  await shot('15-pin-old-wrong');
+  for (const d of '481516') await tap('.pad button', d);
+  check('the_pin_goes_with_the_right_one', await until('Settings again', `[...document.querySelectorAll('[role=switch]')].some((e) => e.innerText.includes('PIN') && e.getAttribute('aria-checked') === 'false')`));
 
   // Switched off at the PC: the phone says so.
   // As the PC's switch sends it: refused from now on, then the bridge stops.

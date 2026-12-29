@@ -1,10 +1,9 @@
 // The phone's channel, run (the phone companion plan, §2.2, §2.10; Task 6): pairs when there is no
 // pairing (from the QR's URL fragment, a QR scanned in the app, or the typed code), connects with
 // the kept key when there is, and hands each live channel to the views (`phone.attach`). A
-// handshake the PC refuses means it no longer knows this phone (Revoke, Unpair all): the pairing is
-// erased and the pairing screen comes back. Reconnects only while the page is shown, at most once
-// per `RETRY_MS[n]`, and never retries an action (that is the views' rule, CP7).
-import { signal, type ReadonlySignal } from '@preact/signals-core';
+// PC that says it no longer knows this phone (Revoke, Unpair all) is the one thing that erases the
+// pairing and brings the pairing screen back, but for Unpair here. Reconnects only while the page is
+// shown, at most once per `RETRY_MS[n]`, and never retries an action (that is the views' rule, CP7).
 import type { Phone } from '../phone';
 import { connect as linkConnect, pair as linkPair, type OpenSocket } from './link';
 import type { Bytes, Mode, Suite } from './noise';
@@ -20,6 +19,31 @@ export type LinkState =
 
 /** The waits between reconnects while shown (then the last, again). */
 export const RETRY_MS = [1_000, 3_000, 10_000, 30_000];
+
+/** A value that tells who listens, at once and at each change. */
+export interface State<T> {
+  readonly value: T;
+  peek(): T;
+  subscribe(fn: (v: T) => void): () => void;
+}
+function keep<T>(now: T): State<T> & { value: T } {
+  const heard = new Set<(v: T) => void>();
+  return {
+    get value() {
+      return now;
+    },
+    set value(v) {
+      now = v;
+      for (const f of heard) f(v);
+    },
+    peek: () => now,
+    subscribe: (f) => {
+      heard.add(f);
+      f(now);
+      return () => heard.delete(f);
+    },
+  };
+}
 
 export interface LinkDeps {
   open: OpenSocket;
@@ -38,19 +62,19 @@ export interface LinkDeps {
 }
 
 export interface Link {
-  state: ReadonlySignal<LinkState>;
+  state: State<LinkState>;
   start(): Promise<void>;
   /** Pairs with the QR's secret or the typed code (already normalized, as ASCII). */
   pairWith(mode: Mode, secret: Bytes): Promise<void>;
   /** Pairs from a scanned or opened URL; false if it holds no pairing fragment. */
   pairWithUrl(url: string): Promise<boolean>;
-  /** Unpair on the phone: erases the key and the PC's. */
-  unpair(): Promise<void>;
+  /** Unpair on the phone: erases the key and the PC's. False: they could not be erased, and nothing has changed. */
+  unpair(): Promise<boolean>;
   dispose(): void;
 }
 
 export function createLink(phone: Phone, deps: LinkDeps): Link {
-  const state = signal<LinkState>({ kind: 'loading' });
+  const state = keep<LinkState>({ kind: 'loading' });
   const schedule = deps.schedule ?? ((fn, ms) => {
     const t = setTimeout(fn, ms);
     return () => clearTimeout(t);
@@ -60,7 +84,9 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
   let disposed = false;
   let connecting = false;
   let live = false;
-  /** This run's pairing: used if the browser didn't keep it, so pairing never just asks again. */
+  /** Another page of this phone is connected in this one's place: it waits until it is shown again. */
+  let aside = false;
+  /** This run's pairing: used if the browser didn't keep it, or can't read it now, so pairing never just asks again. */
   let held: Pairing | null = null;
 
   const reconnectLater = (): void => {
@@ -76,12 +102,20 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
 
   const connectNow = async (): Promise<void> => {
     if (connecting || live || disposed) return;
-    const p = (await deps.store.load()) ?? held;
-    if (!p) {
-      state.value = { kind: 'unpaired', words: null };
+    connecting = true;
+    let unread = false;
+    const p =
+      (await deps.store.load().catch(() => {
+        unread = true;
+        return null;
+      })) ?? held;
+    if (!p || disposed) {
+      connecting = false;
+      if (!disposed) state.value = { kind: 'unpaired', words: unread ? "This phone couldn't read its pairing. Close Kaava and open it again." : null };
       return;
     }
-    connecting = true;
+    held = p;
+    aside = false;
     state.value = { kind: 'paired', pcName: p.pcName };
     const r = await (deps.connect ?? linkConnect)(deps.open, p).finally(() => {
       connecting = false;
@@ -90,9 +124,16 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
       if (r.kind === 'open') r.transport.close();
       return;
     }
+    if (held !== p) {
+      // Unpaired (or paired anew) while it was connecting: this one is not to be used.
+      if (r.kind === 'open') r.transport.close();
+      if (held) await connectNow();
+      return;
+    }
     if (r.kind === 'refused') {
       held = null;
-      await deps.store.clear();
+      // One that stays is only refused again.
+      await deps.store.clear().catch(() => {});
       phone.unreachable();
       state.value = { kind: 'unpaired', words: 'The PC no longer knows this phone (it was unpaired there). Pair it again.' };
       return;
@@ -109,8 +150,9 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
     let viewsClose: () => void = () => {};
     t.onClose(() => {
       live = false;
+      aside = r.replaced?.() === true;
       viewsClose();
-      reconnectLater();
+      if (!aside) reconnectLater();
     });
     phone.attach({ send: (x) => t.send(x), onMessage: (fn) => t.onMessage(fn), onClose: (fn) => (viewsClose = fn), close: () => t.close() });
   };
@@ -155,6 +197,9 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
       const fromQr = parseFragment(hash);
       if (fromQr) {
         await pairWith('qr', fromQr.secret);
+        // An old link opened again: this phone may be paired already.
+        const s = state.peek();
+        if (s.kind === 'unpaired' && (await deps.store.load().catch(() => null))) await connectNow();
         return;
       }
       await connectNow();
@@ -173,13 +218,19 @@ export function createLink(phone: Phone, deps: LinkDeps): Link {
       return true;
     },
     unpair: async () => {
+      try {
+        await deps.store.clear();
+      } catch {
+        return false;
+      }
       cancelRetry?.();
       cancelRetry = null;
       held = null;
-      await deps.store.clear();
+      // First, or the channel's end would be tried again.
+      state.value = { kind: 'unpaired', words: null };
       phone.detach();
       live = false;
-      state.value = { kind: 'unpaired', words: null };
+      return true;
     },
     dispose: () => {
       disposed = true;

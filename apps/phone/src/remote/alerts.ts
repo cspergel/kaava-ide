@@ -33,13 +33,21 @@ export async function alertsOn(c: Client): Promise<string | null> {
   }
 }
 
-export async function alertsOff(c: Client): Promise<string | null> {
+/** How long the PC has to say that it forgot this phone's alerts. */
+const END_MS = 2_000;
+
+/** Ends this phone's alerts, here and at the PC. False: neither could be done. */
+export async function alertsEnd(c: Client, wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms))): Promise<boolean> {
+  let here = false;
   try {
-    const reg = await navigator.serviceWorker.ready;
-    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    // Not `ready`, which never comes where there is no worker.
+    const sub = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription();
+    here = !sub || (await sub.unsubscribe());
   } catch {
     /* the PC forgets it all the same */
   }
-  c.sendPush({ type: 'phone_push', op: 'unsubscribe' });
-  return null;
+  if (c.push?.on !== true) return here;
+  if (!c.sendPush({ type: 'phone_push', op: 'unsubscribe' })) return here;
+  for (let n = 0; n < END_MS / 50 && c.push?.on === true; n += 1) await wait(50);
+  return here || c.push?.on !== true;
 }

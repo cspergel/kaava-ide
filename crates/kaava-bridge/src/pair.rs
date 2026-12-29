@@ -1,13 +1,14 @@
 //! Pairing offers (the plan's §2.2, CP5): one at a time, each a 16-byte secret for the QR and a
-//! 10-character code to type, good for [`PAIR_CODE_MS`] to start a handshake, [`PAIR_TRIES`]
-//! handshakes, and one use. Pure: each call is given the time, so the tests drive the clock.
+//! 10-character code to type, good for [`PAIR_CODE_MS`], [`PAIR_TRIES`]
+//! wrong guesses, and one use. Pure: each call is given the time, so the tests drive the clock.
 //!
 //! An offer's life:
-//! - **Open** from [`Pairing::start`] until it expires, its tries run out, or a handshake starts.
-//! - **A handshake started** ([`Pairing::begin`]): a try is taken whatever happens next; while it
-//!   runs no other may start (each is refused, and counted). If it fails ([`Pairing::failed`]) the
-//!   offer is open again, if a try and time are left. If it finishes ([`Pairing::finished`]) the
-//!   offer is **pending**: no handshake can use it again.
+//! - **Open** from [`Pairing::start`] until it expires, its tries run out, or a handshake finishes.
+//! - **Handshakes** ([`Pairing::begin`]) may run side by side, so one that dawdles holds up nobody. A
+//!   phone shows it has the code only in its last message, and is told nothing of it before: a wrong
+//!   one there takes a try ([`Pairing::failed`]), and one that never gets so far (anyone on the tailnet
+//!   can begin one) takes none. The first to finish ([`Pairing::finished`]) makes the offer
+//!   **pending**: no handshake can use it again.
 //! - **Pending** until Pair ([`Pairing::confirm`]) or Cancel on the PC, the phone leaving, or
 //!   [`PAIR_CONFIRM_MS`] passing ([`Pairing::expire`]). Then it is gone: no code is ever good twice.
 
@@ -35,8 +36,6 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
     Open,
-    /// A handshake is running (it took a try).
-    Trying,
     Pending(Pending),
 }
 
@@ -63,8 +62,6 @@ pub struct OfferView {
 pub enum Refused {
     /// No offer (none made, or it ended).
     None,
-    /// Another handshake is running.
-    Busy,
     /// Already used: pending, waiting for Pair.
     Used,
 }
@@ -100,21 +97,13 @@ impl Pairing {
         self.offer.as_ref().map(|o| o.id.as_str())
     }
 
-    /// A phone's handshake starts with `mode`: the PSK for it, and the try is taken. Refused (and
-    /// the try still counted, if an offer is open) while another runs; refused once used.
+    /// A phone's handshake starts with `mode`: the PSK for it. Refused once used.
     pub fn begin(&mut self, mode: Mode, now: u64) -> Result<(String, Zeroizing<[u8; 32]>), Refused> {
         self.expire(now);
         let Some(o) = self.offer.as_mut() else { return Err(Refused::None) };
-        match o.state {
-            State::Pending(_) => return Err(Refused::Used),
-            State::Trying => {
-                o.tries = o.tries.saturating_sub(1);
-                return Err(Refused::Busy);
-            }
-            State::Open => {}
+        if matches!(o.state, State::Pending(_)) {
+            return Err(Refused::Used);
         }
-        o.tries -= 1;
-        o.state = State::Trying;
         let key = match mode {
             Mode::Qr => psk(&o.secret[..], Mode::Qr),
             Mode::Code => psk(o.code.as_bytes(), Mode::Code),
@@ -122,21 +111,17 @@ impl Pairing {
         Ok((o.id.clone(), key))
     }
 
-    /// The running handshake failed (a wrong code, a dropped connection, a changed byte). The
-    /// offer is open again if it has a try left, else void (`tries`).
+    /// A handshake's last message was wrong (another code): a try is taken; the last one voids the offer.
     pub fn failed(&mut self, offer_id: &str) -> Option<(String, PairEnd)> {
-        let o = self.offer.as_mut().filter(|o| o.id == offer_id && o.state == State::Trying)?;
-        if o.tries == 0 {
-            return self.offer.take().map(|o| (o.id, PairEnd::Tries));
-        }
-        o.state = State::Open;
-        None
+        let o = self.offer.as_mut().filter(|o| o.id == offer_id && o.state == State::Open)?;
+        o.tries = o.tries.saturating_sub(1);
+        if o.tries == 0 { self.offer.take().map(|o| (o.id, PairEnd::Tries)) } else { None }
     }
 
-    /// The running handshake finished: the offer is pending until Pair. `Err` if it expired
+    /// A handshake finished: the offer is pending until Pair. `Err` if it expired
     /// meanwhile (ended, returned): the phone is told so.
     pub fn finished(&mut self, offer_id: &str, now: u64, sas: String, name: String, suite: Suite, public: Vec<u8>) -> Result<Pending, Option<(String, PairEnd)>> {
-        let Some(o) = self.offer.as_mut().filter(|o| o.id == offer_id && o.state == State::Trying) else { return Err(None) };
+        let Some(o) = self.offer.as_mut().filter(|o| o.id == offer_id && o.state == State::Open) else { return Err(None) };
         if now >= o.expires_at {
             return Err(self.offer.take().map(|o| (o.id, PairEnd::Expired)));
         }
@@ -168,13 +153,11 @@ impl Pairing {
     }
 
     /// Ends the offer if its time is up at `now`: a code past its 2 minutes with no handshake
-    /// finished, or a pending one past its wait. A handshake that is running is left to finish
-    /// (it is checked at [`Self::finished`]).
+    /// finished, or a pending one past its wait.
     pub fn expire(&mut self, now: u64) -> Option<(String, PairEnd)> {
         let o = self.offer.as_ref()?;
         let over = match &o.state {
             State::Open => now >= o.expires_at,
-            State::Trying => false,
             State::Pending(p) => now >= p.until,
         };
         if over { self.offer.take().map(|o| (o.id, PairEnd::Expired)) } else { None }
@@ -185,7 +168,6 @@ impl Pairing {
         let o = self.offer.as_ref()?;
         match &o.state {
             State::Open => Some(o.expires_at),
-            State::Trying => None,
             State::Pending(p) => Some(p.until),
         }
     }
@@ -238,14 +220,18 @@ mod tests {
     }
 
     #[test]
-    fn a_handshake_started_while_another_runs_is_refused_and_counted() {
+    fn handshakes_begun_and_left_take_no_try_and_hold_nobody_up() {
         let mut p = Pairing::default();
         offer(&mut p);
-        p.begin(Mode::Qr, T0).unwrap();
-        for _ in 0..PAIR_TRIES - 1 {
-            assert_eq!(p.begin(Mode::Qr, T0).err(), Some(Refused::Busy));
+        for _ in 0..PAIR_TRIES * 10 {
+            p.begin(Mode::Qr, T0).unwrap();
         }
-        assert_eq!(p.failed("po-1"), Some(("po-1".into(), PairEnd::Tries)), "the busy refusals took the tries");
+        p.begin(Mode::Code, T0).unwrap();
+        assert!(finish(&mut p, T0 + 1).is_ok());
+        // One still running when another finished has nothing left to finish, or to spoil.
+        assert_eq!(finish(&mut p, T0 + 2), Err(None));
+        assert_eq!(p.failed("po-1"), None);
+        assert!(p.confirm("po-1", T0 + 3).is_ok());
     }
 
     #[test]

@@ -44,6 +44,8 @@ struct Device {
 struct Inner {
     statics: HashMap<Suite, Zeroizing<Vec<u8>>>,
     devices: Vec<Device>,
+    /// The supervisor has said which devices are paired.
+    told: bool,
     pairing: Pairing,
 }
 
@@ -115,7 +117,10 @@ impl Pc {
             }
             ToBridge::Devices { devices } => {
                 let list = devices.into_iter().filter_map(decode).collect();
-                self.inner.lock().unwrap().devices = list;
+                {
+                    let mut i = self.inner.lock().unwrap();
+                    (i.devices, i.told) = (list, true);
+                }
                 self.devices.send_modify(|g| *g += 1);
             }
             ToBridge::PairStart { offer_id } => {
@@ -178,19 +183,21 @@ impl Pc {
         self.inner.lock().unwrap().statics.get(&suite).cloned()
     }
 
-    /// Whether the PC has keys (no channel can be made before).
-    pub fn has_keys(&self) -> bool {
-        !self.inner.lock().unwrap().statics.is_empty()
+    /// Whether the PC has its keys and its device list (no channel can be made before: a paired phone
+    /// would be told it isn't).
+    pub fn is_ready(&self) -> bool {
+        let i = self.inner.lock().unwrap();
+        !i.statics.is_empty() && i.told
     }
 
-    /// A pairing handshake starts: its offer and PSK, the try taken.
+    /// A pairing handshake starts: its offer and PSK.
     pub fn begin_pair(&self, mode: Mode) -> Result<(String, Zeroizing<[u8; 32]>), Refused> {
         let r = self.inner.lock().unwrap().pairing.begin(mode, self.now());
         self.deadline.notify_one();
         r
     }
 
-    /// A pairing handshake failed.
+    /// A pairing handshake's last message was wrong: a try is taken.
     pub fn pair_failed(&self, offer_id: &str) {
         let end = self.inner.lock().unwrap().pairing.failed(offer_id);
         self.ended(end);

@@ -14,10 +14,7 @@
 
 use std::{
     convert::Infallible,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
 };
 
 use anyhow::{Result, bail};
@@ -28,10 +25,8 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
-use crate::Config;
+use crate::{Config, slots::Slots};
 
-/// At most this many phones at once.
-pub const MAX_PHONES: usize = 4;
 /// The largest channel frame (the plan's §2.3: a Noise message is at most 65 535 bytes).
 pub const MAX_FRAME: usize = 65_535;
 
@@ -114,7 +109,7 @@ pub async fn serve(listener: TcpListener, cfg: Arc<Config>) -> Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         bail!("the bridge listens on 127.0.0.1 only");
     }
-    let phones = Arc::new(AtomicUsize::new(0));
+    let phones = Arc::new(Slots::default());
     loop {
         let (stream, peer) = listener.accept().await?;
         if !peer.ip().is_loopback() {
@@ -158,7 +153,7 @@ fn secured(mut r: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
     r
 }
 
-async fn handle(req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<AtomicUsize>) -> Result<Response<Full<Bytes>>, Infallible> {
+async fn handle(req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<Slots>) -> Result<Response<Full<Bytes>>, Infallible> {
     if !admitted(&req, &cfg) {
         return Ok(plain(StatusCode::FORBIDDEN, "another origin\n"));
     }
@@ -174,16 +169,7 @@ async fn handle(req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<AtomicUsiz
     Ok(secured(r))
 }
 
-/// Counts one phone while it is connected.
-struct Slot(Arc<AtomicUsize>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn upgrade(mut req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<AtomicUsize>) -> Response<Full<Bytes>> {
+fn upgrade(mut req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<Slots>) -> Response<Full<Bytes>> {
     let is_ws = req.headers().get(header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     let Some(key) = req.headers().get(header::SEC_WEBSOCKET_KEY).cloned() else { return plain(StatusCode::BAD_REQUEST, "a WebSocket upgrade only\n") };
     if !is_ws {
@@ -194,20 +180,15 @@ fn upgrade(mut req: Request<Incoming>, cfg: Arc<Config>, phones: Arc<AtomicUsize
         Ok(c) => c,
         Err(_) => return plain(StatusCode::SERVICE_UNAVAILABLE, "pairing isn't available yet\n"),
     };
-    if phones.fetch_add(1, Ordering::SeqCst) >= MAX_PHONES {
-        phones.fetch_sub(1, Ordering::SeqCst);
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "too many phones\n");
-    }
-    let slot = Slot(phones);
+    let slot = phones.enter();
     let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
     let power = cfg.power.subscribe();
     let on = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
-        let _slot = slot;
         let Ok(upgraded) = on.await else { return };
         let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
         let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config)).await;
-        let _ = crate::phone::run(ws, channel, cfg, power).await;
+        let _ = crate::phone::run(ws, channel, cfg, power, slot, crate::phone::Limits::default()).await;
     });
     let mut r = Response::new(Full::new(Bytes::new()));
     *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;

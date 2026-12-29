@@ -4,17 +4,17 @@
   color-scheme:dark;
   --canvas:#0c0c0e;--up:#19191d;--up2:#232328;--up3:#2e2e35;--sheet:#151518;--line:#26262b;--term:#0c0c0e;
   --tx:#ececef;--tx2:#a3a3ad;--tx3:#85858f;
-  --gold:#d6b25e;--gold2:#ecd08a;--on:#1a1206;--quiet:#3a2d1a;
+  --gold:#d6b25e;--gold2:#ecd08a;--on:#1a1206;
   --work:#6cb6f0;--done:#5fd39a;--need:#ff9e5e;--fail:#ff8585;
   --ink:#e4e4e8;--need-bg:#241d1a;--fail-bg:#24191c;
   --claude:#c2b1ff;--codex:#5fd3c4;
   /* names the pairing screens and the terminal still use */
-  --s2:var(--up);--s3:var(--up2);--b2:var(--line);--b3:#4a4a52;--b1:var(--line);--hover:var(--up3);--card:var(--up);
+  --s2:var(--up);--b3:#4a4a52;--b1:var(--line);
   --ui:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono","Roboto Mono","Noto Sans Mono",Consolas,monospace;
   --sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);
   --sal:env(safe-area-inset-left,0px);--sar:env(safe-area-inset-right,0px);
-  --kb:0px;--fs:13px;--lh:18px;--rs:17px;
+  --fs:13px;--lh:18px;--rs:17px;
 }
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
@@ -378,6 +378,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .pad{flex:none;display:grid;grid-template-columns:repeat(3,var(--k));gap:calc(var(--k)*.2) calc(var(--k)*.32);justify-content:center;margin:0 auto calc(var(--k)*.25);touch-action:none}
 .pad button{width:var(--k);height:var(--k);border-radius:50%;background:var(--up2);font-size:calc(var(--k)*.42);font-weight:400;line-height:1;display:grid;place-items:center;touch-action:none;font-variant-numeric:tabular-nums}
 .pad button.lit{animation:lit6 .38s ease-out}.pad button:active{background:var(--b3)}
+.pad .skip{background:none;color:var(--tx2);font-size:1.0625rem;white-space:nowrap}
 .pad .del{background:none;color:var(--tx2)}.pad .del.none{visibility:hidden}
 @keyframes lit6{0%,25%{background-color:#66666f}}
 @keyframes sent6{to{opacity:.35}}
@@ -396,7 +397,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .full .bad{color:var(--fail)}
 .full form{margin:0}
 .scan video{width:100%;border-radius:14px;background:#000}
-.pad1{padding:10px 16px 0}.gap{margin:12px 0 0!important}
+.gap{margin:12px 0 0!important}
 
 /* ---- sideways ---- */
 .land .head{min-height:46px;padding-top:0}.land .side{margin-bottom:2px}

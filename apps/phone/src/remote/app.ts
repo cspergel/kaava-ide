@@ -1,9 +1,10 @@
 // Kaava Remote's views (docs/design/phone-remote/DESIGN.md, 18c): Home, a project (its agents' chats as
 // one or one by one, its terminals), a chat's terminal, a task, the sheets, Settings, first run and the
 // PIN. Everything shown comes from `Client`; everything done goes through it.
-import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, type Key, type Kind, type Project, type Tab } from './client';
+import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, pinWords, type Key, type Kind, type Project, type Tab } from './client';
 import { commandEl, answerEl, codeEl, copyEl, diffEl, fill, h, hanging, icon, inlineText, linesEl, rowEl, spot, stepEl, wordsEl, type Icon } from './dom';
-import { alertsOff, alertsOn, alertsPossible } from './alerts';
+import { alertsEnd, alertsOn, alertsPossible } from './alerts';
+import { batch } from './batch';
 import { pairViews } from './pair';
 import { choiceWords, isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
 import { promptLine, type Shell } from './shell';
@@ -20,7 +21,7 @@ export interface Env {
   camera: boolean;
   kept: Storage | null;
 }
-type View = { v: 'home' } | { v: 'tab'; project: string; side: Side; /** The chats it shows, so that Back is to these whatever was opened above. */ ids?: number[] } | { v: 'term'; id: number } | { v: 'tasks'; project: string } | { v: 'task'; id: number } | { v: 'settings' } | { v: 'pin'; first: boolean };
+type View = { v: 'home' } | { v: 'tab'; project: string; side: Side; /** The chats it shows, so that Back is to these whatever was opened above. */ ids?: number[] } | { v: 'term'; id: number } | { v: 'tasks'; project: string } | { v: 'task'; id: number } | { v: 'settings' } | { v: 'pin'; first: boolean; /** To remove it. */ off?: boolean };
 type SheetName = 'chats' | 'new' | 'add' | 'to' | 'more' | 'close' | 'quit' | 'link' | 'why' | 'lines' | 'give' | 'duo';
 type Policy = 'auto' | 'pc' | 'phone';
 /** How a tab is shown; kept while the app runs. */
@@ -759,20 +760,15 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
    * screen is told to it, line by line, and glides on a little when let go, as a page does.
    */
   function drag(term: HTMLElement): void {
-    let [x0, y0, y, at, speed, rest, lines, glide, soon] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let [x0, y0, y, at, speed, rest, glide] = [0, 0, 0, 0, 0, 0, 0];
     let own: boolean | null = null;
+    const tell = batch(() => tabId, (id, n) => c.scroll(id, n), (f) => setTimeout(f, 50));
     const move = (px: number): void => {
       rest += px;
       const lh = GRID[gridStep][1];
       const n = Math.trunc(rest / lh);
       rest -= n * lh;
-      lines -= n;
-      if (lines !== 0 && !soon)
-        soon = window.setTimeout(() => {
-          soon = 0;
-          c.scroll(tabId, lines);
-          lines = 0;
-        }, 50);
+      tell(-n);
     };
     // The row under the finger is drawn anew as the screen moves, and what is told to a row taken away
     // never reaches the terminal: the row passes it on itself.
@@ -1782,7 +1778,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         alertsPossible(env)
           ? row('Alerts', words || 'When a chat needs you, finishes or fails.', on, () => void toggleAlerts(!on), !c.live || !c.push)
           : h('div.li', null, h('span.t', null, 'Alerts', h('small', null, env.ios ? 'Only from the Home Screen: Share, then Add to Home Screen. Pair there.' : 'This browser has no notifications.'))),
-        row('Ask for a PIN', 'After 5 minutes away. Five wrong tries lock this phone out until the PIN is removed on the PC.', c.pinSet, () => (c.pinSet ? c.setPin(null) : push({ v: 'pin', first: false })), !c.live),
+        row('Ask for a PIN', 'After 5 minutes away. Five wrong tries lock this phone out until the PIN is removed on the PC.', c.pinSet, () => ((pinWay = null), push({ v: 'pin', first: false, off: c.pinSet })), !c.live),
         h('div.li', null, h('span.t', null, c.pcName, h('small', null, `${c.conn === 'live' ? 'Connected' : 'Not connected'}, over your Tailscale network`)), btn('Unpair…', unpair)),
       ),
     ]);
@@ -1790,25 +1786,35 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   let sure = 0;
   function unpair(): void {
     if (Date.now() - sure < 4000) {
-      history.back();
-      void link.unpair();
+      sure = 0;
+      void unpairNow();
       return;
     }
     sure = Date.now();
     say('Press Unpair again to unpair this phone.');
   }
+  /** Alerts first, while the PC can still be told; done only once the pairing is erased. */
+  async function unpairNow(): Promise<void> {
+    say('Unpairing…');
+    const quiet = await alertsEnd(c);
+    if (!(await link.unpair())) return say("Still paired: this phone couldn't erase it.", ['Try again', () => void unpairNow()]);
+    stack = [{ v: 'home' }];
+    if (!quiet) say("Unpaired. Alerts may still come: remove this phone in Kaava's Settings on the PC.");
+  }
   async function toggleAlerts(on: boolean): Promise<void> {
     words = '';
-    words = (await (on ? alertsOn(c) : alertsOff(c))) ?? '';
+    words = on ? ((await alertsOn(c)) ?? '') : (await alertsEnd(c)) ? '' : 'Not turned off. Try again.';
     draw();
   }
 
   // ---- the PIN: asked of a locked phone, or set ----
   let pin = '';
-  let firstPin = '';
+  /** How far setting or removing the PIN is; null: not begun. */
+  let pinWay: { old: string; first: string; busy: boolean; note: string } | null = null;
+  let pads = 0;
   /** `wrong`: the last one was refused, so the dots shake their head once. */
-  function pinPad(title: string, sub: string, done: (p: string) => void, { skip, wrong = false }: { skip?: () => void; wrong?: boolean } = {}): void {
-    fill(view, `pin${title}${sub}`, () => {
+  function pinPad(title: string, sub: string, done: (p: string) => void, { skip, wrong = false }: { skip?: [string, () => void]; wrong?: boolean } = {}): void {
+    fill(view, `pin${pads}${title}${sub}`, () => {
       pin = '';
       let sent = false;
       const dots = h(`div.dots${wrong ? '.no' : ''}`, { 'aria-hidden': 'true' }, ...Array.from({ length: 6 }, () => h('i')));
@@ -1850,28 +1856,47 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       };
       const num = (d: string): HTMLElement => key(h('button', { type: 'button' }, d), d);
       show6();
-      return [h('main.full.mid.pin', null, h('div.ask6', null, h('h1', null, title), h(`p${wrong ? '.bad' : ''}`, { role: 'status' }, sub), dots), h('div.pad', { role: 'group', 'aria-label': 'PIN' }, ...'123456789'.split('').map(num), h('span'), num('0'), key(del, 'x')), skip ? btn('Not now', skip) : null)];
+      return [h('main.full.mid.pin', null, h('div.ask6', null, h('h1', null, title), h(`p${wrong ? '.bad' : ''}`, { role: 'status' }, sub), dots), h('div.pad', { role: 'group', 'aria-label': 'PIN' }, ...'123456789'.split('').map(num), skip ? h('button.skip', { type: 'button', onclick: skip[1] }, skip[0]) : h('span'), num('0'), key(del, 'x')))];
     });
   }
-  function setPin(first: boolean): void {
-    const done = (): void => (first ? ((stack = [{ v: 'home' }]), draw(true)) : back());
-    if (!firstPin) return pinPad('Choose a PIN', 'Six digits. Whoever holds this phone unlocked can run commands on your PC; the PIN is asked after 5 minutes away.', (p) => ((firstPin = p), draw(true)), { skip: first ? done : undefined });
+  /** The PIN there is, if there is one; then the new one twice, unless it is to go. */
+  function setPin(first: boolean, off = false): void {
+    const w = (pinWay ??= { old: '', first: '', busy: false, note: '' });
+    // On its way: the six dots stay as they are until the PC has said how it went.
+    if (w.busy) return;
+    const leave = (): void => (first ? ((stack = [{ v: 'home' }]), draw(true)) : back());
+    const skip: [string, () => void] = [first ? 'Not now' : 'Cancel', leave];
+    const from = (note: string): void => {
+      Object.assign(w, { old: '', first: '', busy: false, note });
+      pads += 1;
+      draw(true);
+    };
+    const send = (pin: string | null): void => {
+      w.busy = true;
+      c.setPin(pin, w.old || null, (went) => {
+        // Left meanwhile: only said.
+        const here = pinWay === w && top().v === 'pin';
+        if (went && here && c.locked === null) return from(pinWords(went));
+        if (here) leave();
+        say(pinWords(went) || `PIN ${pin ? 'set' : 'removed'}.`);
+      });
+    };
+    const o = { skip, wrong: w.note !== '' };
+    const next = (): void => ((w.note = ''), draw(true));
+    if ((off || c.pinSet) && !w.old)
+      return pinPad('Enter your PIN', w.note || 'The one you have now.', (p) => ((w.old = p), off ? send(null) : next()), o);
+    if (!w.first) return pinPad('Choose a PIN', w.note || 'Six digits. Whoever holds this phone unlocked can run commands on your PC; the PIN is asked after 5 minutes away.', (p) => ((w.first = p), next()), o);
     pinPad('The same PIN again', 'So it is the one you meant.', (p) => {
-      if (p === firstPin) {
-        c.setPin(p);
-        say('PIN set.');
-        firstPin = '';
-        done();
-      } else {
-        firstPin = '';
-        say("They weren't the same. Start again.");
-        draw(true);
-      }
+      if (p === w.first) return send(p);
+      w.first = '';
+      say("They weren't the same. Start again.");
+      next();
     });
   }
 
   // ---- drawing ----
   const pairing = pairViews(view, link, c, env, () => {
+    pinWay = null;
     stack = [{ v: 'pin', first: true }];
     draw(true);
   });
@@ -1905,7 +1930,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     else if (v.v === 'tasks') tasksView(v.project);
     else if (v.v === 'task') taskView(v.id);
     else if (v.v === 'settings') settings();
-    else if (v.v === 'pin') setPin(v.first);
+    else if (v.v === 'pin') setPin(v.first, v.off);
     else tabFill(fresh);
     // A chat's own sheets go with it.
     if (sheet && whole !== 'tab' && whole !== 'term' && ['chats', 'add', 'to', 'more', 'close', 'quit', 'lines', 'duo'].includes(sheet.name)) shut();

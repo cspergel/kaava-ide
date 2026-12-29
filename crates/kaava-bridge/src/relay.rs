@@ -53,6 +53,9 @@ pub struct Relay {
     pub connected: bool,
     /// Each session's revision, and what it was made of.
     revs: HashMap<SessionId, u64>,
+    /// The highest revision of a session that has gone: one not known counts on from here, so no old
+    /// revision is ever good again.
+    rev_floor: u64,
     infos: HashMap<SessionId, SessionInfo>,
     signals: HashMap<SessionId, Signals>,
     /// The session this phone peeks at.
@@ -523,6 +526,10 @@ impl Relay {
                 }
                 let ids: Vec<SessionId> = sessions.iter().map(|s| s.session_id).collect();
                 self.infos.retain(|id, _| ids.contains(id));
+                self.signals.retain(|id, _| ids.contains(id));
+                let floor = self.revs.iter().filter(|(id, _)| !ids.contains(id)).map(|(_, rev)| *rev).max();
+                self.rev_floor = self.rev_floor.max(floor.unwrap_or(0));
+                self.revs.retain(|id, _| ids.contains(id));
                 ServerMsg::Sessions { sessions }
             }
             ServerMsg::Spawned { session } => {
@@ -553,7 +560,7 @@ impl Relay {
         };
         let mut out = vec![json(&m)];
         for id in changed {
-            let rev = self.revs.entry(id).or_insert(0);
+            let rev = self.revs.entry(id).or_insert(self.rev_floor);
             *rev += 1;
             out.push(json(&PhoneServerMsg::Rev { session_id: id, rev: *rev }));
         }
@@ -706,6 +713,21 @@ mod tests {
         assert_eq!((r.rev(2), r.rev(3)), (1, 2), "only S03 changed");
         r.from_supervisor(ServerMsg::Exited { session_id: 2, exit_code: Some(0), killed: false });
         assert_eq!(r.rev(2), 2);
+    }
+
+    #[test]
+    fn a_session_that_is_gone_leaves_nothing_behind_and_no_old_revision_counts_again() {
+        let mut r = relay();
+        for id in 10..200 {
+            r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2), info(id)] });
+            r.from_supervisor(sig(id, "a"));
+            r.from_supervisor(sig(id, "b"));
+        }
+        r.from_supervisor(ServerMsg::Sessions { sessions: vec![info(2)] });
+        assert_eq!((r.revs.len(), r.signals.len(), r.infos.len()), (1, 0, 1));
+        assert_eq!((r.rev(2), r.rev(199)), (1, 0), "the one that stayed kept its own");
+        r.from_supervisor(sig(199, "c"));
+        assert!(r.rev(199) > 3, "an old revision is good again");
     }
 
     /// An exit Kaava caused reaches the phone marked so (`killed`), and one of the program's own

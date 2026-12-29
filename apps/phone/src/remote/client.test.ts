@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import serverMsgs from '../../../../crates/kaava-ipc/fixtures/server_msgs.json';
-import { AWAY_MS, Client, type Clock } from './client';
+import { alertsEnd } from './alerts';
+import { batch } from './batch';
+import { AWAY_MS, Client, pinWords, type Clock, type PinWent } from './client';
 import { bits } from './talk';
 
 /** The PC's end of a channel, and a clock the test turns. */
@@ -841,4 +843,152 @@ describe('two chats shown as one', () => {
     pc.pass(1_600);
     expect(reply(2)).toMatchObject({ session_id: 2, items: [{ kind: 'key', name: 'enter' }], guard: { rows: [{ row: 1, text: '› please look at the form' }] } });
   });
+});
+
+describe('a text that did not go', () => {
+  const written = (text: string): void => {
+    pc.sent = [];
+    c.sendText(1, text);
+    c.drafts.set(1, 'and the next one');
+  };
+  it('is put before what was written since: refused, dropped or never answered', () => {
+    written('first');
+    pc.say({ type: 'remote_input_refused', id: pc.sent[0].id, reason: 'asking' });
+    expect(c.drafts.get(1)).toBe('first\nand the next one');
+    written('second');
+    pc.pass(10_000);
+    expect(c.drafts.get(1)).toBe('second\nand the next one');
+    written('third');
+    pc.drop();
+    expect(c.drafts.get(1)).toBe('third\nand the next one');
+  });
+  it('leaves what was written since alone when it went', () => {
+    written('first');
+    pc.say({ type: 'remote_input_ok', id: pc.sent[0].id });
+    expect(c.drafts.get(1)).toBe('and the next one');
+  });
+});
+
+describe('a choice being made', () => {
+  it('ends when its screen is left, gone or never answered, so the next can be made', () => {
+    ask();
+    c.pick(1, 1, c.menu()!);
+    expect(c.picking).toBe(1);
+    c.view(2);
+    expect(c.picking).toBeNull();
+    ask();
+    c.pick(1, 1, c.menu()!);
+    pc.say({ type: 'view_refused', session_id: 1 });
+    expect(c.picking).toBeNull();
+    ask();
+    c.pick(1, 1, c.menu()!);
+    c.closeView();
+    expect(c.picking).toBeNull();
+    ask();
+    c.pick(1, 0, c.menu()!);
+    pc.pass(10_000);
+    expect(c.picking).toBeNull();
+    expect(pc.said.at(-1)).toContain("hasn't answered");
+  });
+  it('left is not taken for the next one of the same place', () => {
+    ask();
+    c.pick(1, 1, c.menu()!);
+    const [late] = pc.take('remote_input');
+    c.view(2);
+    ask();
+    c.pick(1, 1, c.menu()!);
+    pc.sent = [];
+    pc.say({ type: 'remote_input_refused', id: late.id, reason: 'changed' });
+    expect(c.picking).toBe(1);
+  });
+});
+
+describe('the PIN, changed', () => {
+  let went: PinWent[] = [];
+  const done = (w: PinWent): void => void went.push(w);
+  beforeEach(() => {
+    went = [];
+    pc.sent = [];
+  });
+  it('is set or removed only once the PC says so, the old one said', () => {
+    c.setPin('481516', null, done);
+    expect(pc.take('remote_pin')).toEqual([{ type: 'remote_pin', pin: '481516' }]);
+    expect(went).toEqual([]);
+    pc.say({ type: 'remote_unlocked', pin: true });
+    expect([went, c.pinSet]).toEqual([[null], true]);
+    c.setPin(null, '481516', done);
+    expect(pc.take('remote_pin')).toEqual([{ type: 'remote_pin', old: '481516' }]);
+    // The word that a PIN is set is not the one waited for.
+    pc.say({ type: 'remote_unlocked', pin: true });
+    expect(went).toHaveLength(1);
+    pc.say({ type: 'remote_unlocked', pin: false });
+    expect([went.length, went[1], c.pinSet]).toEqual([2, null, false]);
+  });
+  it('says why not: a wrong one, its tries, not saved, no answer, a drop, no connection', () => {
+    const say = (m: object): string => {
+      c.setPin(null, '000000', done);
+      pc.say({ type: 'remote_pin_refused', ...m });
+      return pinWords(went.at(-1)!);
+    };
+    expect(say({ reason: 'wrong', tries: 4 })).toBe('Wrong PIN. 4 tries left.');
+    expect(say({ reason: 'wrong', tries: 1 })).toBe('Wrong PIN. 1 try left.');
+    expect(say({ reason: 'not_saved', tries: 5 })).toContain("didn't save it");
+    expect(c.locked).toBeNull();
+    c.setPin(null, '1', done);
+    pc.pass(9_999);
+    expect(went).toHaveLength(3);
+    pc.pass(1);
+    expect(pinWords(went[3])).toContain("hasn't answered");
+    say({ reason: 'wrong', tries: 0 });
+    expect(c.locked).toBe(0);
+    pc.say({ type: 'remote_unlocked', pin: true });
+    c.setPin(null, '1', done);
+    pc.drop();
+    expect(went.at(-1)?.why).toBe('late');
+    c.setPin(null, '1', done);
+    expect(pinWords(went.at(-1)!)).toBe('Not connected. Nothing was changed.');
+  });
+});
+
+describe('alerts, as the phone is unpaired', () => {
+  const worker = (off: () => Promise<boolean>): unknown => vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({ unsubscribe: off }) } }) } });
+  afterEach(() => vi.unstubAllGlobals());
+  it('end in the browser and at the PC, which is waited for', async () => {
+    let ended = 0;
+    worker(async () => (ended += 1) > 0);
+    pc.say({ type: 'phone_push', on: true, key: 'k' });
+    pc.sent = [];
+    let waits = 0;
+    expect(await alertsEnd(c, async () => void ((waits += 1) === 3 && pc.say({ type: 'phone_push', on: false, key: 'k' })))).toBe(true);
+    expect([ended, waits, pc.take('phone_push')]).toEqual([1, 3, [{ type: 'phone_push', op: 'unsubscribe' }]]);
+  });
+  it('are said to go on when neither could be done', async () => {
+    worker(async () => {
+      throw new Error('no');
+    });
+    pc.say({ type: 'phone_push', on: true, key: 'k' });
+    expect(await alertsEnd(c, async () => {})).toBe(false);
+  });
+});
+
+it("a finger's lines go to the tab they were made in, or nowhere", () => {
+  let tab = 1;
+  const told: number[][] = [];
+  const due: Array<() => void> = [];
+  const scroll = batch(() => tab, (...x) => told.push(x), (f) => due.push(f));
+  scroll(2);
+  scroll(3);
+  due.shift()!();
+  expect(told).toEqual([[1, 5]]);
+  scroll(4);
+  tab = 2;
+  due.shift()!();
+  expect(told).toHaveLength(1);
+  // The next tab's own lines start from none.
+  tab = 1;
+  scroll(4);
+  tab = 2;
+  scroll(-1);
+  due.shift()!();
+  expect(told.at(-1)).toEqual([2, -1]);
 });

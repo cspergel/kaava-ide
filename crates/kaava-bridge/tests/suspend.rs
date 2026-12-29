@@ -14,6 +14,36 @@ const T: Duration = Duration::from_secs(15);
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// The plaintext channel, each connection a phone of its own (one device has one connection).
+#[derive(Default)]
+struct Phones(std::sync::atomic::AtomicUsize);
+struct One(Box<dyn channel::Channel>, String);
+
+impl channel::ChannelKind for Phones {
+    fn start(&self) -> anyhow::Result<Box<dyn channel::Channel>> {
+        let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(One(channel::ChannelKind::start(&channel::Plaintext)?, format!("ph-{n}"))))
+    }
+    fn name(&self) -> &'static str {
+        "test phones"
+    }
+}
+
+impl channel::Channel for One {
+    fn open(&mut self, frame: &[u8]) -> anyhow::Result<channel::Opened> {
+        self.0.open(frame)
+    }
+    fn seal(&mut self, text: &str) -> anyhow::Result<Vec<Vec<u8>>> {
+        self.0.seal(text)
+    }
+    fn ready(&self) -> bool {
+        self.0.ready()
+    }
+    fn device(&self) -> Option<kaava_ipc::PhoneDevice> {
+        Some(kaava_ipc::PhoneDevice { id: self.1.clone(), name: "Phone".into() })
+    }
+}
+
 async fn next(ws: &mut Ws) -> Option<Value> {
     loop {
         match tokio::time::timeout(T, ws.next()).await.expect("a frame in time") {
@@ -37,7 +67,7 @@ async fn a_suspend_tells_every_phone_the_pc_is_asleep_and_closes_and_a_phone_com
     let (tx, _) = broadcast::channel(4);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let cfg = Arc::new(Config { state_dir: dir.path().into(), channel: channel::by_name("plaintext-test", kaava_bridge::devices::Pc::new(kaava_bridge::devices::now_ms).0).unwrap(), pc_name: "Desk".into(), transport: kaava_ipc::Transport::Tailscale, power: tx.clone(), serve: kaava_bridge::port::ServeInfo::unsaved(port) });
+    let cfg = Arc::new(Config { state_dir: dir.path().into(), channel: Box::new(Phones::default()), pc_name: "Desk".into(), transport: kaava_ipc::Transport::Tailscale, power: tx.clone(), serve: kaava_bridge::port::ServeInfo::unsaved(port) });
     tokio::spawn(kaava_bridge::serve::serve(listener, cfg));
     let (mut a, mut b) = (connected(port).await, connected(port).await);
     // A resume is no last word: nothing is sent for it.
