@@ -516,7 +516,7 @@ impl Spy {
     pub fn state(&self) -> SpyState {
         let list: Vec<(u64, u64, Child)> = self.children.iter().map(|(id, c)| self.row(id, c)).collect();
         let (children, folded) = arrange(list);
-        SpyState { lead: self.lead_now(), children, folded, plan: self.todos, jobs: self.jobs_now() }
+        SpyState { lead: self.lead_now(), children, folded, plan: self.todos, jobs: self.jobs_now(), sent: Vec::new() }
     }
 
     fn jobs_now(&self) -> Vec<Job> {
@@ -580,7 +580,7 @@ impl Spy {
         let keys = list.iter().map(|(started_at, seq, c)| (c.id.clone(), Placed { started_at: *started_at, seq: *seq, parent: c.parent.clone(), state: c.state })).collect();
         let (children, folded) = arrange(list);
         let at = children.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
-        self.built = Some(Built { state: SpyState { lead: Lead::default(), children, folded, plan: None, jobs: Vec::new() }, keys, at });
+        self.built = Some(Built { state: SpyState { lead: Lead::default(), children, folded, plan: None, jobs: Vec::new(), sent: Vec::new() }, keys, at });
     }
 }
 

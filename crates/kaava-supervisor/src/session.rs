@@ -2416,6 +2416,8 @@ pub struct LinkHub {
     codex_homes: Mutex<HashMap<SessionId, std::path::PathBuf>>,
     /// Codex's Spy: each linked Codex tab's call now (2026-12-20).
     pub codex_spy: Arc<crate::agents::codex::spy::CodexSpy>,
+    /// Codex runs that tabs' Claudes send out.
+    sent: Arc<crate::agents::codex::sent::SentRuns>,
     /// The hook feed (M8, `crate::hook_hub`): its intake listens while the `agent_hooks`
     /// setting is on.
     pub(crate) hooks: Arc<crate::hook_hub::HookHub>,
@@ -2498,6 +2500,16 @@ impl LinkHub {
                     s.publish_other(id, state);
                 }
             }));
+            // Codex runs a tab's Claude sends out: its state is told again when one changes.
+            let to_spy = Arc::downgrade(&spy);
+            let sent = crate::agents::codex::sent::SentRuns::new(
+                crate::agents::codex::codex_home(None),
+                Box::new(move |id| {
+                    if let Some(s) = to_spy.upgrade() {
+                        s.refresh(id);
+                    }
+                }),
+            );
             let radar = crate::radar::Radar::new();
             let feed = Arc::downgrade(&radar);
             let hooks_feed = Arc::downgrade(&hooks_hub);
@@ -2556,14 +2568,18 @@ impl LinkHub {
                     c.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, sent, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
         let me: Weak<dyn crate::hook_hub::Sessions> = Arc::downgrade(&hub) as Weak<LinkHub>;
         hub.hooks.wire(me);
         let feed = Arc::downgrade(&hub.hooks);
-        hub.spy.decorate(Arc::new(move |id, s| feed.upgrade().and_then(|h| h.decorate(id, s))));
+        let sent = Arc::downgrade(&hub.sent);
+        hub.spy.decorate(Arc::new(move |id, s| {
+            let hooked = feed.upgrade().and_then(|h| h.decorate(id, s));
+            sent.upgrade().and_then(|r| r.decorate(id, hooked.as_ref().unwrap_or(s))).or(hooked)
+        }));
         let (adopt, release) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
         hub.shells.hooks(
             Box::new(move |id, pid, start, home: &std::path::Path| adopt.upgrade().is_some_and(|h| h.adopt_shell(id, pid, start, home))),
@@ -2707,6 +2723,7 @@ impl LinkHub {
             l.untrack(id);
         }
         self.spy.ended(id);
+        self.sent.ended(id);
         self.radar.ended(id);
         self.checks.ended(id, claude_agent::clock::now_ms());
         if let Some(u) = self.usage.get() {
@@ -2741,6 +2758,7 @@ impl LinkHub {
         // Codex's rollouts are parsed, `agents::codex::records`, but not yet followed: Task C3).
         if agent.caps().transcript {
             self.spy.claude_tab(id, dir, proc_start);
+            self.sent.claude_tab(id, dir);
             // The radar: an isolated session (`--worktree`) is in its own copy from its start.
             self.radar.claude_tab(id, isolated);
             // Its own worktree's folder (E2E run 2): its transcript may be under that folder's name
@@ -2752,6 +2770,7 @@ impl LinkHub {
         // A Resume is linked from the start: its conversation is spied on at once.
         if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
             self.spy.linked(id, conv, view.cwd.clone());
+            self.sent.linked(id, conv);
             self.radar.linked(id, view.cwd.as_deref());
             if let Some(u) = self.usage.get() {
                 u.linked(id, conv);
@@ -2832,6 +2851,7 @@ impl LinkHub {
                 self.codex_spy.linked(id, &home, conv);
             }
             self.spy.linked(id, conv, cwd.clone());
+            self.sent.linked(id, conv);
             self.radar.linked(id, cwd.as_deref());
             if let Some(u) = self.usage.get() {
                 u.linked(id, conv);
@@ -2997,6 +3017,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                     l.untrack(id);
                 }
                 links.spy.ended(id);
+                links.sent.ended(id);
                 links.codex_spy.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
@@ -4870,6 +4891,11 @@ impl SessionManager {
         let found = step::find(&path, kind, &now, step).ok()??;
         let masked = self.masked(id, found.step)?;
         Some(step::sized(masked, found.keep_end))
+    }
+
+    /// What run `run`, sent out by tab `id`'s Claude, did, secrets masked (blocking).
+    pub fn sent_talk(&self, id: SessionId, run: &str, from: Option<u64>) -> Option<kaava_ipc::RemoteTalk> {
+        self.masked(id, self.links.sent.talk(id, run, from)?)
     }
 
     /// The folder session `id`'s agent works in.

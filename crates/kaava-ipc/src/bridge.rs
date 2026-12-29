@@ -125,6 +125,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         M::Workspace(_) | M::RemoteLog { .. } => Rule::Refused,
         // Result cards: reports and file names stay on the PC.
         M::WatchCards => Rule::Refused,
+        // What another agent's run did (a lead's Codex): the PC's to show.
+        M::SentTalk { .. } => Rule::Refused,
         M::RemoteUnlock { .. } | M::RemotePin { .. } => Rule::Drive,
         // The bridge's own word: the relay passes no phone's on.
         M::RemoteDevice { .. } => Rule::Own,

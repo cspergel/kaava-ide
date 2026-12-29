@@ -140,6 +140,8 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
         // The answers about a tab's tasks (never the folder of a copy).
         M::TaskSeen { .. } | M::TaskGiven { .. } | M::DuoStarted { .. } => true,
+        // Never asked for by a phone (`sent_talk` is refused).
+        M::SentTalk { .. } => false,
         // For the desktop to open, begin or stop.
         M::TaskAsked { .. } | M::DuoAsked { .. } | M::DuoStopAsked { .. } => false,
         // Who is connected: the desktop's to show.

@@ -136,7 +136,7 @@ fn expected(name: &str) -> ServerMsg {
         },
         "worktree_ignore" => ServerMsg::WorktreeIgnore { path: r"C:\work\App".into() },
         // The Spy (the Spy plan, Task 4).
-        "spy" | "spy_empty" | "spy_detail" | "spies" => spy_expected(name),
+        "spy" | "spy_sent" | "spy_empty" | "spy_detail" | "spies" => spy_expected(name),
         // The hook feed (M8).
         "hook" => {
             use kaava_ipc::hooks::{Ask, AskKind, HookState, Turn};
@@ -271,6 +271,12 @@ fn expected(name: &str) -> ServerMsg {
             step: "t1".into(),
             detail: Some(Box::new(kaava_ipc::RemoteStep { output: "1 failed".into(), cut: true, changes: vec![kaava_ipc::RemoteChange { path: "src/app.ts".into(), diff: "-let a\n+let b".into(), cut: false }] })),
         },
+        "sent_talk" => ServerMsg::SentTalk {
+            session_id: 4,
+            run: "task-1".into(),
+            talk: Some(Box::new(kaava_ipc::RemoteTalk { conv: "task-1".into(), from: 0, to: 90, items: vec![kaava_ipc::TalkItem::Said { text: "One fails.".into(), at: None }], more: false })),
+        },
+        "sent_talk_none" => ServerMsg::SentTalk { session_id: 4, run: "task-9".into(), talk: None },
         "talk_step_none" => ServerMsg::TalkStep { session_id: 3, conv: "c1".into(), step: "t9".into(), detail: None },
         "shell_commands" => ServerMsg::ShellCommands {
             session_id: 3,
@@ -712,9 +718,16 @@ fn spy_expected(name: &str) -> ServerMsg {
                 ],
                 folded: Folded { done: 3, failed: 0, lost: 2 },
                 plan: Some(PlanCount { done: 3, total: 7 }),
+                sent: Vec::new(),
                 jobs: vec![kaava_ipc::Job { id: "b5k2q9x1z".into(), tool: "Bash".into(), label: "Build the installer".into(), started_at: 1_795_579_546_000 }],
             }),
         },
+        "spy_sent" => {
+            let run = |id: &str, label: &str, state, started_at| kaava_ipc::SentRun { id: id.into(), agent: "codex".into(), label: label.into(), review: false, state, phase: None, started_at, finished_at: None, conversation: None };
+            let done = kaava_ipc::SentRun { phase: Some("done".into()), finished_at: Some(1_795_579_551_470), conversation: Some("c9".into()), ..run("task-1", "Fix the price", ChildState::Done, 1_795_579_541_470) };
+            let review = kaava_ipc::SentRun { review: true, ..run("review-1", "Review working tree", ChildState::Working, 1_795_579_561_470) };
+            ServerMsg::Spy { session_id: 4, spy: Box::new(SpyState { sent: vec![done, review], ..SpyState::default() }) }
+        }
         "spy_empty" => ServerMsg::Spy { session_id: 5, spy: Box::default() },
         "spy_detail" => ServerMsg::SpyDetail { session_id: 4, child: "a8f8f27e2f359095d".into(), tools: vec![tool("Read", r"C:\work\src\main.ts", 1_795_579_545_000), tool("Edit", "src/reader/progress.ts", 1_795_579_550_000)] },
         "spies" => ServerMsg::Spies { spies: vec![kaava_ipc::SpyOf { session_id: 4, spy: SpyState { lead: Lead { tools: 2, ..Lead::default() }, ..SpyState::default() } }, kaava_ipc::SpyOf { session_id: 5, spy: SpyState::default() }] },

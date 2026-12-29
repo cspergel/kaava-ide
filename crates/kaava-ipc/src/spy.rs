@@ -198,6 +198,35 @@ pub struct Job {
     pub started_at: u64,
 }
 
+/// In [`crate::ServerMsg::Welcome`]'s `features`: a [`SpyState`] carries `sent`, and
+/// [`crate::ClientMsg::SentTalk`] is understood.
+pub const FEATURE_SENT_RUNS: &str = "sent_runs";
+
+/// A run of another agent that the lead sent out by a tool of its own (Codex, through OpenAI's plugin
+/// for Claude Code). It has no terminal: what it did is asked for by [`crate::ClientMsg::SentTalk`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentRun {
+    pub id: String,
+    /// The agent that runs it (`codex`).
+    pub agent: String,
+    /// What it was asked, in one line.
+    pub label: String,
+    /// It reviews, and changes nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
+    pub state: ChildState,
+    /// What it is at, in its tool's word ("editing", "verifying", "cancelled").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// When it started (Unix ms); 0 when nothing says.
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
+    /// Its own conversation, once it is over and only if it was kept: it can be continued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+}
+
 /// Everything known of one session's agents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpyState {
@@ -211,4 +240,7 @@ pub struct SpyState {
     /// sends none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Job>,
+    /// Runs of other agents the lead sent out, oldest first ([`FEATURE_SENT_RUNS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<SentRun>,
 }

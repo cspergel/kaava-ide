@@ -24,6 +24,7 @@ pub mod records;
 pub mod resume;
 pub mod review;
 pub mod rollout;
+pub mod sent;
 pub mod spy;
 pub mod typed;
 pub mod watch;

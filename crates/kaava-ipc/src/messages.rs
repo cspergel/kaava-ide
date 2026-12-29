@@ -1270,6 +1270,14 @@ pub enum ClientMsg {
     /// ([`crate::FEATURE_PHONE_STEPS`]) What tool call `step` of conversation `conv` printed and
     /// changed: [`ServerMsg::TalkStep`].
     TalkStep { session_id: SessionId, conv: String, step: String },
+    /// ([`crate::FEATURE_SENT_RUNS`]) What run `run`, sent out by session `session_id`'s agent, did:
+    /// [`ServerMsg::SentTalk`], whole; nothing new since byte `from`: no items.
+    SentTalk {
+        session_id: SessionId,
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u64>,
+    },
     /// ([`crate::FEATURE_PHONE_SHELLS`]) Shell `session_id`'s commands that changed after `after`, of
     /// the run `run`; without it, its last `most`: [`ServerMsg::ShellCommands`].
     ShellCommands {
@@ -2372,6 +2380,13 @@ pub enum ServerMsg {
         step: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<Box<crate::RemoteStep>>,
+    },
+    /// ([`crate::FEATURE_SENT_RUNS`]) `talk` absent: no such run is known now.
+    SentTalk {
+        session_id: SessionId,
+        run: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        talk: Option<Box<crate::RemoteTalk>>,
     },
     /// ([`crate::FEATURE_PHONE_SHELLS`]) `shell` absent: its prompt says nothing of its commands.
     ShellCommands {
