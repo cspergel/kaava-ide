@@ -233,6 +233,8 @@ export class Client {
   private sentLast = new Map<number, string>();
   private enters = new Map<number, number>();
   private seen: Record<string, number>;
+  /** Each answer's gist, read out of it once: a tab is made anew for every look at it. */
+  private gists = new WeakMap<Answer, string>();
   private waits = new Map<string, (r: { ok: boolean; why?: Refusal }) => void>();
   private idle: Array<(ms: number) => void> = [];
   private n = 0;
@@ -630,7 +632,14 @@ export class Client {
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
     const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
-    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, critic, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? gist(this.answers.get(id)?.text ?? '') : '' };
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, critic, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? this.gistOf(id) : '' };
+  }
+  private gistOf(id: number): string {
+    const a = this.answers.get(id);
+    if (!a) return '';
+    let g = this.gists.get(a);
+    if (g === undefined) this.gists.set(a, (g = gist(a.text)));
+    return g;
   }
 
   projects(): Project[] {

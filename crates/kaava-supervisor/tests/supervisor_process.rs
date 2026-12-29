@@ -399,6 +399,21 @@ fn a_running_supervisor_restores_its_endpoint_file() {
     assert!(!endpoint::endpoint_path(state.path()).exists(), "its file must not be restored after it stopped");
 }
 
+/// An option it does not know stops it before it opens, or makes, any folder: ignored, `--state-dir`
+/// would have it run on the user's own.
+#[test]
+fn an_unknown_option_is_refused_before_any_folder_is_opened() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let _guard = StopOnDrop(state.clone());
+    for cmd in ["stop", "run"] {
+        let out = std::process::Command::new(EXE).args([cmd, "--state-dir", "elsewhere"]).env("KAAVA_STATE_DIR", &state).env("KAAVA_TEST", "1").stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(!out.status.success(), "{cmd}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--state-dir"), "{cmd}: it says which");
+        assert!(!state.exists(), "{cmd}: a folder was made");
+    }
+}
+
 /// It is told of the change rather than polling for it: the file is back at once, every time.
 /// (A poll every 2 s fails this: each deletion after the first comes just after a check.)
 #[test]

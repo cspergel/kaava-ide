@@ -33,6 +33,24 @@ pub fn tail(path: &Path, max: u64) -> io::Result<Window> {
     Ok(Window { bytes, cut: from > 0, len })
 }
 
+/// The first look of [`look_back`].
+pub(super) const FIRST_BACK: u64 = 1 << 20;
+
+/// What `read` finds in the transcript at `path`, looking back as far as it must: a window four times
+/// as long each time, until `read` says that no longer one would change its answer, the window is
+/// the whole file, or it is [`MAX_BACK`].
+pub fn look_back<T>(path: &Path, mut read: impl FnMut(&Window) -> (T, bool)) -> io::Result<T> {
+    let mut back = FIRST_BACK;
+    loop {
+        let w = tail(path, back)?;
+        let (found, settled) = read(&w);
+        if settled || !w.cut || back >= MAX_BACK {
+            return Ok(found);
+        }
+        back = (back * 4).min(MAX_BACK);
+    }
+}
+
 /// How far [`first_time_after`] looks for a record with a time.
 pub const TIME_SCAN_MAX: u64 = 1 << 20;
 
@@ -122,6 +140,21 @@ mod tests {
         std::fs::write(&p, format!("{a}\n{{\"torn\":")).unwrap();
         assert_eq!(first_time_after(&p, (a.len() + 1) as u64).unwrap().1, None, "a torn last line is never read");
         assert!(first_time_after(&dir.path().join("gone.jsonl"), 0).is_err());
+    }
+
+    #[test]
+    fn a_look_back_reads_no_further_than_it_must() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        std::fs::write(&p, vec![b'\n'; 5 * FIRST_BACK as usize]).unwrap();
+        let looks = |settled_at: u64| {
+            let mut seen = Vec::new();
+            look_back(&p, |w| (seen.push(w.bytes.len() as u64 / FIRST_BACK), w.bytes.len() as u64 >= settled_at)).unwrap();
+            seen
+        };
+        assert_eq!(looks(0), [1]);
+        assert_eq!(looks(2 * FIRST_BACK), [1, 4]);
+        assert_eq!(looks(u64::MAX), [1, 4, 5], "never settled: once the whole file, then no more");
     }
 
     #[test]

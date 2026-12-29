@@ -51,6 +51,10 @@ fn main() -> Result<()> {
         Some("stop") => Cmd::Stop,
         Some(other) => bail!("unknown command {other:?} (expected `run` or `stop`)"),
     };
+    // An option not understood is no word to go on with: `--state-dir x` ignored would open the real folder.
+    if let Some(more) = std::env::args().nth(2) {
+        bail!("unexpected {more:?} after the command (the state folder is set with KAAVA_STATE_DIR)");
+    }
     let state_dir = paths::state_dir()?;
     // Before anything is created there: a test never runs (or stops) the user's own supervisor,
     // and the state database needs a local disk (see `state::guard`).

@@ -4920,18 +4920,9 @@ impl SessionManager {
     /// An agent tab's last finished answer, from its own transcript, secrets masked as a brief's are
     /// (blocking). `None`: a shell, a tab not linked yet, or nothing answered.
     pub fn last_answer(&self, id: SessionId) -> Option<kaava_ipc::RemoteAnswer> {
-        use crate::agents::{claude::brief, codex, transcript};
-        let codex_home = self.links.codex_homes.lock().unwrap().get(&id).cloned();
-        let (conv, link_cwd, start) = self.resume_facts(id);
-        let conv = conv?;
-        let (text, prompt, at) = if let Some(home) = codex_home {
-            let w = transcript::tail(&codex::rollout::find(&home, &conv)?, transcript::MAX_BACK).ok()?;
-            codex::records::answer(w.records())?
-        } else {
-            let claude = crate::agents::for_program(Program::Claude)?;
-            let path = claude.transcript(&claude.home(None)?, &conv, link_cwd.as_deref().or(start.as_deref()))?;
-            brief::answer(&transcript::tail(&path, transcript::MAX_BACK).ok()?, &conv)?
-        };
+        use crate::agents::{claude::brief, talk};
+        let (conv, path, kind) = self.talk_file(id)?;
+        let (text, prompt, at) = talk::last_answer(&path, kind, &conv).ok()??;
         let b = self.masked_brief(id, kaava_ipc::Brief { last_prompt: prompt.map(|p| brief::cap(&p, brief::TEXT_CAP)), last_reply: Some(text), ..Default::default() });
         let mut text = b.last_reply?;
         let cut = text.len() > kaava_ipc::MAX_ANSWER;
