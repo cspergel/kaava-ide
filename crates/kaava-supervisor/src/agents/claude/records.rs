@@ -66,10 +66,10 @@ impl RecordParser for ClaudeRecords {
     fn line(&mut self, file: &Path, line: &[u8], out: &mut Batch) -> Parsed {
         let mut p = Parsed { usage: crate::usage::record::wanted(line), ..Parsed::default() };
         if !wanted(line) {
-            if p.usage
-                && let Some(r) = crate::usage::record::parse(line)
-            {
-                out.usage.push(r);
+            if p.usage {
+                let (usage, model) = crate::usage::record::parse_with_model(line, &self.session);
+                out.usage.extend(usage);
+                out.model = model.or(out.model.take());
             }
             if let Some(m) = mode_record(line, &self.session) {
                 out.permission_mode = Some(m);
@@ -80,10 +80,10 @@ impl RecordParser for ClaudeRecords {
         // Parsed once: a call's line that also carries usage (every assistant record does) gives
         // its usage from the same parse (U1, A1).
         let Ok(r) = serde_json::from_slice::<Value>(line) else { return p };
-        if p.usage
-            && let Some(u) = crate::usage::record::from_value(&r)
-        {
-            out.usage.push(u);
+        if p.usage {
+            let (usage, model) = crate::usage::record::from_value(&r, &self.session);
+            out.usage.extend(usage);
+            out.model = model.or(out.model.take());
         }
         let spill = spill_dir(file);
         let mut sink = RunSink { open: &mut self.open_checks, out: &mut out.checks, spill: spill.as_deref() };

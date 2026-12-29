@@ -158,6 +158,18 @@ async fn a_grok_tab_is_linked_read_and_resumed_by_its_id_and_never_taken_for_cla
     let forked = linked(&mut c, f.session_id).await;
     assert!(forked != conv && c.output(f.session_id).contains(&format!("ready {forked}")), "a new one of its own");
 
+    // Its model and effort, by its session's own files; one chosen since, with its next turn.
+    let mut s = Client::connect(port, TOKEN).await;
+    s.send(&ClientMsg::WatchSpy).await;
+    for (model, effort) in [("model-a", "high"), ("model-b", "low")] {
+        if model == "model-b" {
+            c.input(f.session_id, "model model-b low\r").await;
+            c.output_until(f.session_id, "fake-grok model model-b low").await;
+            c.input(f.session_id, "busy\r").await;
+        }
+        s.expect(|m| matches!(m, ServerMsg::Spy { session_id, spy } if *session_id == f.session_id && (spy.lead.model.as_deref(), spy.lead.effort.as_deref()) == (Some(model), Some(effort)))).await;
+    }
+
     // A phone starts one by its id; an id no adapter has starts nothing.
     let shop = RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(cwd), color: None, tabs: vec![] };
     c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![shop], ..RemoteWorkspace::default() })).await;

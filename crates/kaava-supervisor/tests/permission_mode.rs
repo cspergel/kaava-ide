@@ -64,6 +64,41 @@ fn each_mode_is_read_and_an_unknown_one_is_other() {
     assert_eq!(step(&(mode_line("default") + &mode_line("acceptEdits"))), Some(PermissionMode::AcceptEdits));
 }
 
+/// The model and effort of the lead's newest turn, through the same tail and Spy: a change shows, and a
+/// made-up name, a subagent's, another conversation's, an error's or a turn that names none change nothing.
+#[test]
+fn the_leads_model_and_effort_are_its_newest_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let mut tail = Tail::new(path.clone(), S);
+    let mut spy = Spy::new(None);
+    let turn = |session: &str, model: &str, more: &str, content: &str| format!("{{\"type\":\"assistant\",\"sessionId\":\"{session}\",\"timestamp\":\"2026-12-20T10:00:00.000Z\"{more},\"message\":{{\"id\":\"m\",\"model\":\"{model}\",\"content\":[{content}],\"usage\":{{\"output_tokens\":1}}}}}}\n");
+    let (said, call) = (r#"{"type":"text","text":"hi"}"#, r#"{"type":"tool_use","id":"a","name":"Read","input":{}}"#);
+    let mut step = |bytes: String| {
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&path).unwrap(), bytes.as_bytes()).unwrap();
+        let batch = tail.read().unwrap();
+        if batch.restarted {
+            spy.lead_restarted();
+        }
+        spy.lead_model(batch.model);
+        let lead = spy.state().lead;
+        (lead.model, lead.effort)
+    };
+    let is = |m: &str, e: Option<&str>| (Some(m.to_owned()), e.map(str::to_owned));
+    assert_eq!(step(mode_line("plan")), (None, None), "none before a turn");
+    assert_eq!(step(turn(S, "<synthetic>", "", said)), (None, None), "a made-up name");
+    assert_eq!(step(turn(S, "model-a", r#","effort":"high""#, said)), is("model-a", Some("high")));
+    assert_eq!(step(turn(S, "model-b", r#","effort":"low""#, call)), is("model-b", Some("low")), "a turn with a call");
+    for (why, line) in [("made up", turn(S, "<synthetic>", r#","effort":"max""#, said)), ("a subagent's", turn(S, "model-x", r#","isSidechain":true,"effort":"max""#, call)), ("another conversation's", turn("another", "model-x", r#","effort":"max""#, said)), ("an error's", turn(S, "model-x", r#","isApiErrorMessage":true"#, said)), ("the user's words", user_line("plan", false, S)), ("half a line", turn(S, "model-x", "", said).trim_end().to_owned())] {
+        assert_eq!(step(line), is("model-b", Some("low")), "{why}");
+    }
+    // Its end: that turn counts now, and gives no effort; then two in one read, the last.
+    assert_eq!(step("\n".into()), is("model-x", None));
+    assert_eq!(step(turn(S, "model-a", "", said) + &turn(S, "model-c", r#","effort":7"#, call)), is("model-c", None));
+    assert_eq!(records::permission_mode(&std::fs::read(&path).unwrap(), S).as_deref(), Some("plan"));
+}
+
 /// Never switched (MC20): no Shift+Tab, in any encoding a terminal sends (VT `ESC [ Z`, kitty's
 /// `CSI 9;2u`, win32-input-mode's Tab with Shift), is written anywhere in the send primitive, the
 /// session, the records or the Spy.

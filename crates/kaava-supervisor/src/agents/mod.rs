@@ -179,6 +179,12 @@ pub trait Adapter: Send + Sync + 'static {
         let _ = args;
         None
     }
+    /// The model conversation `conv` runs on, for an agent whose transcript does not say (its records' own,
+    /// [`record::Batch::model`], come first).
+    fn model(&self, home: &Path, conv: &str) -> Option<record::Model> {
+        let _ = (home, conv);
+        None
+    }
     /// How its transcript is read as a conversation ([`talk`], [`step`]); `None`: it is not.
     fn talk(&self) -> Option<talk::Kind> {
         None

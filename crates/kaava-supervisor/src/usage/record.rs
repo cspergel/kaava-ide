@@ -14,7 +14,7 @@
 use serde::Deserialize;
 
 use super::prices::Tokens;
-use crate::agents::claude::clock;
+use crate::agents::{claude::clock, record::Model};
 
 /// A line is parsed for usage only if it holds this.
 pub const NEEDLE: &[u8] = b"\"usage\"";
@@ -80,6 +80,8 @@ struct Line {
     #[serde(default)]
     is_api_error_message: bool,
     error: Option<String>,
+    /// Any shape: only a word is taken ([`Line::model`]).
+    effort: Option<serde_json::Value>,
     message: Option<Message>,
     api_error_params: Option<ErrorParams>,
     sessions: Option<Vec<Derived>>,
@@ -133,6 +135,16 @@ struct Derived {
     via: Option<String>,
 }
 
+impl Line {
+    /// The model and effort of a turn of the conversation's own agent: no subagent's, no error's.
+    fn model(&self) -> Option<Model> {
+        if self.kind.as_deref() != Some("assistant") || self.is_sidechain || self.is_api_error_message {
+            return None;
+        }
+        Model::of(self.message.as_ref()?.model.as_deref(), self.effort.as_ref().and_then(serde_json::Value::as_str))
+    }
+}
+
 /// Whether `line` is worth a usage parse (see the module docs). An `api-request*` record (hundreds
 /// of KB that quote earlier records; its `type` comes in its first 100 bytes) never is.
 pub fn wanted(line: &[u8]) -> bool {
@@ -143,13 +155,23 @@ pub fn wanted(line: &[u8]) -> bool {
 /// The usage `line` holds, if any (see the module docs). A line that is not JSON, or not of this
 /// shape, is nothing (never guessed).
 pub fn parse(line: &[u8]) -> Option<Record> {
-    of_line(serde_json::from_slice(line).ok()?)
+    parse_with_model(line, "").0
 }
 
-/// [`parse`] of a line already parsed whole (`v`): the Spy parses a call's line for its events, and
+/// [`parse`], and from the same parse the model of `session`'s own agent, if the line is a turn of its.
+pub fn parse_with_model(line: &[u8], session: &str) -> (Option<Record>, Option<Model>) {
+    serde_json::from_slice(line).map_or((None, None), |l| both(l, session))
+}
+
+fn both(l: Line, session: &str) -> (Option<Record>, Option<Model>) {
+    let model = l.model().filter(|_| l.session_id.as_deref() == Some(session));
+    (of_line(l), model)
+}
+
+/// [`parse_with_model`] of a line already parsed whole (`v`): the Spy parses a call's line for its events, and
 /// takes its usage from that parse, not from a second one of the same bytes (gates U1 and A1).
-pub fn from_value(v: &serde_json::Value) -> Option<Record> {
-    of_line(Line::deserialize(v).ok()?)
+pub fn from_value(v: &serde_json::Value, session: &str) -> (Option<Record>, Option<Model>) {
+    Line::deserialize(v).map_or((None, None), |l| both(l, session))
 }
 
 fn of_line(l: Line) -> Option<Record> {
@@ -251,7 +273,7 @@ mod tests {
         for name in ["usage-split-records.jsonl", "limit-hit.jsonl", "sdk-background-usage.jsonl", "sdk-background-usage-2.0.77.jsonl", "forked.jsonl"] {
             for line in fixture(name).split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
                 let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
-                assert_eq!(from_value(&v), parse(line), "{name}: {}", String::from_utf8_lossy(line));
+                assert_eq!(from_value(&v, "").0, parse(line), "{name}: {}", String::from_utf8_lossy(line));
                 seen += usize::from(parse(line).is_some());
             }
         }

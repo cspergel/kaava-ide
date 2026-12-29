@@ -13,8 +13,9 @@
 //! **Its folder** ([`grok_home`]): `KAAVA_GROK_HOME` in the supervisor's own environment (tests), else the
 //! tab's `GROK_HOME` (when not empty), else `%USERPROFILE%\.grok`. A test is refused the user's real one.
 //! Kaava never writes in it. In it, `agent-host\` is all that is read:
-//! - `sessions\<id>\`: `meta.json` (its folder, when it was made and last written), `usage.json` (when each
-//!   turn ended), and `grok-headless`, only in a session no terminal shows (`grok -p`);
+//! - `sessions\<id>\`: `meta.json` (its folder, when it was made and last written), `grok-session-effort`
+//!   and `grok-session-model` (its model), `usage.json` (when each turn ended), and `grok-headless`, only in
+//!   a session no terminal shows (`grok -p`);
 //! - `projects\<folder's name>\agent-transcripts\<id>\<id>.jsonl`: its transcript.
 //!
 //! The guide also tells of an older layout (`sessions\<folder>\<id>\summary.json`), which this version did not
@@ -32,7 +33,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::environment::{self, EnvVars};
+use crate::{
+    agents::record::Model,
+    environment::{self, EnvVars},
+};
 
 /// The folder under Grok's own that holds its sessions and transcripts.
 const HOST: &str = "agent-host";
@@ -58,6 +62,25 @@ pub fn transcript(home: &Path, conv: &str) -> Option<PathBuf> {
     }
     let projects = std::fs::read_dir(home.join(HOST).join("projects")).ok()?;
     projects.flatten().map(|p| p.path().join("agent-transcripts").join(conv).join(format!("{conv}.jsonl"))).find(|p| p.is_file())
+}
+
+/// The model and effort conversation `conv` runs on: `grok-session-effort` holds both, a line each;
+/// `grok-session-model` the model alone. When the two name different models, that is a change not yet in both:
+/// the model alone is told, as the second has it, with no effort.
+pub fn model(home: &Path, conv: &str) -> Option<Model> {
+    if !crate::state::records::is_uuid(conv) {
+        return None;
+    }
+    let dir = home.join(HOST).join("sessions").join(conv);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let (both, alone) = (read("grok-session-effort"), read("grok-session-model"));
+    let mut both = both.lines().map(str::trim);
+    let (paired, effort, alone) = (Model::of(both.next(), None), both.next(), Model::of(alone.lines().next().map(str::trim), None));
+    match (paired, alone) {
+        (Some(p), Some(a)) if p.id != a.id => Some(a),
+        (Some(p), _) => Model::of(Some(&p.id), effort),
+        (None, a) => a,
+    }
 }
 
 /// Finds Grok for a new tab whose fresh environment is `env`: `KAAVA_GROK_PATH` (from it, then from the
@@ -143,5 +166,27 @@ mod tests {
         touch(&file);
         assert_eq!(transcript(d.path(), ID), Some(file));
         assert_eq!(transcript(d.path(), r"..\..\x"), None, "an id that is a path");
+    }
+
+    #[test]
+    fn its_model_is_what_its_session_files_say_now() {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("agent-host").join("sessions").join(ID);
+        touch(&s.join("x"));
+        let put = |name: &str, text: &str| std::fs::write(s.join(name), text).unwrap();
+        let get = || model(d.path(), ID).map(|m| (m.id, m.effort));
+        assert_eq!(get(), None);
+        put("grok-session-model", "model-a");
+        assert_eq!(get(), Some(("model-a".into(), None)));
+        put("grok-session-effort", "model-a\nhigh\n");
+        assert_eq!(get(), Some(("model-a".into(), Some("high".into()))));
+        put("grok-session-model", "model-b");
+        assert_eq!(get(), Some(("model-b".into(), None)), "another model's effort is not its");
+        put("grok-session-effort", "model-b\nlow");
+        assert_eq!(get(), Some(("model-b".into(), Some("low".into()))));
+        put("grok-session-model", "");
+        put("grok-session-effort", "<synthetic>\nhigh");
+        assert_eq!(get(), None);
+        assert_eq!(model(d.path(), r"..\x"), None);
     }
 }

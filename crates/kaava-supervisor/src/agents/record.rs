@@ -224,6 +224,22 @@ pub struct FileEdit {
     pub at: Option<u64>,
 }
 
+/// The model a turn ran on, and its effort where the same record gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub id: String,
+    pub effort: Option<String>,
+}
+
+impl Model {
+    /// As recorded; `None` for no name, or one the agent made up for a message of its own (`<synthetic>`).
+    pub fn of(id: Option<&str>, effort: Option<&str>) -> Option<Self> {
+        let word = |s: &str| !s.is_empty() && s.len() <= 128 && !s.contains(|c: char| c.is_control() || c.is_whitespace() || bidi_control(c));
+        let id = id.filter(|s| word(s) && !s.starts_with('<'))?;
+        Some(Self { id: id.to_owned(), effort: effort.filter(|s| word(s)).map(str::to_owned) })
+    }
+}
+
 /// One read's events.
 #[derive(Debug, Default)]
 pub struct Batch {
@@ -245,6 +261,8 @@ pub struct Batch {
     /// The agent's permission mode as its records last named it in this read (the controller
     /// plan, M2.9: Claude's `permission-mode` records and `permissionMode`), as named.
     pub permission_mode: Option<String>,
+    /// The model the session's own agent ran its newest turn in this read on.
+    pub model: Option<Model>,
 }
 
 /// Whether `c` is a bidirectional control (an embedding, override or isolate, or a mark): text a

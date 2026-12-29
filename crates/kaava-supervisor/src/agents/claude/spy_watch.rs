@@ -503,6 +503,7 @@ impl Reader {
             self.ran(std::mem::take(&mut batch.checks));
             self.spy.lead(&batch.events);
             self.spy.lead_mode(batch.permission_mode.as_deref());
+            self.spy.lead_model(batch.model.take());
             self.touched(None, &batch);
             self.prompts.extend_from_slice(&batch.prompts);
         }
@@ -686,6 +687,7 @@ pub fn significant(old: &SpyState, new: &SpyState) -> bool {
         || old.plan != new.plan
         || old.lead.tool.as_ref().and_then(|t| t.waiting.as_ref()) != new.lead.tool.as_ref().and_then(|t| t.waiting.as_ref())
         || old.lead.permission_mode != new.lead.permission_mode
+        || (&old.lead.model, &old.lead.effort) != (&new.lead.model, &new.lead.effort)
 }
 
 struct Tracked {
@@ -2071,5 +2073,11 @@ mod tests {
         let mut mode = base.clone();
         mode.lead.permission_mode = Some(kaava_ipc::PermissionMode::Plan);
         assert!(significant(&base, &mode), "the permission mode");
+        let mut model = base.clone();
+        model.lead.model = Some("model-a".into());
+        assert!(significant(&base, &model), "the model");
+        let mut effort = model.clone();
+        effort.lead.effort = Some("low".into());
+        assert!(significant(&model, &effort), "the effort");
     }
 }

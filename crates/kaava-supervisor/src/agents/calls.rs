@@ -1,7 +1,7 @@
 //! The call an agent that is not Claude runs now (2026-12-20, the adapters plan, Task C3 cut to the agents
 //! card's line): for each linked tab of one, its transcript read as it grows, read-only, by the neutral
 //! tailer and its adapter's own records ([`super::Adapter::records`]), and told as a [`SpyState`] (its
-//! lead's `tool` and `tools`; no children of theirs are read).
+//! lead's `tool`, `tools`, `model` and `effort`; no children of theirs are read).
 //!
 //! - **What is read:** only the linked conversation's transcript ([`super::Adapter::transcript`]), from where the last
 //!   read stopped. Never its first read's whole history again: the first read of a tab's transcript
@@ -9,7 +9,7 @@
 //! - **When:** one thread for every such tab. It sleeps while none works; while one works or waits
 //!   for its user (its phase: [`CallSpy::phase`]), it looks at that transcript's size
 //!   every [`EVERY`] and reads only when it grew. A turn's end reads once more, then nothing runs.
-//! - **Told:** through `publish`, only on a change (the call now, or the count).
+//! - **Told:** through `publish`, only on a change (the call now, the count, or the model).
 
 use std::{
     collections::HashMap,
@@ -22,7 +22,7 @@ use kaava_ipc::{SessionId, SpyState, ToolNow};
 
 use crate::agents::{
     Adapter,
-    record::Event,
+    record::{Event, Model},
     tail::{Look, Tail},
 };
 
@@ -45,6 +45,8 @@ struct Tab {
     active: bool,
     /// One more read is owed (its turn ended, or it was just linked).
     owed: bool,
+    /// The model its records last named.
+    model: Option<Model>,
     last: Option<SpyState>,
 }
 
@@ -79,7 +81,7 @@ impl CallSpy {
             return;
         }
         let active = s.tabs.get(&id).is_some_and(|t| t.active);
-        s.tabs.insert(id, Tab { agent, home: home.to_path_buf(), conv: conv.to_string(), tail: None, open: Vec::new(), tools: 0, active, owed: true, last: None });
+        s.tabs.insert(id, Tab { agent, home: home.to_path_buf(), conv: conv.to_string(), tail: None, open: Vec::new(), tools: 0, active, owed: true, model: None, last: None });
         self.wake.notify_all();
     }
 
@@ -100,10 +102,11 @@ impl CallSpy {
     pub fn ended(&self, id: SessionId) {
         let mut s = self.state.lock().unwrap();
         if let Some(t) = s.tabs.remove(&id)
-            && t.last.as_ref().is_some_and(|l| l.lead.tool.is_some())
+            && t.last.as_ref().is_some_and(|l| l.lead.tool.is_some() || l.lead.model.is_some())
         {
             let mut done = t.last.unwrap_or_default();
-            done.lead.tool = None;
+            // A shell it was typed in is no agent's now: no call, and no model of its.
+            (done.lead.tool, done.lead.model, done.lead.effort) = (None, None, None);
             s.outbox.push((id, done));
             self.wake.notify_all();
         }
@@ -176,7 +179,9 @@ fn read(t: &mut Tab) -> Option<SpyState> {
             if batch.restarted {
                 t.open.clear();
                 t.tools = 0;
+                t.model = None;
             }
+            t.model = batch.model.or(t.model.take());
             batch.events
         }
     };
@@ -185,6 +190,9 @@ fn read(t: &mut Tab) -> Option<SpyState> {
     let mut state = SpyState::default();
     state.lead.tool = t.open.last().map(|(_, now)| now.clone());
     state.lead.tools = t.tools;
+    if let Some(m) = t.model.clone().or_else(|| t.agent.model(&t.home, &t.conv)) {
+        (state.lead.model, state.lead.effort) = (Some(m.id), m.effort);
+    }
     if t.last.as_ref() == Some(&state) {
         return None;
     }
@@ -221,7 +229,7 @@ mod tests {
     use super::*;
 
     fn tab() -> Tab {
-        Tab { agent: &crate::agents::codex::adapter::CODEX, home: PathBuf::new(), conv: "c".into(), tail: None, open: Vec::new(), tools: 0, active: true, owed: false, last: None }
+        Tab { agent: &crate::agents::codex::adapter::CODEX, home: PathBuf::new(), conv: "c".into(), tail: None, open: Vec::new(), tools: 0, active: true, owed: false, model: None, last: None }
     }
 
     fn call(id: &str, cmd: &str) -> Event {
@@ -286,6 +294,33 @@ mod tests {
         let s = read(&mut t).expect("its turn's end");
         assert_eq!(s.lead.tool, None);
         assert!(s.lead.tools >= 1);
+    }
+
+    /// The model a rollout's newest turn names, with that turn's effort; another turn's context replaces both, and
+    /// one that names none changes nothing. Grok's comes from its session's files.
+    #[test]
+    fn the_model_is_the_newest_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv = "01999999-1111-7222-8333-444444444444";
+        let day = dir.path().join("sessions").join("2026").join("12").join("20");
+        std::fs::create_dir_all(&day).unwrap();
+        let file = day.join(format!("rollout-2026-12-20T19-20-00-{conv}.jsonl"));
+        let line = |kind: &str, payload: serde_json::Value| format!("{}\n", serde_json::json!({ "timestamp": "2026-12-20T19:20:00.000Z", "type": kind, "payload": payload }));
+        std::fs::write(&file, line("session_meta", serde_json::json!({ "id": conv, "cwd": "C:\\w", "model_provider": "openai" }))).unwrap();
+        let mut t = Tab { home: dir.path().to_path_buf(), conv: conv.into(), ..tab() };
+        let mut now = |more: String| {
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&file).unwrap(), more.as_bytes()).unwrap();
+            read(&mut t);
+            let lead = t.last.clone().unwrap().lead;
+            (lead.model, lead.effort)
+        };
+        let is = |m: &str, e: Option<&str>| (Some(m.to_owned()), e.map(str::to_owned));
+        assert_eq!(now(String::new()), (None, None), "a provider is no model");
+        assert_eq!(now(line("turn_context", serde_json::json!({ "model": "model-a", "effort": "low" }))), is("model-a", Some("low")));
+        assert_eq!(now(line("event_msg", serde_json::json!({ "type": "agent_message", "message": "model-x" }))), is("model-a", Some("low")));
+        assert_eq!(now(line("turn_context", serde_json::json!({ "model": 5, "effort": "high" }))), is("model-a", Some("low")), "not a name");
+        let two = line("turn_context", serde_json::json!({ "model": "model-b", "effort": "high" })) + &line("turn_context", serde_json::json!({ "model": "model-c", "effort": null }));
+        assert_eq!(now(two), is("model-c", None), "an effort of another turn's");
     }
 
     /// Followed by link, woken by its phase, told at its end; nothing told for a tab not followed.

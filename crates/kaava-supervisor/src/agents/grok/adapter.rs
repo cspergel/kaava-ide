@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use kaava_ipc::Program;
 
 use crate::{
-    agents::{Adapter, Caps, Launch, LeadWords, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, tail::RecordParser, talk, typed},
+    agents::{Adapter, Caps, Launch, LeadWords, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, record, tail::RecordParser, talk, typed},
     environment::EnvVars,
     signals::Facts,
 };
@@ -117,6 +117,10 @@ impl Adapter for Grok {
     fn resumes(&self, args: &[String]) -> Option<typed::Resumes> {
         let wants = super::typed::wants(args);
         (wants != super::typed::Wants::New).then(|| -> typed::Resumes { Box::new(move |home, cwd, since, taken| super::typed::find(home, &wants, cwd, since, taken)) })
+    }
+
+    fn model(&self, home: &Path, conv: &str) -> Option<record::Model> {
+        super::model(home, conv)
     }
 
     fn talk(&self) -> Option<talk::Kind> {

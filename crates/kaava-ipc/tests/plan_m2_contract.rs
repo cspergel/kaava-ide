@@ -83,10 +83,12 @@ fn server(name: &str) -> ServerMsg {
 
 fn lead(name: &str) -> Lead {
     match name {
-        "lead_plan_mode" => Lead { tool: None, tools: 3, permission_mode: Some(PermissionMode::Plan) },
-        "lead_accept_edits" => Lead { tool: None, tools: 0, permission_mode: Some(PermissionMode::AcceptEdits) },
-        "lead_other" => Lead { tool: None, tools: 0, permission_mode: Some(PermissionMode::Other) },
-        "lead_none" => Lead { tool: None, tools: 1, permission_mode: None },
+        "lead_plan_mode" => Lead { tool: None, tools: 3, permission_mode: Some(PermissionMode::Plan), ..Lead::default() },
+        "lead_accept_edits" => Lead { tool: None, tools: 0, permission_mode: Some(PermissionMode::AcceptEdits), ..Lead::default() },
+        "lead_other" => Lead { tool: None, tools: 0, permission_mode: Some(PermissionMode::Other), ..Lead::default() },
+        "lead_none" => Lead { tools: 1, ..Lead::default() },
+        "lead_model" => Lead { tools: 2, model: Some("claude-opus-5-6".into()), effort: Some("high".into()), ..Lead::default() },
+        "lead_model_alone" => Lead { tools: 2, model: Some("gpt-6.3".into()), ..Lead::default() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
 }

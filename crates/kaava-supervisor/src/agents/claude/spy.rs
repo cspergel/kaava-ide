@@ -140,6 +140,7 @@ pub struct Spy {
     waiting: Option<String>,
     /// The lead's permission mode, as its transcript last recorded it (the controller plan, M2.9).
     mode: Option<kaava_ipc::PermissionMode>,
+    model: Option<crate::agents::record::Model>,
     /// The lead's shell calls run in the background with no result yet: their label, by call id.
     launching: HashMap<String, String>,
     /// Its background jobs running, in launch order, each with its call's id.
@@ -221,6 +222,7 @@ impl Spy {
         self.todos = None;
         self.notes.clear();
         self.mode = None;
+        self.model = None;
         self.launching.clear();
         self.jobs.clear();
     }
@@ -234,6 +236,14 @@ impl Spy {
                 self.version += 1;
                 self.mode = m;
             }
+        }
+    }
+
+    /// The model of the lead's newest turn in a read, if it had one.
+    pub fn lead_model(&mut self, model: Option<crate::agents::record::Model>) {
+        if model.is_some() && model != self.model {
+            self.version += 1;
+            self.model = model;
         }
     }
 
@@ -509,7 +519,7 @@ impl Spy {
     /// The lead's part of the state: its call now, its count, its mode.
     fn lead_now(&self) -> Lead {
         let tool = self.lead_open.last().map(|(_, t)| ToolNow { waiting: self.waiting.clone(), ..t.clone() });
-        Lead { tool, tools: self.lead_tools, permission_mode: self.mode }
+        Lead { tool, tools: self.lead_tools, permission_mode: self.mode, model: self.model.as_ref().map(|m| m.id.clone()), effort: self.model.as_ref().and_then(|m| m.effort.clone()) }
     }
 
     /// Everything known, as sent (see the module docs), built whole.

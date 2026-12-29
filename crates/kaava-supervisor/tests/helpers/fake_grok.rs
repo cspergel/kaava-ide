@@ -139,6 +139,12 @@ fn main() {
                 println!("fake-grok answered");
                 title("Invented | grok");
             }
+            "model" => {
+                for (name, text) in [("grok-session-effort", rest.replace(' ', "\n")), ("grok-session-model", rest.split(' ').next().unwrap().to_owned())] {
+                    std::fs::write(s.dir().join(name), text).unwrap();
+                }
+                println!("fake-grok model {rest}");
+            }
             "busy" => title("\u{280b} Thinking | Invented | grok"),
             "approve" => title("Action required | Invented | grok"),
             "idle" => title("Invented | grok"),

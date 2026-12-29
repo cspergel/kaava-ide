@@ -126,6 +126,13 @@ pub struct Lead {
     /// the controller plan, M2.9): shown, never switched. Absent until the transcript shows one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// The model it runs on, by the id its own session records give (`claude-opus-5-6`, `gpt-6.3`): that of
+    /// its newest turn, so one chosen since shows with the next. Absent until a record says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Its effort in that same turn, as recorded (`high`). Absent when that record gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 // ---- The permission mode, shown (the controller plan, M2.9; MC20) ----

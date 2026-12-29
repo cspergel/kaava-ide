@@ -28,6 +28,7 @@
 //!   `exec_command`, its target the first `cmd:` string in it ([`script_cmd`]); a patch in it names
 //!   its files as `apply_patch`'s do. Its `wait` calls (for a command still running) are no tool
 //!   call of the user's: skipped.
+//! - **The model:** each `turn_context`'s `model` and `effort` (0.179).
 //! - **`compacted`:** [`Event::Compacted`].
 //! - **Usage** (`token_count`) is the forecaster's own read (`usage::codex`), not the Spy's.
 //!
@@ -40,7 +41,7 @@ use serde::Deserialize;
 
 use crate::agents::{
     clock,
-    record::{Batch, Event, FileEdit, Prompt, cap_line, prompt_hash},
+    record::{Batch, Event, FileEdit, Model, Prompt, cap_line, prompt_hash},
     tail::{Parsed, RecordParser},
 };
 
@@ -69,6 +70,9 @@ struct Payload {
     input: Option<String>,
     call_id: Option<String>,
     cwd: Option<String>,
+    /// A `turn_context`'s, of any shape: only a word is taken.
+    model: Option<serde_json::Value>,
+    effort: Option<serde_json::Value>,
     message: Option<String>,
     action: Option<Action>,
     item: Option<Item>,
@@ -249,6 +253,8 @@ impl RecordParser for CodexRecords {
                 if let Some(c) = p.cwd {
                     self.cwd = Some(c);
                 }
+                let word = |v: &Option<serde_json::Value>| v.as_ref().and_then(|v| v.as_str()).map(str::to_owned);
+                out.model = Model::of(word(&p.model).as_deref(), word(&p.effort).as_deref()).or(out.model.take());
             }
             ("compacted", _) => out.events.push(Event::Compacted { at }),
             ("response_item", Some("function_call")) => {

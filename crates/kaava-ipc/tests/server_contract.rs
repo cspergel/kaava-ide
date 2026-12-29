@@ -677,7 +677,7 @@ fn spy_expected(name: &str) -> ServerMsg {
         "spy" => ServerMsg::Spy {
             session_id: 4,
             spy: Box::new(SpyState {
-                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14, permission_mode: None },
+                lead: Lead { tool: Some(ToolNow { waiting: Some("permission prompt".into()), ..tool("PowerShell", "pnpm test", 1_795_579_544_076) }), tools: 14, ..Lead::default() },
                 children: vec![
                     Child {
                         id: "a8f8f27e2f359095d".into(),
