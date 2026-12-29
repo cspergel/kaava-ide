@@ -71,7 +71,8 @@ pub fn check(r: &RemoteInput) -> Result<(), RemoteRefusal> {
         }
         RemoteItem::Key { .. } => true,
     });
-    let ok = id_ok && items_ok && !r.items.is_empty() && r.items.len() <= MAX_REMOTE_ITEMS && bytes <= MAX_REMOTE_TEXT;
+    let photos_ok = r.photos.len() <= kaava_ipc::MAX_PHOTOS && r.photos.iter().all(|n| crate::photos::is_name(n)) && (r.photos.is_empty() || r.guard.rows.is_empty());
+    let ok = id_ok && photos_ok && items_ok && !r.items.is_empty() && r.items.len() <= MAX_REMOTE_ITEMS && bytes <= MAX_REMOTE_TEXT;
     if ok { Ok(()) } else { Err(RemoteRefusal::Bad) }
 }
 
@@ -202,7 +203,7 @@ mod tests {
     }
 
     fn input(items: Vec<RemoteItem>) -> RemoteInput {
-        RemoteInput { session_id: 1, id: "r1".into(), items, guard: Default::default() }
+        RemoteInput { session_id: 1, id: "r1".into(), items, guard: Default::default(), photos: vec![] }
     }
     fn text(t: &str) -> RemoteItem {
         RemoteItem::Text { text: t.into() }

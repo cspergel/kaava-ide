@@ -34,6 +34,8 @@ const SHELL_MOST = 60;
 const STEPS_MOST = 40;
 const ANSWER_MS = 4_000;
 const REPLY_MS = 10_000;
+/** One picture may take this long to go up. */
+const PHOTO_MS = 90_000;
 /** A task's copy is read whole before it is answered. */
 const SEE_MS = 30_000;
 /** The PC remembers a task it was given this long: the same one again is not given twice. */
@@ -49,7 +51,7 @@ export type Key =
 export type Kind = 'shell' | 'claude' | 'codex';
 /** How a change of the PIN went: null once the PC has saved it. */
 export type PinWent = { why: 'wrong' | 'not_saved' | 'late' | 'unsent'; tries: number } | null;
-export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed' | 'no_window' | 'no_task';
+export type Refusal = 'off' | 'no_session' | 'ended' | 'asking' | 'changed' | 'lines' | 'bad' | 'no_project' | 'limit' | 'failed' | 'no_window' | 'no_task' | 'no_photo';
 type Item = { kind: 'text'; text: string } | { kind: 'paste'; text: string; enter?: true; lines?: true } | { kind: 'key'; name: Key };
 type Guard = { rows?: Array<{ row: number; text: string }>; not_asking?: true };
 
@@ -124,6 +126,8 @@ export interface Pending {
   at: number;
   /** Tells whoever sent it how it went; without it, the tab's own box is told. */
   done?: (how: How) => void;
+  /** Always told how it went: what goes with the text (its pictures) is someone else's. */
+  went?: (how: How) => void;
 }
 
 interface Session {
@@ -174,7 +178,7 @@ export class Client {
   /** Calls opened here, by [`stepKey`]: undefined until the PC answers, null if it has none. */
   steps = new Map<string, Step | null | undefined>();
   /** What was sent from here and is not in the conversation yet. */
-  sent = new Map<number, Array<{ text: string; at: number }>>();
+  sent = new Map<number, Array<{ text: string; at: number; pics: number }>>();
   /** The texts being sent, one a tab, and the one a drop left in doubt. */
   private going = new Map<number, Pending>();
   /** The change of the PIN on its way. */
@@ -196,6 +200,10 @@ export class Client {
   windowOpen = false;
   /** The PC can tell tasks, and be given one. */
   canTask = false;
+  /** The PC takes pictures for an agent. */
+  canPhoto = false;
+  /** The picture on its way. */
+  private photoGoes: { id: string; done: (name: string | null, why?: Refusal | 'late') => void } | null = null;
   /** What tasks changed, by their numbers, as last read. */
   looked = new Map<number, Seen>();
   /** The task being read now. */
@@ -307,6 +315,7 @@ export class Client {
     this.going.clear();
     this.checks = [];
     for (const p of going) {
+      p.went?.('maybe');
       if (p.done) {
         p.done('maybe');
         continue;
@@ -319,6 +328,7 @@ export class Client {
     this.looking = this.lookNext = null;
     this.given('late');
     this.duoDone(null, true);
+    this.photoDone(null, 'late');
     this.idle = [];
     this.pinWent({ why: 'late', tries: 0 });
     this.picking = this.pickIn = null;
@@ -409,6 +419,7 @@ export class Client {
         this.canShell = features.includes('phone_shells');
         this.canTask = features.includes('phone_tasks');
         this.duoOn = features.includes('phone_duo');
+        this.canPhoto = features.includes('phone_photos');
         this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
@@ -418,6 +429,8 @@ export class Client {
           for (const t of [...new Set([this.screen?.id ?? -1, ...this.pair])].map((id) => this.tab(id))) if (t && t.kind !== 'shell' && (t.mark === 'work' || this.sent.has(t.id) || this.talkTick % 4 === 0)) this.askTalk(t.id);
         });
         this.every(PING_MS, () => {
+          // On a slow line a ping would wait behind the picture, and its answer come too late.
+          if (this.photoGoes) return;
           this.send({ type: 'ping' });
           this.stopPong ??= this.clock.after(() => this.link?.close(), PONG_MS);
         });
@@ -553,6 +566,9 @@ export class Client {
         f?.({ ok: m.type === 'remote_input_ok', why: m.reason as Refusal | undefined });
         break;
       }
+      case 'photo_kept':
+        if (this.photoGoes?.id === m.id) this.photoDone(str(m.photo) ? m.photo : null, m.refused as Refusal | undefined);
+        break;
       case 'remote_started': {
         const s = m.session as Obj;
         const tab = Number(s?.session_id);
@@ -765,6 +781,22 @@ export class Client {
     // Settled: the same words later are a new task.
     if (why !== 'late') this.gave = null;
     done(why);
+  }
+
+  /** Sends one picture (a JPEG, base64), for a message to come. `done`: its name on the PC, or why not. */
+  photo(data: string, done: (name: string | null, why?: Refusal | 'late') => void): boolean {
+    if (!this.live || !this.canPhoto || this.photoGoes) return false;
+    this.n += 1;
+    const g = (this.photoGoes = { id: `f${this.clock.now().toString(36)}-${this.n}`, done });
+    this.send({ type: 'photo_put', id: g.id, data });
+    // Nothing for this long: the connection is no good, and goes.
+    this.clock.after(() => this.photoGoes === g && this.link?.close(), PHOTO_MS);
+    return true;
+  }
+  private photoDone(name: string | null, why?: Refusal | 'late'): void {
+    const g = this.photoGoes;
+    this.photoGoes = null;
+    g?.done(name, why);
   }
 
   // ---- two agents on one thing ----
@@ -997,11 +1029,11 @@ export class Client {
     return this.screen && this.screen.version > 0 ? readMenu(this.shown(), this.screen.cols) : null;
   }
 
-  private input(id: number, items: Item[], guard: Guard, done: (r: { ok: boolean; why?: Refusal }) => void): string {
+  private input(id: number, items: Item[], guard: Guard, done: (r: { ok: boolean; why?: Refusal }) => void, photos: string[] = []): string {
     this.n += 1;
     const req = `p${this.clock.now().toString(36)}-${this.n}`;
     this.waits.set(req, done);
-    this.send({ type: 'remote_input', session_id: id, id: req, items, ...(guard.rows || guard.not_asking ? { guard } : {}) });
+    this.send({ type: 'remote_input', session_id: id, id: req, items, ...(guard.rows || guard.not_asking ? { guard } : {}), ...(photos.length > 0 ? { photos } : {}) });
     return req;
   }
 
@@ -1009,8 +1041,8 @@ export class Client {
    * Sends `text` to each of `ids`, each in its own right: one that can't take it keeps nobody else
    * from having it. `done` hears how it went with every one.
    */
-  sendAll(ids: number[], text: string, done: (went: Array<{ tab: number; how: How }>) => void): boolean {
-    if (!this.live || !text || ids.length === 0 || ids.some((id) => this.going.has(id))) return false;
+  sendAll(ids: number[], text: string, done: (went: Array<{ tab: number; how: How }>) => void, photos: string[] = []): boolean {
+    if (!this.live || !(text || photos.length > 0) || ids.length === 0 || ids.some((id) => this.going.has(id))) return false;
     // The one that didn't get the last message, now sent the same: still one message to all.
     const last = this.rounds.at(-1);
     const rest = last && last.text === text && ids.every((id) => last.to.includes(id) && !last.tabs.has(id)) ? last : null;
@@ -1020,6 +1052,7 @@ export class Client {
     if (!rest && ids.length > 1) this.rounds = [...this.rounds.slice(-49), round];
     for (const id of ids)
       this.sendText(id, text, {
+        photos,
         done: (how) => {
           went.set(id, how);
           if (how === 'has') round.tabs.set(id, told.get(id)!);
@@ -1029,20 +1062,22 @@ export class Client {
     return true;
   }
 
-  /** Sends `text` into tab `id` as one paste, then Enter unless `enter` is false. */
-  sendText(id: number, text: string, o: { enter?: boolean; lines?: boolean; done?: (how: How) => void } = {}): boolean {
-    if (!this.live || this.going.has(id) || !text) return false;
+  /** Sends `text` into tab `id` as one paste, its pictures before it, then Enter unless `enter` is false. */
+  sendText(id: number, text: string, o: { enter?: boolean; lines?: boolean; done?: (how: How) => void; photos?: string[]; went?: (how: How) => void } = {}): boolean {
+    const pics = o.photos?.length ?? 0;
+    if (!this.live || this.going.has(id) || !(text || pics > 0)) return false;
     const enter = o.enter !== false;
-    const item: Item = { kind: 'paste', text, ...(enter ? { enter: true as const } : {}), ...(o.lines ? { lines: true as const } : {}) };
+    const item: Item = !text ? { kind: 'key', name: 'enter' } : { kind: 'paste', text, ...(enter ? { enter: true as const } : {}), ...(o.lines ? { lines: true as const } : {}) };
     const back = (): void => this.giveBack(id, text);
     this.unsure = this.unsure === id ? null : this.unsure;
     const req = this.input(id, [item], enter ? { not_asking: true } : {}, (r) => {
       if (this.going.get(id)?.id !== req) return;
       this.going.delete(id);
+      o.went?.(r.ok ? 'has' : (r.why ?? 'bad'));
       if (r.ok) {
         o.done?.('has');
         if (enter && this.talks && this.tab(id)?.kind !== 'shell') {
-          this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now() }]);
+          this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now(), pics }]);
           this.askTalk(id);
         }
         if (enter && this.tab(id)?.kind !== 'shell') this.sentLast.set(id, text), this.entered(id, text);
@@ -1053,20 +1088,21 @@ export class Client {
       back();
       if (r.why === 'lines') this.onLines(id, text);
       else this.onSay(refusalWords(r.why));
-    });
-    this.going.set(id, { tab: id, id: req, text, at: this.clock.now(), done: o.done });
+    }, o.photos);
+    this.going.set(id, { tab: id, id: req, text, at: this.clock.now(), done: o.done, went: o.went });
     if (!o.done) this.drafts.set(id, '');
     this.clock.after(() => {
       // The PC is there but doesn't answer: in doubt, as after a drop.
       if (this.going.get(id)?.id !== req) return;
       this.going.delete(id);
+      o.went?.('maybe');
       if (o.done) o.done('maybe');
       else {
         this.unsure = id;
         back();
       }
       this.onChange();
-    }, REPLY_MS);
+    }, pics > 0 ? REPLY_MS * 2 : REPLY_MS);
     this.onChange();
     return true;
   }
@@ -1252,6 +1288,8 @@ export function refusalWords(why: Refusal | undefined): string {
       return "The PC couldn't start it.";
     case 'no_window':
       return "Kaava's window is closed on the PC. Open it there first.";
+    case 'no_photo':
+      return 'The PC no longer had a picture. It goes there again; then press Send once more.';
     case 'no_task':
       return "This tab can't be given a task now.";
     default:

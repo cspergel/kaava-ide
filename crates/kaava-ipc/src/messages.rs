@@ -1359,6 +1359,9 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old: Option<String>,
     },
+    /// ([`crate::FEATURE_PHONE_PHOTOS`]) A picture for a message to come: a JPEG, base64, at most
+    /// [`crate::MAX_PHOTO_BYTES`]. Answered [`ServerMsg::PhotoKept`] by its `id`.
+    PhotoPut { id: String, data: String },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) What phones did here: [`ServerMsg::RemoteLog`]. The desktop's
     /// alone; `clear`: forgotten first.
     RemoteLog {
@@ -2493,6 +2496,14 @@ pub enum ServerMsg {
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A [`ClientMsg::RemotePin`] that changed nothing, and why;
     /// `tries` left (0: this phone is locked out now).
     RemotePinRefused { reason: PinRefusal, tries: u8 },
+    /// ([`crate::FEATURE_PHONE_PHOTOS`]) The picture sent as `id` is kept as `photo`, or why not.
+    PhotoKept {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photo: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::RemoteRefusal>,
+    },
     /// ([`FEATURE_LINKS_TOLD`]) After [`ClientMsg::WatchLinks`]: every link there is now has been told. A
     /// session not among them has none.
     LinksTold,

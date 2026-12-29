@@ -121,7 +121,7 @@ impl Phone {
         self.rows.values().any(|r| r == line)
     }
     async fn run(&mut self, id: &str, text: &str) {
-        let r = RemoteInput { session_id: self.tab, id: id.into(), items: vec![RemoteItem::Paste { text: text.into(), enter: true, lines: false }], guard: RemoteGuard { rows: vec![], not_asking: true } };
+        let r = RemoteInput { session_id: self.tab, id: id.into(), items: vec![RemoteItem::Paste { text: text.into(), enter: true, lines: false }], guard: RemoteGuard { rows: vec![], not_asking: true }, photos: vec![] };
         self.c.send(&ClientMsg::RemoteInput(r)).await;
         self.expect("answer to the typing", |m| matches!(m, ServerMsg::RemoteInputOk { id: i } if i == id)).await;
     }
@@ -150,7 +150,7 @@ async fn a_phone_sees_a_tab_types_into_it_and_stops_a_flood() {
     while p.next(until).await.is_some() {}
     assert!(p.views <= 32, "{} pictures in 3 s", p.views);
     assert!(p.bytes < 700_000, "{} bytes in 3 s", p.bytes);
-    p.c.send(&ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "r3".into(), items: vec![RemoteItem::Key { name: RemoteKey::CtrlC }], guard: RemoteGuard::default() })).await;
+    p.c.send(&ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "r3".into(), items: vec![RemoteItem::Key { name: RemoteKey::CtrlC }], guard: RemoteGuard::default(), photos: vec![] })).await;
     p.expect("answer to Ctrl C", |m| matches!(m, ServerMsg::RemoteInputOk { id } if id == "r3")).await;
     // Back at its prompt (what is typed before that, Windows throws away with the Ctrl C), and no
     // longer said to be printing fast.
@@ -288,7 +288,7 @@ async fn what_a_phone_does_is_recorded_and_never_what_it_typed() {
     assert_eq!((b.id, b.at, b.count), (a.id, a.at, 2), "typed together: one entry");
     // Refused: the screen it answers is not there.
     let guard = RemoteGuard { rows: vec![kaava_ipc::GuardRow { row: 0, text: "not on the screen".into() }], not_asking: false };
-    p.c.send(&ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "r3".into(), items: vec![RemoteItem::Key { name: RemoteKey::Enter }], guard })).await;
+    p.c.send(&ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "r3".into(), items: vec![RemoteItem::Key { name: RemoteKey::Enter }], guard, photos: vec![] })).await;
     p.expect("a refusal", |m| matches!(m, ServerMsg::RemoteInputRefused { .. })).await;
     p.c.send(&ClientMsg::RemoteLog { clear: true }).await;
     p.expect("not for a phone", |m| matches!(m, ServerMsg::Error { .. })).await;
@@ -460,7 +460,7 @@ async fn a_locked_phone_sees_and_types_nothing() {
 
     // Another phone: locked, whatever it sends, even before it has said who it is.
     let mut q = Phone::new(&pc).await;
-    let typing = ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "q".into(), items: vec![RemoteItem::Text { text: "never".into() }], guard: RemoteGuard::default() });
+    let typing = ClientMsg::RemoteInput(RemoteInput { session_id: pc.tab, id: "q".into(), items: vec![RemoteItem::Text { text: "never".into() }], guard: RemoteGuard::default(), photos: vec![] });
     q.c.send(&ClientMsg::List).await;
     q.c.send(&typing).await;
     q.c.send(&device("b")).await;
@@ -653,4 +653,61 @@ async fn the_work_between_agents_comes_with_known_keys_masked() {
     assert!(diff.contains(&format!("+const key = '{}'", "\u{2022}".repeat(KEY.len()))) && !diff.contains(KEY), "{diff}");
     kaava_supervisor::state::redact::global().release(held);
     manager.kill_all();
+}
+
+/// Pictures from a phone: kept in Kaava's folder under names that are no path, then given to an agent
+/// (Codex's stand-in, which attaches a pasted path a moment later) before the words and Enter, each once.
+/// One that is gone, or a phone with Remote off, and nothing is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_pictures_are_attached_before_its_words_are_sent() {
+    use base64::Engine as _;
+    async fn put(p: &mut Phone, id: &str, bytes: &[u8]) -> Result<String, RemoteRefusal> {
+        p.c.send(&ClientMsg::PhotoPut { id: id.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) }).await;
+        match p.expect("the picture's answer", |m| matches!(m, ServerMsg::PhotoKept { id: i, .. } if i == id)).await {
+            ServerMsg::PhotoKept { photo: Some(n), refused: None, .. } => Ok(n),
+            ServerMsg::PhotoKept { photo: None, refused: Some(r), .. } => Err(r),
+            other => panic!("{other:?}"),
+        }
+    }
+    async fn say(p: &mut Phone, id: &str, text: &str, photos: &[&String]) -> Result<(), RemoteRefusal> {
+        let r = RemoteInput { session_id: p.tab, id: id.into(), items: vec![RemoteItem::Paste { text: text.into(), enter: true, lines: false }], guard: RemoteGuard { rows: vec![], not_asking: true }, photos: photos.iter().map(|n| (*n).clone()).collect() };
+        p.c.send(&ClientMsg::RemoteInput(r)).await;
+        match p.expect("the message's answer", |m| matches!(m, ServerMsg::RemoteInputOk { id: i } | ServerMsg::RemoteInputRefused { id: i, .. } if i == id)).await {
+            ServerMsg::RemoteInputRefused { reason, .. } => Err(reason),
+            _ => Ok(()),
+        }
+    }
+    let mut pc = pc().await;
+    let root = pc._dir.path().to_path_buf();
+    let fake = root.join("codex.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_kaava-test-fake-codex"), &fake).unwrap();
+    std::fs::write(root.join("turns.json"), "[]").unwrap();
+    std::fs::write(root.join("codex.exe.turns"), root.join("turns.json").to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(root.join("codex.exe.codex-home"), root.join("codex").to_string_lossy().as_bytes()).unwrap();
+    pc.c.send(&ClientMsg::Input { session_id: pc.tab, data: format!("& '{}'\r", fake.display()) }).await;
+    pc.c.output_until(pc.tab, "fake-codex ready").await;
+
+    let mut p = Phone::new(&pc).await;
+    let jpeg = |n: u8| [&[0xff, 0xd8, 0xff, n][..], &[n; 900], &[0xff, 0xd9]].concat();
+    let (a, b) = (put(&mut p, "p1", &jpeg(1)).await.unwrap(), put(&mut p, "p2", &jpeg(2)).await.unwrap());
+    assert_eq!(put(&mut p, "p3", b"not a picture").await, Err(RemoteRefusal::NoPhoto));
+    let kept = root.join("state").join("photos");
+    assert_eq!(std::fs::read(kept.join(&b)).unwrap(), jpeg(2));
+
+    p.open().await;
+    assert_eq!(say(&mut p, "m1", "What is wrong here?", &[&a, &b]).await, Ok(()));
+    p.sees("both pictures with the words", |p| p.shows("\u{203a} [Image #1] [Image #2] What is wrong here?")).await;
+    // The same message again (its answer was lost): not typed again.
+    assert_eq!(say(&mut p, "m1", "What is wrong here?", &[&a, &b]).await, Ok(()));
+    // One is gone: none is typed, nor the words.
+    std::fs::remove_file(kept.join(&b)).unwrap();
+    assert_eq!(say(&mut p, "m2", "And here?", &[&a, &b]).await, Err(RemoteRefusal::NoPhoto));
+    assert_eq!(say(&mut p, "m3", "And here?", &[&"..\\work\\a.jpg".to_string()]).await, Err(RemoteRefusal::Bad));
+    assert_eq!(say(&mut p, "m4", "One more", &[&a]).await, Ok(()));
+    p.sees("the next message", |p| p.shows("\u{203a} [Image #1] One more")).await;
+    let said: Vec<_> = p.rows.values().filter(|r| r.starts_with('\u{203a}') && r.contains("Image")).cloned().collect();
+    assert_eq!(said, ["\u{203a} [Image #1] [Image #2] What is wrong here?", "\u{203a} [Image #1] One more"]);
+
+    pc.manager.set_phone_remote(false);
+    assert!(std::fs::read_dir(&kept).unwrap().count() == 1);
 }

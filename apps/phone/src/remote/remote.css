@@ -205,6 +205,13 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .box.direct{background:#0d1a26}
 .box textarea::placeholder{color:var(--tx3);opacity:1}
 .tools{display:flex;align-items:center;margin:2px 0 0 -12px}
+.tray{display:flex;gap:8px;margin:0 0 10px -6px;overflow:auto hidden;scrollbar-width:none}
+.shot{position:relative;flex:none;width:72px;height:72px}.shot canvas{display:block;width:72px;height:72px;border-radius:14px;background:var(--up2)}
+.shot.wait canvas{opacity:.45}
+.shot span{position:absolute;left:5px;bottom:5px;padding:1px 6px;border-radius:8px;background:rgba(0,0,0,.72);color:#fff;font-size:.75rem}
+.shot button{position:absolute;top:0;right:0;width:44px;height:44px;display:grid;place-items:start end;padding:4px}
+.shot button svg{width:22px;height:22px;padding:4px;border-radius:50%;background:rgba(0,0,0,.72);color:#fff}
+.pics{display:flex;align-items:center;gap:7px;font-size:.9375rem;color:var(--tx2)}
 .sp{flex:1}
 .to{display:flex;align-items:center;gap:4px;min-height:44px;padding:0 6px;font-size:.9375rem;color:var(--tx2)}
 .send{width:46px;height:46px;padding:3px;flex:none}
@@ -403,7 +410,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .land .head{min-height:46px;padding-top:0}.land .side{margin-bottom:2px}
 .land .name{flex-direction:row;align-items:center;justify-content:center;gap:10px}
 .land .dock{padding-bottom:calc(6px + var(--sab))}
-.land .box{display:flex;align-items:center;padding:0 8px 0 18px}.land .box textarea{flex:1;margin:0}.land .tools{margin:0}
+.land .box{display:flex;align-items:center;padding:0 8px 0 18px}.land .box textarea{flex:1;margin:0}.land .tray{max-width:45%;margin:8px 12px 8px -8px}.land .tools{margin:0}
 .land .more{grid-template-columns:repeat(12,1fr)}
 .land.kbopen .head,.land.kbopen .side,.land.kbopen .keys{display:none}
 .land .tmid.asking{flex-direction:row}

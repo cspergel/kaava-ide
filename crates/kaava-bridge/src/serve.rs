@@ -39,7 +39,7 @@ pub const APP_BUILT: bool = web::BUILT;
 /// The phone app's policy (`apps/phone/vite.config.ts`'s `CSP`, held to it by a test) plus
 /// `frame-ancestors 'none'`: no script, style, connection or worker but this origin's, nothing
 /// framed.
-pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// A file's type, by its extension (the ones `build.rs` lets in).
 pub fn content_type(path: &str) -> Option<&'static str> {

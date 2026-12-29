@@ -276,6 +276,8 @@ fn expected(name: &str) -> ServerMsg {
             run: "task-1".into(),
             talk: Some(Box::new(kaava_ipc::RemoteTalk { conv: "task-1".into(), from: 0, to: 90, items: vec![kaava_ipc::TalkItem::Said { text: "One fails.".into(), at: None }], more: false })),
         },
+        "photo_kept" => ServerMsg::PhotoKept { id: "p1".into(), photo: Some("20261229-160000-0a1b2c3d.jpg".into()), refused: None },
+        "photo_refused" => ServerMsg::PhotoKept { id: "p2".into(), photo: None, refused: Some(kaava_ipc::RemoteRefusal::NoPhoto) },
         "sent_talk_none" => ServerMsg::SentTalk { session_id: 4, run: "task-9".into(), talk: None },
         "talk_step_none" => ServerMsg::TalkStep { session_id: 3, conv: "c1".into(), step: "t9".into(), detail: None },
         "shell_commands" => ServerMsg::ShellCommands {

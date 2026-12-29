@@ -45,6 +45,7 @@ pub mod phone_start;
 // Pairing a phone and the paired devices (the phone companion plan, Task 6).
 pub mod phone_pair;
 pub mod phone_push;
+pub mod photos;
 // Kaava Remote: the phone sees and drives every tab (docs/design/phone-remote).
 pub mod remote;
 pub mod view;

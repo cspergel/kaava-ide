@@ -140,7 +140,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         // The hook feed's answers (M8): a result, a whole command, the status, the test: the PC's alone.
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
-        M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
+        M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::PhotoKept { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
         M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemotePinRefused { .. } | M::RemoteOff => true,
         // The answers about a tab's tasks (never the folder of a copy).
         M::TaskSeen { .. } | M::TaskGiven { .. } | M::DuoStarted { .. } => true,
@@ -280,6 +280,7 @@ pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_PHONE_SHELLS,
     kaava_ipc::FEATURE_PHONE_TASKS,
     kaava_ipc::FEATURE_PHONE_DUO,
+    kaava_ipc::FEATURE_PHONE_PHOTOS,
     "signals",
     "persist",
     "agent_link",

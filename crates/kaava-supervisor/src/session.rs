@@ -2207,6 +2207,15 @@ impl Session {
         asks(self.settler.settled().0) || asks(self.settler.raw())
     }
 
+    /// How many attached pictures its screen shows.
+    fn pictures_shown(&mut self) -> usize {
+        let grid = self.with_engine("remote", |e| {
+            e.settle();
+            timeline::frame::Grid::copy(e)
+        });
+        grid.map_or(0, |g| timeline::frame::Frame::build(&g).lines.iter().map(|l| crate::photos::pictures(&crate::remote::row_text(l))).sum())
+    }
+
     /// Its screen may have changed (`sessions` locked).
     fn view_moved(&self, now: Instant) {
         if let Some(views) = &self.view {
@@ -5219,6 +5228,45 @@ impl SessionManager {
         ids.wrote(r.session_id, &r.id, now);
         self.views.with(|b| b.typed(r.session_id, now));
         Ok(())
+    }
+
+    /// The phone's picture `n` for `r`: its file's path in a paste of its own, checked and written in
+    /// one hold as [`Self::remote_input`] is. How many pictures the screen showed before it; `None`:
+    /// it was written already.
+    pub fn remote_photo(&self, r: &kaava_ipc::RemoteInput, n: usize, path: &str) -> Result<Option<usize>, kaava_ipc::RemoteRefusal> {
+        use kaava_ipc::RemoteRefusal as No;
+        let now = Instant::now();
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&r.session_id).ok_or(No::NoSession)?;
+        let mut ids = self.remote_ids.lock().unwrap();
+        // No id a phone may send has a `#`.
+        let id = format!("{}#{n}", r.id);
+        if ids.holds(r.session_id, &r.id, now) || ids.holds(r.session_id, &id, now) {
+            return Ok(None);
+        }
+        if !s.info.alive || s.input.is_none() {
+            return Err(No::Ended);
+        }
+        if r.guard.not_asking && s.asking() {
+            return Err(No::Asking);
+        }
+        let before = s.pictures_shown();
+        let mode = s.with_engine("remote", |e| e.mode());
+        let paste = kaava_ipc::RemoteItem::Paste { text: path.into(), enter: false, lines: false };
+        // A space after it keeps it apart from what follows, attached or not.
+        let bytes = crate::remote::encode(&[paste, kaava_ipc::RemoteItem::Text { text: " ".into() }], mode)?;
+        s.draft.input(&bytes, now);
+        if !s.type_now(&bytes, now) {
+            return Err(No::Ended);
+        }
+        ids.wrote(r.session_id, &id, now);
+        self.views.with(|b| b.typed(r.session_id, now));
+        Ok(Some(before))
+    }
+
+    /// How many attached pictures tab `id`'s screen shows ([`crate::photos::pictures`]).
+    pub fn pictures_shown(&self, id: SessionId) -> usize {
+        self.sessions.lock().unwrap().get_mut(&id).map_or(0, |s| s.pictures_shown())
     }
 
     // ---- The send primitive (the controller plan, M1.1; compose.rs) ----
@@ -8621,7 +8669,7 @@ mod tests {
 
     fn remote(id: &str, items: Vec<kaava_ipc::RemoteItem>, rows: &[(u16, &str)], not_asking: bool) -> kaava_ipc::RemoteInput {
         let rows = rows.iter().map(|(row, text)| kaava_ipc::GuardRow { row: *row, text: (*text).into() }).collect();
-        kaava_ipc::RemoteInput { session_id: 1, id: id.into(), items, guard: kaava_ipc::RemoteGuard { rows, not_asking } }
+        kaava_ipc::RemoteInput { session_id: 1, id: id.into(), items, guard: kaava_ipc::RemoteGuard { rows, not_asking }, photos: vec![] }
     }
     fn enter() -> Vec<kaava_ipc::RemoteItem> {
         vec![kaava_ipc::RemoteItem::Key { name: kaava_ipc::RemoteKey::Enter }]

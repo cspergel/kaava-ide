@@ -112,7 +112,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         M::PhonePush(_) => Rule::Own,
         // Kaava Remote: typing, checked on the PC against what the user saw. `input` itself stays
         // refused below, so no bridge mistake becomes unchecked typing.
-        M::RemoteInput(_) | M::ViewOpen { .. } | M::ViewAck { .. } | M::ViewScroll { .. } | M::ViewClose { .. } | M::SizeTake { .. } | M::SizeRelease { .. } | M::PcUse => Rule::Drive,
+        M::RemoteInput(_) | M::PhotoPut { .. } | M::ViewOpen { .. } | M::ViewAck { .. } | M::ViewScroll { .. } | M::ViewClose { .. } | M::SizeTake { .. } | M::SizeRelease { .. } | M::PcUse => Rule::Drive,
         M::WatchWorkspace | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStart { .. } | M::RemoteClose { .. } => Rule::Drive,
         // A tab's tasks: seeing what one changed, and giving one, by the desktop's own numbers. Never a
         // folder, and never `spawn_task`, `task_bring` or `task_remove` themselves.

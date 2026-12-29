@@ -197,6 +197,7 @@
     { "rule": "drive",    "json": {"type": "remote_pin", "pin": "123456", "old": "654321"} },
     { "rule": "refused",  "json": {"type": "remote_log", "clear": true} },
     { "rule": "refused",  "json": {"type": "watch_cards"} },
-    { "rule": "refused",  "json": {"type": "sent_talk", "session_id": 3, "run": "task-1", "from": 90} }
+    { "rule": "refused",  "json": {"type": "sent_talk", "session_id": 3, "run": "task-1", "from": 90} },
+    { "rule": "drive",    "json": {"type": "photo_put", "id": "p1", "data": "/9j/2Q=="} }
   ]
 }

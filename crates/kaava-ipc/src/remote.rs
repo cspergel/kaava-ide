@@ -425,7 +425,23 @@ pub struct RemoteInput {
     pub items: Vec<RemoteItem>,
     #[serde(default, skip_serializing_if = "RemoteGuard::is_empty")]
     pub guard: RemoteGuard,
+    /// ([`FEATURE_PHONE_PHOTOS`]) Pictures the agent gets before `items`, by the names `photo_kept`
+    /// gave: each is pasted as its file's path, which Claude and Codex attach. No `guard.rows` with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<String>,
 }
+
+/// The feature: `photo_put` and [`RemoteInput::photos`] are understood. The pictures are kept in Kaava's
+/// own folder, never in the project, for [`PHOTO_DAYS`]; a phone is told a name, never the folder.
+pub const FEATURE_PHONE_PHOTOS: &str = "phone_photos";
+/// The most pictures with one message.
+pub const MAX_PHOTOS: usize = 10;
+/// The largest picture (a JPEG; the phone makes it smaller first): with its base64 it is still one
+/// message of the phone's channel (2 MiB).
+pub const MAX_PHOTO_BYTES: usize = 1_400_000;
+/// How long a picture is kept, and the most there are at once (the oldest go first).
+pub const PHOTO_DAYS: u64 = 7;
+pub const MAX_PHOTOS_KEPT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -522,6 +538,8 @@ pub enum RemoteRefusal {
     NoWindow,
     /// This tab can't be given a task now: it has [`MAX_TAB_TASKS`] open, or runs no agent that could.
     NoTask,
+    /// Not a JPEG of at most [`MAX_PHOTO_BYTES`], or that picture is no longer kept.
+    NoPhoto,
 }
 
 /// What a phone did, for the PC's record: never what was typed.

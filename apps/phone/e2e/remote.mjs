@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [bin, shots] = process.argv.slice(2);
 const CHROME = process.env.CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -172,10 +173,12 @@ async function main() {
   await new Promise((r) => (s.onopen = r));
   let n = 0;
   const waits = {};
+  let chooser = () => {};
   const errors = [];
   s.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.id) waits[m.id]?.(m.result ?? m.error);
+    if (m.method === 'Page.fileChooserOpened') chooser(m.params);
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
     if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`${m.params.entry.text} ${m.params.entry.url ?? ''}`);
   };
@@ -669,6 +672,53 @@ async function main() {
   await sendIt('only you');
   await wait(1500);
   check('k_to_one_it_goes_to_that_one', claudeHas('only you') === 1 && (await until('its name', `[...document.querySelectorAll('.bit.you')].some((e) => e.innerText.includes('only you') && e.querySelector('small').innerText.startsWith('To Claude'))`)));
+  // (p) Photos and a video, picked as the phone's own picker gives them. Claude's stand-in attaches a pasted
+  // picture's path a moment later, and loses it if Enter comes first.
+  const files = {};
+  for (const [name, w, hgt, colour] of [['receipt', 4000, 3000, '#c22'], ['screen', 1290, 2796, '#26c']]) {
+    const png = await ev(`const k = document.createElement('canvas'); k.width = ${w}; k.height = ${hgt}; const g = k.getContext('2d'); g.fillStyle = '${colour}'; g.fillRect(0, 0, ${w}, ${hgt}); g.fillStyle = '#fff'; g.font = '200px sans-serif'; g.fillText('${name}', 80, 400); return k.toDataURL('image/png').split(',')[1]`);
+    files[name] = path.join(dir, `${name}.png`);
+    fs.writeFileSync(files[name], Buffer.from(png, 'base64'));
+  }
+  await c('Page.setInterceptFileChooserDialog', { enabled: true });
+  const choose = async (...paths) => {
+    const asked = new Promise((r) => (chooser = r));
+    await tap('.pic');
+    const { backendNodeId, mode } = await Promise.race([asked, wait(5000).then(() => ({}))]);
+    if (!backendNodeId) throw new Error('no picker opened');
+    await c('DOM.setFileInputFiles', { files: paths, backendNodeId });
+    return mode;
+  };
+  const kept = () => (fs.existsSync(path.join(state, 'photos')) ? fs.readdirSync(path.join(state, 'photos')) : []);
+  check('p_several_can_be_picked_at_once', (await choose(files.receipt, files.screen)) === 'selectMultiple');
+  await until('both on the PC', `document.querySelectorAll('.tray .shot:not(.wait)').length === 2`);
+  const sizes = kept().map((f) => { const b = fs.readFileSync(path.join(state, 'photos', f)); for (let i = 2; i < b.length; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2) return `${b.readUInt16BE(i + 7)}x${b.readUInt16BE(i + 5)}`; return '?'; }).sort();
+  check('p_they_are_made_smaller_on_the_phone', sizes.join() === '2000x1500,923x2000', sizes.join());
+  check('p_a_photo_alone_can_be_sent', await ev(`return !document.querySelector('.send').disabled`));
+  await shot('28-photos');
+  for (const [w, hgt] of [[320, 568], [844, 390], [390, 797]]) {
+    await metrics(w, hgt);
+    await wait(400);
+    const a = await audit();
+    check(`targets_and_edges_photos_${w}`, a === '', a);
+    const tray = await ev(`const t = document.querySelector('.tray'), r = t.getBoundingClientRect(), b = t.closest('.box').getBoundingClientRect(); return [t.scrollHeight - t.clientHeight, t.offsetHeight - t.clientHeight, Math.min(r.top - b.top, b.bottom - r.bottom, r.left - b.left)]`);
+    check(`p_the_row_only_goes_sideways_and_keeps_clear_of_the_edge_${w}`, tray[0] === 0 && tray[1] === 0 && tray[2] >= 8, tray.join());
+    if (w !== 390) await shot(`28-photos-${w}`);
+  }
+  await sendIt('which total is right');
+  for (let k = 0; k < 80 && claudeHas('which total is right') === 0; k += 1) await wait(100);
+  check('p_the_agent_has_both_before_the_words', claudeHas('[Image #1] [Image #2] which total is right') === 1);
+  const withPics = `[...document.querySelectorAll('.bit.you')].filter((e) => e.innerText.includes('which total is right'))`;
+  check('p_the_chat_says_two_photos_and_no_path', await until('it once', `${withPics}.length === 1 && ${withPics}[0].querySelector('.pics')?.innerText === '2 photos' && !/Image|photos\\\\/.test(${withPics}[0].innerText.replace('2 photos', ''))`), await ev(`return ${withPics}.map((e) => e.innerText).join(' | ')`));
+  check('p_the_tray_is_empty_again', await ev(`return document.querySelector('.tray').hidden && !document.querySelector('.tray .shot')`));
+  const before = kept().length;
+  await choose(fileURLToPath(new URL('./clip.mp4', import.meta.url)));
+  check('p_a_video_is_a_few_stills', (await until('the video read', `document.querySelectorAll('.tray .shot:not(.wait)').length === 1`, 30000)) && kept().length === before + 4 && (await text('.tray .shot span')) === '0:04', `${kept().length - before} ${await text('.tray')}`);
+  await shot('29-video');
+  await tap('.tray .shot button');
+  check('p_it_can_be_taken_off', await until('an empty tray', `document.querySelector('.tray').hidden`));
+  await shot('30-sent');
+
   await pick('.add', "Show Codex's terminal");
   await until('its screen', shows('is the total right'));
   check('k_and_not_to_the_other', !(await ev(`return ${shows('only you')}`)));

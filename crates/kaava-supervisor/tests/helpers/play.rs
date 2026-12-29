@@ -93,16 +93,20 @@ pub fn edit(path: &Path, text: &str) -> Vec<String> {
 
 pub const PASTE_START: &[u8] = b"\x1b[200~";
 pub const PASTE_END: &[u8] = b"\x1b[201~";
+/// How long a picture's path takes to become a picture.
+pub const ATTACH: std::time::Duration = std::time::Duration::from_millis(300);
 /// The line a lone Esc key makes (a typed line is never exactly this: an ESC alone never joins one).
 pub const ESC_KEY: &str = "\u{1b}";
 
 /// The lines typed (or pasted) into it, each read printed in hex first with `hex` (`fake-claude in …`). A
 /// CR or LF inside a paste is part of the line, as in Claude Code's prompt. While `asking`, each key typed
-/// is a line of its own.
+/// is a line of its own. A paste that is only a `.jpg` file's path is attached as the real ones do it:
+/// `[Image #1]`, [`ATTACH`] later and before the line's words; Enter before that, and it is lost.
 pub fn input_lines(hex: bool, asking: Arc<AtomicBool>) -> impl Iterator<Item = String> {
     let mut stdin = std::io::stdin();
     let (mut line, mut pending) = (Vec::<u8>::new(), Vec::<u8>::new());
     let mut pasting = false;
+    let (mut from, attached) = (0, Arc::new(std::sync::Mutex::new((0u32, String::new()))));
     let mut ready = std::collections::VecDeque::<String>::new();
     let mut buf = [0u8; 4096];
     std::iter::from_fn(move || {
@@ -131,6 +135,25 @@ pub fn input_lines(hex: bool, asking: Arc<AtomicBool>) -> impl Iterator<Item = S
                 if rest.starts_with(marker) {
                     pasting = !pasting;
                     i += marker.len();
+                    if pasting {
+                        from = line.len();
+                    } else if let Ok(path) = std::str::from_utf8(&line[from..])
+                        && path.ends_with(".jpg")
+                        && Path::new(path).is_file()
+                    {
+                        line.truncate(from);
+                        let (attached, prompt) = (Arc::clone(&attached), attached.lock().unwrap().0);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(ATTACH);
+                            let mut a = attached.lock().unwrap();
+                            if a.0 == prompt {
+                                let one = format!("[Image #{}] ", a.1.matches('#').count() + 1);
+                                a.1.push_str(&one);
+                                print!("{one}");
+                                let _ = std::io::stdout().flush();
+                            }
+                        });
+                    }
                     continue;
                 }
                 // A lone ESC that ends a read, outside a paste, is the Esc key (a terminal sends
@@ -145,7 +168,13 @@ pub fn input_lines(hex: bool, asking: Arc<AtomicBool>) -> impl Iterator<Item = S
                 }
                 match rest[0] {
                     b if asking.load(SeqCst) && !pasting => ready.push_back(char::from(b).to_string()),
-                    b'\r' | b'\n' if !pasting => ready.push_back(String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned()),
+                    b'\r' | b'\n' if !pasting => {
+                        let words = String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned();
+                        let mut a = attached.lock().unwrap();
+                        let pictures = std::mem::take(&mut a.1);
+                        a.0 += 1;
+                        ready.push_back(if pictures.is_empty() { words } else { format!("{pictures}{}", words.trim_start()) });
+                    }
                     b'\r' => line.push(b'\n'),
                     b => line.push(b),
                 }

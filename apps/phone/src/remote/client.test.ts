@@ -992,3 +992,60 @@ it("a finger's lines go to the tab they were made in, or nowhere", () => {
   due.shift()!();
   expect(told.at(-1)).toEqual([2, -1]);
 });
+
+describe('pictures for a message', () => {
+  const on = { ...welcome, features: ['phone_remote', 'phone_talk', 'phone_photos'] };
+  beforeEach(() => {
+    c.attach(pc.transport());
+    pc.say(on);
+    pc.sent = [];
+  });
+
+  it('go up one at a time, and only to a PC that takes them', () => {
+    const got: unknown[] = [];
+    expect(c.photo('AAAA', (...a) => got.push(a))).toBe(true);
+    expect(c.photo('BBBB', () => {})).toBe(false);
+    const [m] = pc.take('photo_put');
+    expect(m).toMatchObject({ data: 'AAAA' });
+    pc.say({ type: 'photo_kept', id: 'other', photo: 'x.jpg' });
+    expect(got).toEqual([]);
+    pc.say({ type: 'photo_kept', id: m.id, photo: 'a.jpg' });
+    expect(got).toEqual([['a.jpg', undefined]]);
+    c.attach(pc.transport());
+    pc.say(welcome);
+    expect(c.photo('AAAA', () => {})).toBe(false);
+  });
+  it('no ping waits behind one, and one that never arrives ends the connection', () => {
+    const got: unknown[] = [];
+    c.photo('AAAA', (...a) => got.push(a));
+    pc.pass(80_000);
+    expect([pc.take('ping'), pc.closed]).toEqual([[], false]);
+    pc.pass(10_000);
+    expect([pc.closed, got]).toEqual([true, [[null, 'late']]]);
+  });
+  it('are named with the message, which may have no words; it waits in the chat until the conversation has it', () => {
+    pc.say({ type: 'sessions', sessions: [session(1, { program: 'claude', agent: 'claude' })] });
+    pc.say({ type: 'talk', session_id: 1, talk: { conv: 'c1', from: 0, to: 10, items: [{ kind: 'said', text: 'Hi' }] } });
+    const went: string[] = [];
+    expect(c.sendText(1, '')).toBe(false);
+    expect(c.sendText(1, '', { photos: ['a.jpg'], went: (h) => went.push(h) })).toBe(true);
+    const [m] = pc.take('remote_input');
+    expect(m).toMatchObject({ items: [{ kind: 'key', name: 'enter' }], photos: ['a.jpg'], guard: { not_asking: true } });
+    pc.say({ type: 'remote_input_ok', id: m.id });
+    expect([went, c.sent.get(1)]).toMatchObject([['has'], [{ text: '', pics: 1 }]]);
+    pc.say({ type: 'talk', session_id: 1, talk: { conv: 'c1', from: 10, to: 20, items: [{ kind: 'you', text: '[Image #1]' }] } });
+    expect(c.sent.has(1)).toBe(false);
+  });
+  it('whoever sent them hears of a refusal, a drop and silence', () => {
+    const went: string[] = [];
+    const go = (): Record<string, any> => (c.sendText(1, 'Look', { photos: ['a.jpg'], went: (h) => went.push(h) }), pc.take('remote_input')[0]);
+    pc.say({ type: 'remote_input_refused', id: go().id, reason: 'no_photo' });
+    expect(pc.said.at(-1)).toContain('no longer had a picture');
+    go();
+    pc.pass(20_000);
+    c.unsure = null;
+    go();
+    pc.drop();
+    expect(went).toEqual(['no_photo', 'maybe', 'maybe']);
+  });
+});

@@ -12,6 +12,7 @@ import { alsoWords, cardWords, inOrder, MAX_TASK, notATask, stageMark, stageMore
 import { afterSend, current, lineOf, merged, pressing, PROGRAM, type Line, type One, type Side } from './together';
 import { DUO, duoLine, duoSub, LATE, notADuo, type DuoKind } from './duo';
 import { bits, callMore, callWords, sumWords, type Call, type Step } from './talk';
+import type { Photos } from './photos';
 import type { Link } from '../channel/run';
 
 export interface Env {
@@ -265,6 +266,26 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const over = [...view.querySelectorAll<HTMLElement>('.ask, .dock, .foot, .new')].find((e) => e.offsetHeight > 0 && !(land() && e.classList.contains('ask')));
     t.style.bottom = `${over ? app.getBoundingClientRect().bottom - over.getBoundingClientRect().top + 10 : 24}px`;
   }
+  // ---- photos for a message: their chunk is loaded with the first one ----
+  let photos: Photos | null = null;
+  /** The message box shown. */
+  const boxKey = (): string => (isBoth() ? `both/${here()?.id}` : String(tabId));
+  async function addPhotos(files: File[]): Promise<void> {
+    const key = boxKey();
+    if (files.length === 0) return;
+    try {
+      photos ??= new (await import('./photos')).Photos(c, say, () => c.onChange());
+    } catch {
+      return say("Photos couldn't be opened. Check the connection and try again.");
+    }
+    void photos.add(key, files);
+  }
+  const picker = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, onchange: () => {
+    const files = [...((picker as HTMLInputElement).files ?? [])];
+    (picker as HTMLInputElement).value = '';
+    void addPhotos(files);
+  } });
+  const picsWords = (n: number): string => (n === 1 ? '1 photo' : `${n} photos`);
   c.onSay = (w) => say(w, /^Sent: /.test(w) && aside() ? ['Next question', () => open(aside()!.id)] : undefined);
 
   /** What needs the user and is not on the screen. */
@@ -684,9 +705,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       h('div.noteat'),
       h('div.keys', { role: 'group', 'aria-label': 'Keys' }, ...KEYS.map(([k, w, l, only]) => key(k, w, l, only)), h('button.all', { type: 'button', 'aria-label': 'More keys', onclick: () => ((look().more = !look().more), look().more && box.blur(), tabFill(), sizeUp()) }, icon('dots'))),
       h('div.more', null, ...MORE.map(([k, w, l, only]) => key(k, w, l, only)), h('button.wide', { type: 'button', onclick: () => send(false) }, 'Insert without Enter'), h('button.wide.dir', { type: 'button', onclick: direct }, 'Type directly')),
-      h('div.box', null, box,
+      h('div.box', null, h('div.tray', { hidden: true }), box,
         h('div.tools', null,
           h('button.ib.add', { type: 'button', 'aria-label': 'Add', onclick: () => show('add') }, icon('plus')),
+          h('button.ib.pic', { type: 'button', 'aria-label': 'Add photos or a video', onclick: () => picker.click() }, icon('photo')),
           h('button.to', { type: 'button', onclick: () => show('to') }, h('span'), icon('open')),
           h('span.sp'),
           h('button.send', { type: 'button', onclick: () => (stopping().length > 0 ? stop() : send()) }, h('span', null, icon('up'))),
@@ -704,6 +726,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     rowEls.clear();
     box.value = isBoth() ? boxOf().draft : (c.drafts.get(tabId) ?? '');
     box.addEventListener('input', (e) => typed(e as InputEvent));
+    box.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+      if (files.length === 0 || q('.pic').hidden) return;
+      e.preventDefault();
+      void addPhotos(files);
+    });
     box.addEventListener('compositionend', () => look().direct && typed(null));
     box.addEventListener('focus', () => ((look().more = false), tabFill(), kb(true)));
     box.addEventListener('blur', () => (kb(false), setTimeout(tabFill, 250)));
@@ -1163,7 +1191,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     if (b.kind === 'noted') return h('div.bit.noted', null, who, ...inlineText(b.text));
     if (b.kind === 'you') {
       const long = b.text.length > 700 || b.text.split('\n').length > 12;
-      const el = h(`div.bit.you${long && !opened.has(key) ? '.long' : ''}`, null, h('div.bub', null, h('span.sr', null, 'You: '), ...inlineText(b.text)));
+      const el = h(`div.bit.you${long && !opened.has(key) ? '.long' : ''}`, null, h('div.bub', null, h('span.sr', null, 'You: '), b.pics > 0 ? h('span.pics', null, icon('photo'), picsWords(b.pics)) : null, ...inlineText(b.text)));
       if (long && !opened.has(key)) {
         const all = h('button.plain', { type: 'button', onclick: () => (opened.add(key), el.classList.remove('long'), all.remove()) }, 'Show all');
         el.append(all);
@@ -1232,7 +1260,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         const got = r ? [...r.tabs.keys()] : [t.id];
         const to = both ? `To ${toWords(got)}` : 'Sent';
         const work = got.some((id) => c.tab(id)?.mark === 'work');
-        want.push({ key: `w${t.id}/${s.at}/${work}${to}`, make: () => h('div.bit.you.wait-its-turn', null, h('div.bub', null, s.text), h('small', null, work ? (both ? `${to} · waits to be read` : `${to}. It reads this when it can.`) : to)) });
+        want.push({ key: `w${t.id}/${s.at}/${work}${to}`, make: () => h('div.bit.you.wait-its-turn', null, h('div.bub', null, s.pics > 0 ? h('span.pics', null, icon('photo'), picsWords(s.pics)) : null, s.text), h('small', null, work ? (both ? `${to} · waits to be read` : `${to}. It reads this when it can.`) : to)) });
       }
     want.push(...over, ...taskCards(tabs), ...duos.filter((d) => d.at === null));
     for (const t of tabs) {
@@ -1317,13 +1345,17 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     box.placeholder = words;
     box.setAttribute('aria-label', shell && !l.direct ? `Type a command for ${whom}` : words);
     q('.add').hidden = term;
+    q('.pic').hidden = term || shell || l.direct || !c.canPhoto;
+    const pics = photos?.state(boxKey()) ?? 'none';
+    q('.tray').hidden = pics === 'none' || q('.pic').hidden;
+    fill(q('.tray'), boxKey() + (photos?.mark(boxKey()) ?? ''), () => photos?.els(boxKey()) ?? []);
     q('.to').hidden = !both;
     q('.to span').textContent = `To ${whom}`;
     q('.to').setAttribute('aria-label', `To ${whom}. Change`);
     const sendB = q<HTMLButtonElement>('.send');
     const halt = stopping();
     const slow = Math.max(0, ...to.map((x) => (c.sending(x.id) ? Date.now() - c.sending(x.id)!.at : 0)));
-    sendB.disabled = halt.length === 0 && (!ok || need || l.direct || !box.value.trim() || to.some((x) => c.sending(x.id)));
+    sendB.disabled = halt.length === 0 && (!ok || need || l.direct || pics === 'wait' || (!box.value.trim() && pics === 'none') || to.some((x) => c.sending(x.id)));
     sendB.setAttribute('aria-label', halt.length > 0 ? `Stop ${halt.length > 1 ? 'both' : PROGRAM[halt[0].kind]}` : `Send to ${whom}`);
     if (sendB.classList.contains('halt') !== halt.length > 0) {
       sendB.classList.toggle('halt', halt.length > 0);
@@ -1497,22 +1529,27 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const box = q<HTMLTextAreaElement>('#say');
     const l = look();
     let text = box.value.replace(/\s+$/, '');
-    if (!text || Date.now() < l.armed) return;
+    const pics = photos && !q('.pic').hidden ? photos.state(boxKey()) : 'none';
+    if ((!text && pics === 'none') || pics === 'wait' || Date.now() < l.armed) return;
     if (enter && targets().some((t) => t.mark === 'need')) return;
     if (!pasted) text = plain(text);
     l.stick = true;
-    if (isBoth() ? sendBoth(text) : c.sendText(tabId, text, { enter, lines })) {
+    const with_ = pics === 'ready' ? photos!.take(boxKey()) : undefined;
+    // Which of the pictures are a video's stills is said with the words.
+    if (with_?.words) text = [text, with_.words].filter(Boolean).join('\n\n');
+    if (isBoth() ? sendBoth(text, with_) : c.sendText(tabId, text, { enter, lines, photos: with_?.names, went: with_?.went })) {
       box.value = '';
       pasted = false;
       tabFill();
-    }
+    } else with_?.went('bad');
   }
   /** To each it is addressed to; whoever didn't get it keeps the text here, and whoever has it never gets it again. */
-  function sendBoth(text: string): boolean {
+  function sendBoth(text: string, pics?: ReturnType<Photos['take']>): boolean {
     const b = boxOf();
     const to = targets();
     const sent = c.sendAll(to.map((t) => t.id), text, (went) => {
       const r = afterSend(text, went.map((w) => ({ ...w, name: PROGRAM[to.find((t) => t.id === w.tab)!.kind] })));
+      pics?.went(went.find((w) => w.how !== 'has')?.how ?? 'has');
       // What was written meanwhile is not lost for it.
       b.draft = [r.draft, b.draft].filter(Boolean).join('\n');
       b.note = r.note;
@@ -1522,7 +1559,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       if (isBoth() && boxOf() === b && box) box.value = b.draft;
       else if (r.note) say(r.note);
       c.onChange();
-    });
+    }, pics?.names);
     if (sent) Object.assign(b, { draft: '', note: '' });
     return sent;
   }
@@ -2019,7 +2056,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   function renew(): void {
     // Still to be paired: only while nothing has been typed or scanned.
     const idle = link.state.peek().kind === 'unpaired' && !view.querySelector('video') && !view.querySelector<HTMLInputElement>('#pcode')?.value;
-    if (!newer || (shown === 'pair' && !idle) || top().v === 'pin' || sheet || starting || c.pending || c.picking !== null || c.unsure !== null || look().direct || app.classList.contains('kbopen') || [...c.drafts.values(), ...[...boxes.values()].map((b) => b.draft)].some((d) => d.trim() !== '')) return;
+    if (!newer || photos?.any || (shown === 'pair' && !idle) || top().v === 'pin' || sheet || starting || c.pending || c.picking !== null || c.unsure !== null || look().direct || app.classList.contains('kbopen') || [...c.drafts.values(), ...[...boxes.values()].map((b) => b.draft)].some((d) => d.trim() !== '')) return;
     newer = false;
     if (inTab() && tabId > 0) {
       put('together', isBoth() ? String(tabId) : '');
@@ -2033,6 +2070,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     due = true;
     requestAnimationFrame(() => {
       due = false;
+      photos?.pump();
       draw();
       renew();
     });

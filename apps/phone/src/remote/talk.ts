@@ -16,7 +16,8 @@ export function step(v: unknown): Step | null {
 }
 
 export type Item =
-  | { kind: 'you' | 'said' | 'noted'; text: string; at?: number }
+  | { kind: 'you'; text: string; pics?: number; at?: number }
+  | { kind: 'said' | 'noted'; text: string; at?: number }
   | { kind: 'did'; id: string; tool: string; what?: string; about?: string; at?: number }
   | { kind: 'ended'; id: string; state: 'done' | 'failed' };
 export interface Call {
@@ -30,7 +31,15 @@ interface Words {
   text: string;
   at: number | null;
 }
-export type Bit = ({ kind: 'you' } & Words) | ({ kind: 'said' } & Words) | ({ kind: 'noted' } & Words) | { kind: 'did'; calls: Call[]; /** When the first began. */ at: number | null };
+export type Bit = ({ kind: 'you'; pics: number } & Words) | ({ kind: 'said' } & Words) | ({ kind: 'noted' } & Words) | { kind: 'did'; calls: Call[]; /** When the first began. */ at: number | null };
+
+/** What a picture leaves in a message's text: the agent's own mark for it, or its path on the PC. */
+const PICTURE = /\[Image #\d+\]|"?[A-Za-z]:\\[^\n"]*?\\photos\\\d{8}-\d{6}-[0-9a-f]{8}\.jpg"?/g;
+/** The user's words without them, and how many there were. */
+export function pictured(text: string): { text: string; pics: number } {
+  const pics = text.match(PICTURE)?.length ?? 0;
+  return { text: pics === 0 ? text : text.replace(PICTURE, '').trim(), pics };
+}
 
 /** One of the PC's items, or null: nothing from outside is trusted to have its shape. */
 export function item(v: unknown): Item | null {
@@ -38,7 +47,8 @@ export function item(v: unknown): Item | null {
   const o = v as Record<string, unknown>;
   const s = (k: string): string | undefined => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
   const at = typeof o.at === 'number' ? o.at : undefined;
-  if ((o.kind === 'you' || o.kind === 'said' || o.kind === 'noted') && s('text')) return { kind: o.kind, text: s('text')!, at };
+  if (o.kind === 'you' && s('text')) return { kind: 'you', ...pictured(s('text')!), at };
+  if ((o.kind === 'said' || o.kind === 'noted') && s('text')) return { kind: o.kind, text: s('text')!, at };
   if (o.kind === 'did' && s('id') && s('tool')) return { kind: 'did', id: s('id')!, tool: s('tool')!, what: s('what'), about: s('about'), at };
   if (o.kind === 'ended' && s('id')) return { kind: 'ended', id: s('id')!, state: o.state === 'failed' ? 'failed' : 'done' };
   return null;
@@ -81,7 +91,7 @@ function blocks(all: Item[]): Bit[] {
   items.forEach((i, n) => {
     if (i.kind === 'ended') return;
     if (i.kind !== 'did') {
-      out.push({ kind: i.kind, text: i.text, at: i.at ?? null });
+      out.push(i.kind === 'you' ? { kind: 'you', text: i.text, pics: i.pics ?? 0, at: i.at ?? null } : { kind: i.kind, text: i.text, at: i.at ?? null });
       return;
     }
     const call: Call = { id: i.id, tool: i.tool, what: i.what ?? '', about: i.about ?? '', state: ends.get(i.id) ?? (n < last ? 'done' : 'open') };
