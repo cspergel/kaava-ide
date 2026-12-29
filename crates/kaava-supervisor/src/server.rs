@@ -814,7 +814,7 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                     Ok(m) => {
                         // A request's spawn is handled as sent alone; its answer carries the id.
                         let (req, m) = match conn.role_allows(&m).map(|()| m) {
-                            Ok(ClientMsg::Request { req, msg }) => (Some(req), Ok(*msg)),
+                            Ok(ClientMsg::Request { req, msg, .. }) => (Some(req), Ok(*msg)),
                             other => (None, other),
                         };
                         match m {
@@ -1263,7 +1263,7 @@ impl Conn {
                         Ok((d, changes)) => {
                             backlog.send(ServerMsg::TaskLooked { copy: copy.clone(), changes: Some(Box::new(changes)), why: None, gone: false });
                             if let Some((files, more)) = crate::task_copy::ignored(&d, &copy) {
-                                backlog.send(ServerMsg::TaskIgnored { copy, files, more });
+                                backlog.send(ServerMsg::TaskIgnored { copy, files, more, unknown: false });
                             }
                         }
                         Err(n) => _ = backlog.send(ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone }),
@@ -2192,7 +2192,7 @@ impl Conn {
                 self.let_in = tokio::task::block_in_place(|| p.unlock(&device.id, &pin, std::time::Instant::now()));
                 self.backlog.send(if self.let_in { ServerMsg::RemoteUnlocked { pin: p.is_set() } } else { ServerMsg::RemoteLocked { tries: p.tries(&device.id) } });
             }
-            ClientMsg::RemotePin { pin } => {
+            ClientMsg::RemotePin { pin, .. } => {
                 anyhow::ensure!(self.role.is_none() || manager.phone_remote(), "Kaava Remote is off");
                 let mut p = self.shared.desk.pin.lock().unwrap();
                 let kept = tokio::task::block_in_place(|| p.set(pin.as_deref())).map_err(|_| anyhow!("a PIN is {} digits", kaava_ipc::PIN_DIGITS))?;

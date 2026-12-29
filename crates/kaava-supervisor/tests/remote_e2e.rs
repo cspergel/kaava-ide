@@ -447,7 +447,7 @@ async fn a_locked_phone_sees_and_types_nothing() {
     p.c.send(&device("a")).await;
     p.expect("let in, no PIN", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
     pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names, pin: false } if *names == ["iPhone"])).await;
-    p.c.send(&ClientMsg::RemotePin { pin: Some("481516".into()) }).await;
+    p.c.send(&ClientMsg::RemotePin { pin: Some("481516".into()), old: None }).await;
     p.expect("the PIN set", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
     drop(p);
     pc.c.expect(|m| matches!(m, ServerMsg::RemotePhones { names, pin: true } if names.is_empty())).await;
@@ -463,7 +463,7 @@ async fn a_locked_phone_sees_and_types_nothing() {
     q.c.send(&typing).await;
     q.c.send(&device("b")).await;
     q.expect("the first word: locked", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
-    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::TaskSee { task: 1 }, ClientMsg::TaskGive { id: "t".into(), session_id: pc.tab, agent: "codex".into(), text: "never".into() }, ClientMsg::DuoStart { id: "d".into(), session_id: pc.tab, with: None, kind: kaava_ipc::DuoKind::Critique, text: "never".into() }, ClientMsg::DuoStop { run: 1 }, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
+    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::TaskSee { task: 1 }, ClientMsg::TaskGive { id: "t".into(), session_id: pc.tab, agent: "codex".into(), text: "never".into() }, ClientMsg::DuoStart { id: "d".into(), session_id: pc.tab, with: None, kind: kaava_ipc::DuoKind::Critique, text: "never".into() }, ClientMsg::DuoStop { run: 1 }, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None, old: None }] {
         q.c.send(&m).await;
         q.expect("locked still", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
     }
@@ -516,7 +516,7 @@ async fn the_switch_and_the_pin_are_kept_across_a_restart() {
     let (mut first, e) = run(dir.path()).await;
     let mut pc = Client::connect(e.port, &e.token).await;
     pc.send(&ClientMsg::SetSetting { key: "phone_remote".into(), value: "on".into() }).await;
-    pc.send(&ClientMsg::RemotePin { pin: Some("481516".into()) }).await;
+    pc.send(&ClientMsg::RemotePin { pin: Some("481516".into()), old: None }).await;
     pc.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
     // Answered by the state thread, after what was written before it.
     pc.send(&ClientMsg::LoadState { client: "native".into() }).await;
@@ -530,7 +530,7 @@ async fn the_switch_and_the_pin_are_kept_across_a_restart() {
     let mut pc = Client::connect(e.port, &e.token).await;
     pc.send(&ClientMsg::SetSetting { key: "phone_pin".into(), value: "x$y".into() }).await;
     assert!(pc.expect_error().await.contains("unknown setting"));
-    pc.send(&ClientMsg::RemotePin { pin: None }).await;
+    pc.send(&ClientMsg::RemotePin { pin: None, old: None }).await;
     pc.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
     assert!(matches!(phone(&e).await, ServerMsg::RemoteUnlocked { pin: false }));
     second.kill().unwrap();

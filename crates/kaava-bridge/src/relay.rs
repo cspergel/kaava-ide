@@ -105,6 +105,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         | M::Signals { .. }
         | M::Activity { .. }
         | M::Link { .. }
+        | M::LinksTold
         | M::Spy { .. }
         | M::SpyDetail { .. }
         | M::State { .. }
@@ -137,7 +138,7 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::AgentReport(_) | M::AskDetail { .. } | M::HooksStatus(_) | M::HooksTest(_) => false,
         // Kaava Remote: the answers to the phone's own typing.
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
-        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
+        M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemotePinRefused { .. } | M::RemoteOff => true,
         // The answers about a tab's tasks (never the folder of a copy).
         M::TaskSeen { .. } | M::TaskGiven { .. } | M::DuoStarted { .. } => true,
         // Never asked for by a phone (`sent_talk` is refused).

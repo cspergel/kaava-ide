@@ -539,7 +539,7 @@ async fn a_requests_spawn_is_answered_with_its_id() {
         (99, shell(dir(2))),
     ];
     for (req, m) in &sent {
-        c.send(&ClientMsg::Request { req: *req, msg: Box::new(m.clone()) }).await;
+        c.send(&ClientMsg::Request { req: *req, key: None, msg: Box::new(m.clone()) }).await;
     }
     // One alone, after them: unwrapped.
     c.send(&shell(dir(3))).await;
@@ -569,8 +569,8 @@ async fn a_requests_spawn_is_answered_with_its_id() {
     assert!(by(12).is_err_and(|e| e.contains("a command is for a shell tab only")), "{:?}", by(12));
     assert_eq!(by(99), Ok(dir(2)));
     // A request inside a request: refused, plainly.
-    let inner = ClientMsg::Request { req: 2, msg: Box::new(shell(dir(0))) };
-    c.send(&ClientMsg::Request { req: 1, msg: Box::new(inner) }).await;
+    let inner = ClientMsg::Request { req: 2, key: None, msg: Box::new(shell(dir(0))) };
+    c.send(&ClientMsg::Request { req: 1, key: None, msg: Box::new(inner) }).await;
     let ServerMsg::Error { message } = c.expect(|m| matches!(m, ServerMsg::Error { .. } | ServerMsg::Answer { .. } | ServerMsg::Spawned { .. })).await else { panic!("a nested request is refused unwrapped") };
     assert!(message.contains("a request inside a request"), "{message}");
     srv.manager.kill_all();

@@ -39,7 +39,8 @@ fn server(name: &str) -> ServerMsg {
             ServerMsg::TaskLooked { copy: copy(), changes: Some(Box::new(changes)), why: None, gone: false }
         }
         "task_looked_gone" => ServerMsg::TaskLooked { copy: copy(), changes: None, why: Some("The copy is gone.".into()), gone: true },
-        "task_ignored" => ServerMsg::TaskIgnored { copy: copy(), files: vec![".env".into(), "data/".into()], more: 2 },
+        "task_ignored" => ServerMsg::TaskIgnored { copy: copy(), files: vec![".env".into(), "data/".into()], more: 2, unknown: false },
+        "task_ignored_unknown" => ServerMsg::TaskIgnored { copy: copy(), files: vec![], more: 0, unknown: true },
         "task_brought" => brought(TaskBrought::Done { files: 3 }),
         "task_brought_conflict" => brought(TaskBrought::Conflict { files: vec!["src/a.rs".into()] }),
         "task_brought_changed" => brought(TaskBrought::Changed),
@@ -59,7 +60,7 @@ fn server(name: &str) -> ServerMsg {
 fn every_entry_parses_to_its_value_and_back() {
     let raw: Value = serde_json::from_str(include_str!("../fixtures/task_msgs.json")).unwrap();
     let side = |s: &str| raw[s].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_owned(), e["json"].clone())).collect::<Vec<_>>();
-    assert_eq!((side("client").len(), side("server").len()), (8, 12));
+    assert_eq!((side("client").len(), side("server").len()), (8, 13));
     for (name, json) in side("client") {
         assert_eq!(serde_json::from_value::<ClientMsg>(json.clone()).unwrap(), client(&name), "{name}");
         assert_eq!(serde_json::to_value(client(&name)).unwrap(), json, "{name}");

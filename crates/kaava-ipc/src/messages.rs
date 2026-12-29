@@ -1223,7 +1223,16 @@ pub enum ClientMsg {
     /// so the client gives it to the tab that asked, whatever the order. `req` is the client's own
     /// number. Any other `msg` is handled as sent alone, its answers not wrapped; a request inside
     /// a request is refused.
-    Request { req: u64, msg: Box<ClientMsg> },
+    ///
+    /// `key` ([`FEATURE_SPAWN_KEY`]): the client's own id of this one start, new for each and the same
+    /// when it is asked again on a new connection because its answer was lost. A key already known
+    /// starts nothing: it is answered as the first was, once that is done.
+    Request {
+        req: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        msg: Box<ClientMsg>,
+    },
     /// Kaava Remote ([`crate::FEATURE_PHONE_REMOTE`]): the phone types into a tab ([`crate::remote`]).
     /// Answered [`ServerMsg::RemoteInputOk`] or [`ServerMsg::RemoteInputRefused`].
     RemoteInput(crate::RemoteInput),
@@ -1337,10 +1346,14 @@ pub enum ClientMsg {
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The PIN, on a locked phone.
     RemoteUnlock { pin: String },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Sets the PIN ([`crate::PIN_DIGITS`] digits), or removes it: from an
-    /// unlocked phone, or the desktop (which also lets every locked-out phone in again).
+    /// unlocked phone, or the desktop (which also lets every locked-out phone in again). A phone must
+    /// say the PIN there is as `old`; a wrong one counts as a wrong try. Answered once it is saved:
+    /// [`ServerMsg::RemoteUnlocked`], or [`ServerMsg::RemotePinRefused`].
     RemotePin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
     },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) What phones did here: [`ServerMsg::RemoteLog`]. The desktop's
     /// alone; `clear`: forgotten first.
@@ -1402,6 +1415,27 @@ pub enum SaveTrouble {
 /// In [`ServerMsg::Welcome`]'s `features` (found 2026-12-15): the supervisor understands
 /// [`ClientMsg::Request`] and answers it with [`ServerMsg::Answer`].
 pub const FEATURE_SPAWN_REQ: &str = "spawn_req";
+
+/// In [`ServerMsg::Welcome`]'s `features`: a [`ClientMsg::Request`]'s `key` is understood.
+pub const FEATURE_SPAWN_KEY: &str = "spawn_key";
+/// The longest `key`; ASCII letters, digits and `-` only.
+pub const MAX_SPAWN_KEY: usize = 64;
+
+/// In [`ServerMsg::Welcome`]'s `features`: [`ServerMsg::LinksTold`] ends the links' first telling.
+pub const FEATURE_LINKS_TOLD: &str = "links_told";
+
+/// Why a PIN was not set or removed ([`ServerMsg::RemotePinRefused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinRefusal {
+    /// `old` is not the PIN there is, or was not said.
+    Wrong,
+    /// The new one is not [`crate::PIN_DIGITS`] digits.
+    Bad,
+    /// It could not be saved; or a value this build doesn't know.
+    #[serde(other)]
+    NotSaved,
+}
 
 /// A Claude Code hook event, as the supervisor's hook intake passes it on (M8 spike): names and
 /// ids only. No tool input, prompt, message or report text crosses here: what the event carried
@@ -1586,7 +1620,7 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "is_false")]
         gone: bool,
     },
-    /// After a [`ServerMsg::TaskLooked`] with its changes, when it could be told soon: the files git
+    /// After every [`ServerMsg::TaskLooked`] with its changes (until it comes, nothing is known): the files git
     /// ignores that were made in the copy, which are not brought in and go with it (`files`: some, a
     /// folder's name for all in it, `/` at its end; `more`: how many beyond). Not what builds make. First of them an
     /// agent's own worktrees (`.claude/worktrees/…`), ignored or not: with one, a removal is `unbrought`.
@@ -1596,6 +1630,9 @@ pub enum ServerMsg {
         files: Vec<String>,
         #[serde(default, skip_serializing_if = "is_zero")]
         more: u32,
+        /// Git could not say, or not soon: there may be such files that are not named here.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unknown: bool,
     },
     /// The reply to [`ClientMsg::Work`]: `work`, or `why` the changes can't be told; and `tests`, the last
     /// test run this session's conversation shows, `None` when it shows none.
@@ -2449,6 +2486,12 @@ pub enum ServerMsg {
     RemoteUnlocked { pin: bool },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The PIN is needed: `tries` left (0: locked out).
     RemoteLocked { tries: u8 },
+    /// ([`crate::FEATURE_PHONE_REMOTE`]) A [`ClientMsg::RemotePin`] that changed nothing, and why;
+    /// `tries` left (0: this phone is locked out now).
+    RemotePinRefused { reason: PinRefusal, tries: u8 },
+    /// ([`FEATURE_LINKS_TOLD`]) After [`ClientMsg::WatchLinks`]: every link there is now has been told. A
+    /// session not among them has none.
+    LinksTold,
     /// ([`crate::FEATURE_PHONE_REMOTE`]) To the desktop: the phones connected now, by name, and whether a
     /// PIN is set.
     RemotePhones {

@@ -18,6 +18,7 @@
     ], "more": 2, "added": 3, "removed": 1, "diff": "diff --git a/src/a.rs b/src/a.rs\n", "diff_cut": true } } },
     { "name": "task_looked_gone", "json": { "type": "task_looked", "copy": "C:\\Copies\\Shop\\add-a-test", "why": "The copy is gone.", "gone": true } },
     { "name": "task_ignored", "json": { "type": "task_ignored", "copy": "C:\\Copies\\Shop\\add-a-test", "files": [".env", "data/"], "more": 2 } },
+    { "name": "task_ignored_unknown", "json": { "type": "task_ignored", "copy": "C:\\Copies\\Shop\\add-a-test", "unknown": true } },
     { "name": "task_brought", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "done", "files": 3 } } },
     { "name": "task_brought_conflict", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "conflict", "files": ["src/a.rs"] } } },
     { "name": "task_brought_changed", "json": { "type": "task_brought", "copy": "C:\\Copies\\Shop\\add-a-test", "brought": { "result": "changed" } } },

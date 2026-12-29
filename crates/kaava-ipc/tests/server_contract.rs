@@ -309,6 +309,8 @@ fn expected(name: &str) -> ServerMsg {
         "remote_start_refused" => ServerMsg::RemoteStartRefused { id: "s2".into(), reason: kaava_ipc::RemoteRefusal::NoProject },
         "remote_unlocked" => ServerMsg::RemoteUnlocked { pin: true },
         "remote_locked" => ServerMsg::RemoteLocked { tries: 5 },
+        "remote_pin_refused" => ServerMsg::RemotePinRefused { reason: kaava_ipc::PinRefusal::Wrong, tries: 4 },
+        "links_told" => ServerMsg::LinksTold,
         "remote_off" => ServerMsg::RemoteOff,
         "card" => ServerMsg::Card(Box::new(kaava_ipc::cards::ResultCard {
             session_id: 3,
