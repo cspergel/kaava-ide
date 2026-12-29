@@ -203,7 +203,7 @@ fn s3_the_scanner_finds_spawns_and_skips_comments_and_tests() {
 const S3_WORDS: &[(&str, &str, &[&str], &str)] = &[
     ("crates/kaava-ipc/src/label.rs", "const TOOLS: &[&str] = &[", &["git"], "programs whose subcommand a tab's label shows; the line is read, never run"),
     (
-        "crates/kaava-supervisor/src/agents/claude/cards.rs",
+        "crates/kaava-supervisor/src/agents/cards.rs",
         "const WRITERS: [&str; 32] = [",
         &["git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull", "git cherry-pick", "git revert"],
         "commands of an agent that may change files, looked for in what it ran",

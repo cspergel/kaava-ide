@@ -118,7 +118,11 @@ pub fn counted<'a>(lines: impl Iterator<Item = &'a str>) -> (u32, u32) {
 /// Whether a shell command may change files: it names something that writes. Erring to yes only ever
 /// takes a Verified away.
 pub fn may_write(command: &str) -> bool {
-    const WRITERS: [&str; 32] = ["sed -i", "perl -", "tee ", "mv ", "cp ", "rm ", "touch ", "patch ", "ruby ", "git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull", "git cherry-pick", "git revert", "npm i", "npm un", "pnpm add", "pnpm i", "yarn add", "cargo add", "cargo fix", "cargo fmt", "--write", "--fix", "set-content", "out-file", "add-content"];
+    #[rustfmt::skip]
+    const WRITERS: [&str; 32] = [
+        "sed -i", "perl -", "tee ", "mv ", "cp ", "rm ", "touch ", "patch ", "ruby ", "git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull", "git cherry-pick", "git revert",
+        "npm i", "npm un", "pnpm add", "pnpm i", "yarn add", "cargo add", "cargo fix", "cargo fmt", "--write", "--fix", "set-content", "out-file", "add-content",
+    ];
     let c = command.to_ascii_lowercase();
     // `>` that is no `2>&1`, `->`, `=>`, or into nothing.
     let mut to_file = c.replace("2>&1", " ").replace(">&2", " ").replace("->", " ").replace("=>", " ");

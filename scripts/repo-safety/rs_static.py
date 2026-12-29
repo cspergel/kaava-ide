@@ -203,7 +203,7 @@ S3_WORDS = [
     # Programs whose subcommand a tab's label shows; the line is read, never run.
     ("crates/kaava-ipc/src/label.rs", "const TOOLS: &[&str] = &[", ["git"]),
     # Commands of an agent that may change files, looked for in what it ran.
-    ("crates/kaava-supervisor/src/agents/claude/cards.rs", "const WRITERS: [&str; 32] = [",
+    ("crates/kaava-supervisor/src/agents/cards.rs", "const WRITERS: [&str; 32] = [",
      ["git apply", "git checkout", "git restore", "git stash", "git reset", "git merge", "git rebase", "git pull",
       "git cherry-pick", "git revert"]),
 ]
