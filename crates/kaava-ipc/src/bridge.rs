@@ -117,6 +117,8 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         // A tab's tasks: seeing what one changed, and giving one, by the desktop's own numbers. Never a
         // folder, and never `spawn_task`, `task_bring` or `task_remove` themselves.
         M::TaskSee { .. } | M::TaskGive { .. } => Rule::Drive,
+        // A critique or a discussion: asked of the desktop's window, which decides.
+        M::DuoStart { .. } | M::DuoStop { .. } => Rule::Drive,
         // Missions' titles are on the phone while Kaava Remote is on (the user, 2026-12-21), never in
         // an alert. What the desktop says of its workspace is its own to say.
         M::WatchMissions => Rule::Drive,
@@ -219,6 +221,7 @@ pub fn rule(msg: &ClientMsg) -> Rule {
         | M::Work { .. }
         // The desktop's answer to a phone's task.
         | M::TaskTaken { .. }
+        | M::DuoTaken { .. }
         | M::PushChannels
         | M::PushSave { .. }
         | M::PushKey { .. }

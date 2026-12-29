@@ -199,7 +199,7 @@ fn expected(name: &str) -> ServerMsg {
             use kaava_ipc::{RemoteProject, RemoteTab, RemoteWorkspace};
             ServerMsg::Workspace(RemoteWorkspace {
                 projects: vec![
-                    RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: Some("teal".into()), tabs: vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec![] }] },
+                    RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: Some("teal".into()), tabs: vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec![], critic: None }] },
                     RemoteProject { id: "other".into(), name: "Other".into(), folder: None, color: None, tabs: vec![] },
                 ],
                 ..RemoteWorkspace::default()
@@ -224,8 +224,8 @@ fn expected(name: &str) -> ServerMsg {
                 copy: None,
             };
             let failed = RemoteTask { id: 13, session_id: None, lead: None, title: "Rename the total".into(), agent: None, stage: RemoteStage::Failed, why: Some("not a git repository".into()), files: 0, added: 0, removed: 0, same: vec![], mark: None, tree: None, copy: None };
-            let tabs = vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec!["codex".into(), "claude".into()] }];
-            ServerMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: None, tabs }], tasks: vec![ready, failed], open: true })
+            let tabs = vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec!["codex".into(), "claude".into()], critic: None }];
+            ServerMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: None, tabs }], tasks: vec![ready, failed], open: true, ..Default::default() })
         }
         "task_seen" => {
             let file = kaava_ipc::TaskFile { path: "src/cart.rs".into(), old_path: None, added: Some(1), removed: Some(0), kind: kaava_ipc::TaskFileKind::Changed };
@@ -235,6 +235,17 @@ fn expected(name: &str) -> ServerMsg {
         "task_given" => ServerMsg::TaskGiven { id: "t1".into(), task: Some(12), refused: None },
         "task_given_refused" => ServerMsg::TaskGiven { id: "t2".into(), task: None, refused: Some(kaava_ipc::RemoteRefusal::NoWindow) },
         "task_asked" => ServerMsg::TaskAsked { ask: 1, session_id: 3, agent: "codex".into(), text: "Add tests for the cart".into() },
+        "workspace_duos" => {
+            use kaava_ipc::{RemoteDuo, RemoteProject, RemoteTab, RemoteWorkspace};
+            let tabs = vec![RemoteTab { session_id: 3, name: "Checkout form".into(), gives: vec![], critic: Some("codex".into()) }];
+            let on = RemoteDuo { run: 1_798_420_000_001, tabs: vec![3, 4], on: true, words: "Claude builds, then Codex looks for problems".into(), more: None, at: None };
+            let over = RemoteDuo { run: 1_798_420_000_000, tabs: vec![5, 6], on: false, words: "2 problems found, 1 fixed, 1 still disputed".into(), more: Some("Claude says above why it left one as it is.".into()), at: Some(1_798_420_060_000) };
+            ServerMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: None, color: None, tabs }], duo: true, duos: vec![on, over], open: true, ..Default::default() })
+        }
+        "duo_started" => ServerMsg::DuoStarted { id: "d1".into(), refused: None, why: None },
+        "duo_refused" => ServerMsg::DuoStarted { id: "d2".into(), refused: Some(kaava_ipc::RemoteRefusal::Failed), why: Some("Codex is still working. Start this once it is done.".into()) },
+        "duo_asked" => ServerMsg::DuoAsked { ask: 1, session_id: 3, with: Some(4), kind: kaava_ipc::DuoKind::Discuss, text: "Is a queue better?".into() },
+        "duo_stop_asked" => ServerMsg::DuoStopAsked { run: 1_798_420_000_001 },
         "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000 },
         "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000 },
         "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },

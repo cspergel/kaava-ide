@@ -139,9 +139,9 @@ pub fn forwarded(m: &ServerMsg) -> bool {
         M::RemoteInputOk { .. } | M::RemoteInputRefused { .. } | M::View(_) | M::ViewRefused { .. } | M::Sized { .. } | M::SizeRefused { .. } | M::PcUse { .. } => true,
         M::Workspace(_) | M::TabState { .. } | M::LastAnswer { .. } | M::Talk { .. } | M::TalkStep { .. } | M::ShellCommands { .. } | M::RemoteStarted { .. } | M::RemoteStartRefused { .. } | M::RemoteClosed { .. } | M::RemoteUnlocked { .. } | M::RemoteLocked { .. } | M::RemoteOff => true,
         // The answers about a tab's tasks (never the folder of a copy).
-        M::TaskSeen { .. } | M::TaskGiven { .. } => true,
-        // For the desktop to open.
-        M::TaskAsked { .. } => false,
+        M::TaskSeen { .. } | M::TaskGiven { .. } | M::DuoStarted { .. } => true,
+        // For the desktop to open, begin or stop.
+        M::TaskAsked { .. } | M::DuoAsked { .. } | M::DuoStopAsked { .. } => false,
         // Who is connected: the desktop's to show.
         M::Card(_) | M::RemotePhones { .. } | M::RemoteLog { .. } | M::RemoteDid(_) => false,
         // Missions, asked for with `watch_missions`: only while Kaava Remote is on.
@@ -273,6 +273,7 @@ pub const PHONE_FEATURES: &[&str] = &[
     kaava_ipc::FEATURE_PHONE_STEPS,
     kaava_ipc::FEATURE_PHONE_SHELLS,
     kaava_ipc::FEATURE_PHONE_TASKS,
+    kaava_ipc::FEATURE_PHONE_DUO,
     "signals",
     "persist",
     "agent_link",
@@ -878,6 +879,28 @@ mod tests {
         let given = ServerMsg::TaskGiven { id: "t1".into(), task: Some(3), refused: None };
         assert_eq!(r.from_supervisor(given.clone()), [json(&given)]);
         assert!(r.from_supervisor(ServerMsg::TaskAsked { ask: 1, session_id: 2, agent: "codex".into(), text: "x".into() }).is_empty());
+    }
+
+    /// A critique or a discussion: asked and stopped only from a paired channel, never inside `act`; what
+    /// the desktop is asked, and its answer, are the PC's own.
+    #[test]
+    fn two_agents_are_set_on_one_thing_only_from_a_paired_channel() {
+        let mut r = relay();
+        assert!(r.welcome("Desk", kaava_ipc::Transport::Tailscale, Some(&["phone_duo".into()])).contains(r#""features":["phone_duo"]"#));
+        for m in [r#"{"type":"duo_start","id":"d1","session_id":2,"kind":"critique","text":"Add tests"}"#, r#"{"type":"duo_stop","run":7}"#] {
+            let msg: ClientMsg = serde_json::from_str(m).unwrap();
+            r.device = None;
+            assert_eq!(r.from_phone(m, true), not_allowed(), "no paired device: {m}");
+            r.device = Some(dev());
+            assert_eq!(r.from_phone(m, false), not_allowed(), "the handshake isn't done: {m}");
+            assert_eq!(r.from_phone(m, true), FromPhone::Supervisor(vec![msg.clone()]));
+            assert_eq!(r.from_phone(&act("a1", BasedKind::State, 0, msg), true), act_refused("a1", ActRefusal::NotAllowed));
+        }
+        assert_eq!(r.from_phone(r#"{"type":"duo_taken","ask":1}"#, true), not_allowed());
+        let begun = ServerMsg::DuoStarted { id: "d1".into(), refused: None, why: None };
+        assert_eq!(r.from_supervisor(begun.clone()), [json(&begun)]);
+        assert!(r.from_supervisor(ServerMsg::DuoAsked { ask: 1, session_id: 2, with: None, kind: kaava_ipc::DuoKind::Critique, text: "x".into() }).is_empty());
+        assert!(r.from_supervisor(ServerMsg::DuoStopAsked { run: 7 }).is_empty());
     }
 
     /// Web Push (Task 10): the subscription goes on only from a proven, paired channel, with the

@@ -135,6 +135,9 @@ pub use bridge::{
 // Kaava Remote: a paired phone sees and drives every tab (its own block: docs/design/phone-remote).
 pub mod remote;
 pub use remote::{FEATURE_PHONE_TASKS, MAX_PHONE_DIFF, MAX_TAB_TASKS, RemoteSame, RemoteStage, RemoteTask, FEATURE_ANSWER_DESK, FEATURE_PHONE_SHELLS, RemoteCommand, RemoteShell, FEATURE_PHONE_STEPS, MAX_STEP_CHANGES, MAX_STEP_OUTPUT, RemoteChange, RemoteStep, FEATURE_PHONE_SCROLL, FEATURE_PHONE_TALK, MAX_SCROLL, MAX_TALK, RemoteTalk, TalkItem, TalkState, FEATURE_PHONE_REMOTE, GuardRow, MAX_ANSWER, MAX_REMOTE_ID, MAX_REMOTE_ITEMS, MAX_REMOTE_STARTS, MAX_REMOTE_TEXT, MAX_VIEW_LINES, MIN_PHONE_SIZE, PHONE_REMOTE_SETTING, PIN_AFTER, PIN_DIGITS, PIN_TRIES, RemoteAct, RemoteAnswer, RemoteDid, RemoteGuard, RemoteInput, RemoteItem, RemoteKey, RemoteKind, RemoteProject, RemoteRefusal, RemoteRow, RemoteState, RemoteTab, RemoteView, RemoteWorkspace, SIZE_GRACE};
+// "Build, then critique" and a discussion, begun from a phone.
+pub mod duo;
+pub use duo::{DUO_KEPT, DuoKind, FEATURE_PHONE_DUO, MAX_DUO_WHY, RemoteDuo};
 // Playbooks and their runs (their own block: the controller plan, M2.1-M2.3).
 pub mod playbooks;
 pub use playbooks::FEATURE_PLAYBOOKS;

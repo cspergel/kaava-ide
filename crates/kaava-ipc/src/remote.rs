@@ -106,6 +106,12 @@ pub struct RemoteWorkspace {
     /// ([`FEATURE_PHONE_TASKS`]) The tasks open in the desktop's window, in its list's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<RemoteTask>,
+    /// ([`crate::FEATURE_PHONE_DUO`]) This window takes `duo_asked`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duo: bool,
+    /// ([`crate::FEATURE_PHONE_DUO`]) The critiques and discussions under way, and each pair's last one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duos: Vec<crate::RemoteDuo>,
     /// The supervisor's own word, to phones: the desktop that said this is still there. Without it
     /// how far a task is may be old, and none can be given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -221,6 +227,10 @@ pub struct RemoteTab {
     /// shell, a task's own tab, or one with [`MAX_TAB_TASKS`] open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gives: Vec<String>,
+    /// ([`crate::FEATURE_PHONE_DUO`]) The agent that would critique what this tab builds: its partner
+    /// on the PC, or one opened beside it for that. Absent: none would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critic: Option<String>,
 }
 
 /// What a tab's agent is doing.

@@ -1298,6 +1298,27 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<u64>,
     },
+    /// ([`crate::FEATURE_PHONE_DUO`]) From a phone: tab `session_id` builds `text` and the other critiques
+    /// it, or the two discuss it. `with`: the other tab, when the phone shows the two together; without
+    /// it, the tab's partner on the PC, or one opened for it. [`ServerMsg::DuoStarted`] with the same
+    /// `id`; an `id` asked again within [`crate::DUO_KEPT`] begins nothing more.
+    DuoStart {
+        id: String,
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<SessionId>,
+        kind: crate::DuoKind,
+        text: String,
+    },
+    /// ([`crate::FEATURE_PHONE_DUO`]) The desktop's answer to [`ServerMsg::DuoAsked`]: it has begun, or
+    /// `why` not, as a sentence.
+    DuoTaken {
+        ask: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// ([`crate::FEATURE_PHONE_DUO`]) From a phone: Stop, for the one whose [`crate::RemoteDuo::run`] this is.
+    DuoStop { run: u64 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) Ends session `session_id` if it runs, and removes it:
     /// [`ServerMsg::RemoteClosed`].
     RemoteClose { session_id: SessionId },
@@ -2386,6 +2407,27 @@ pub enum ServerMsg {
     /// ([`crate::FEATURE_PHONE_TASKS`]) To the desktop: a phone gives a task. Answered
     /// [`ClientMsg::TaskTaken`] with the same `ask`.
     TaskAsked { ask: u64, session_id: SessionId, agent: String, text: String },
+    /// ([`crate::FEATURE_PHONE_DUO`]) The answer to [`ClientMsg::DuoStart`]: begun, or refused, with the
+    /// desktop's own reason in `why` when it was the desktop that refused.
+    DuoStarted {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<crate::RemoteRefusal>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+    /// ([`crate::FEATURE_PHONE_DUO`]) To the desktop: a phone's [`ClientMsg::DuoStart`]. Answered
+    /// [`ClientMsg::DuoTaken`] with the same `ask`.
+    DuoAsked {
+        ask: u64,
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<SessionId>,
+        kind: crate::DuoKind,
+        text: String,
+    },
+    /// ([`crate::FEATURE_PHONE_DUO`]) To the desktop: a phone's [`ClientMsg::DuoStop`].
+    DuoStopAsked { run: u64 },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) A phone closed the tab: it is gone from the supervisor.
     RemoteClosed { session_id: SessionId },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) The phone may go on; `pin`: a PIN is set.

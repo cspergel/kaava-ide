@@ -22,8 +22,8 @@ const HOUR: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub struct Desk {
-    said: Mutex<RemoteWorkspace>,
-    desktops: Mutex<Vec<Weak<Backlog>>>,
+    pub(crate) said: Mutex<RemoteWorkspace>,
+    pub(crate) desktops: Mutex<Vec<Weak<Backlog>>>,
     phones: Mutex<Vec<Weak<Backlog>>>,
     starts: Mutex<VecDeque<Instant>>,
     /// The phones connected now: their connection's key and name.
@@ -31,6 +31,8 @@ pub struct Desk {
     pub pin: Mutex<Pin>,
     /// The tasks phones gave, asked of the desktop.
     asks: Mutex<Asks>,
+    /// The critiques and discussions phones asked for (duo.rs).
+    pub(crate) duos: crate::duo::Kept,
     salt: Salt,
     /// What phones did here (phone_log.rs).
     pub log: Mutex<crate::phone_log::Log>,
@@ -227,6 +229,10 @@ impl Desk {
                 h.iter().take(8).map(|b| format!("{b:02x}")).collect()
             });
         }
+        for d in &mut w.duos {
+            d.words = crate::duo::plain(&d.words).unwrap_or_default();
+            d.more = d.more.take().and_then(|m| crate::duo::plain(&m));
+        }
         w.open = open;
         ServerMsg::Workspace(w)
     }
@@ -385,7 +391,7 @@ impl Desk {
     }
 
     /// One start more in this hour, tabs and tasks together; `false`: there were enough.
-    fn one_more(&self, now: Instant) -> bool {
+    pub(crate) fn one_more(&self, now: Instant) -> bool {
         let mut starts = self.starts.lock().unwrap();
         while starts.front().is_some_and(|t| now.saturating_duration_since(*t) >= HOUR) {
             starts.pop_front();

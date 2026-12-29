@@ -234,7 +234,7 @@ async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
     use kaava_ipc::{RemoteKind, RemoteProject, RemoteTab, RemoteWorkspace};
     let mut pc = pc().await;
     let folder = pc._dir.path().join("work").to_string_lossy().into_owned();
-    let shop = |name: &str| RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(folder.clone()), color: None, tabs: vec![RemoteTab { session_id: pc.tab, name: name.into(), gives: vec![] }] }], ..RemoteWorkspace::default() };
+    let shop = |name: &str| RemoteWorkspace { projects: vec![RemoteProject { id: "p1".into(), name: "shop".into(), folder: Some(folder.clone()), color: None, tabs: vec![RemoteTab { session_id: pc.tab, name: name.into(), gives: vec![], critic: None }] }], ..RemoteWorkspace::default() };
     let (first, renamed) = (shop("Checkout"), shop("Checkout form"));
     pc.c.send(&ClientMsg::Workspace(first)).await;
     pc.c.send(&ClientMsg::List).await;
@@ -272,7 +272,7 @@ async fn a_phone_finds_the_desktops_tabs_starts_one_and_closes_it() {
 async fn what_a_phone_does_is_recorded_and_never_what_it_typed() {
     use kaava_ipc::{PhoneDevice, RemoteAct, RemoteProject, RemoteTab, RemoteWorkspace};
     let mut pc = pc().await;
-    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec![] }];
+    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec![], critic: None }];
     pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }], ..RemoteWorkspace::default() })).await;
     let mut p = Phone::new(&pc).await;
     p.c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
@@ -316,7 +316,7 @@ async fn a_phones_task_is_checked_then_opened_by_the_desktop() {
     p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
     assert_eq!(answer(&mut p, give("w", pc.tab, "codex", "Add tests")).await, ("w".into(), None, Some(RemoteRefusal::NoWindow)));
 
-    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec!["codex".into()] }];
+    let tabs = vec![RemoteTab { session_id: pc.tab, name: "server".into(), gives: vec!["codex".into()], critic: None }];
     pc.c.send(&ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }], ..RemoteWorkspace::default() })).await;
     pc.c.send(&ClientMsg::List).await;
     pc.c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
@@ -362,6 +362,79 @@ async fn a_phones_task_is_checked_then_opened_by_the_desktop() {
     assert_eq!(answer(&mut p, give("off", pc.tab, "codex", "Add tests")).await.2, Some(RemoteRefusal::Off));
 }
 
+/// "Build, then critique" from a phone reaches the desktop once, with its answer and its own reason
+/// passed back; the end is told in the desktop's words without a folder; Stop names the one it stops.
+/// Nothing of it is a phone's to say itself, and with Remote off nothing reaches the desktop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_critique_from_a_phone_is_the_desktops_to_begin_and_begins_once() {
+    use kaava_ipc::{DuoKind, PhoneDevice, RemoteAct, RemoteDuo, RemoteProject, RemoteTab, RemoteWorkspace};
+    let mut pc = pc().await;
+    let me = |id: &str| ClientMsg::RemoteDevice { device: PhoneDevice { id: id.into(), name: "iPhone".into() } };
+    let start = |id: &str, tab: SessionId, text: &str| ClientMsg::DuoStart { id: id.into(), session_id: tab, with: None, kind: DuoKind::Critique, text: text.into() };
+    async fn answer(p: &mut Phone) -> (String, Option<RemoteRefusal>, Option<String>) {
+        let ServerMsg::DuoStarted { id, refused, why } = p.expect("an answer", |m| matches!(m, ServerMsg::DuoStarted { .. })).await else { unreachable!() };
+        (id, refused, why)
+    }
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&me("a")).await;
+    p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
+    p.c.send(&start("w", pc.tab, "x")).await;
+    assert_eq!(answer(&mut p).await, ("w".into(), Some(RemoteRefusal::NoWindow), None));
+
+    let tab = pc.tab;
+    let window = |duos| {
+        let tabs = vec![RemoteTab { session_id: tab, name: "server".into(), gives: vec![], critic: Some("codex".into()) }];
+        ClientMsg::Workspace(RemoteWorkspace { projects: vec![RemoteProject { id: "p".into(), name: "shop".into(), folder: None, color: None, tabs }], duo: true, duos, ..RemoteWorkspace::default() })
+    };
+    pc.c.send(&window(vec![])).await;
+    pc.c.send(&ClientMsg::List).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+    for (m, want) in [(start("b1", tab, " "), RemoteRefusal::Bad), (start("b2", tab, "a\u{1b}[2J"), RemoteRefusal::Bad), (start("b3", 9999, "x"), RemoteRefusal::NoSession)] {
+        p.c.send(&m).await;
+        assert_eq!(answer(&mut p).await.1, Some(want));
+    }
+    p.c.send(&ClientMsg::DuoTaken { ask: 1, why: None }).await;
+    p.expect("not for a phone", |m| matches!(m, ServerMsg::Error { .. })).await;
+
+    // The connection drops after asking; the same phone asks again on a new one.
+    p.c.send(&start("d1", tab, "Add a very-secret limit")).await;
+    let ServerMsg::DuoAsked { ask, session_id, with, kind, text } = pc.c.expect(|m| matches!(m, ServerMsg::DuoAsked { .. })).await else { unreachable!() };
+    assert_eq!((session_id, with, kind, text.as_str()), (tab, None, DuoKind::Critique, "Add a very-secret limit"), "the first the desktop is asked");
+    drop(p);
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&me("a")).await;
+    p.expect("let in", |m| matches!(m, ServerMsg::RemoteUnlocked { .. })).await;
+    p.c.send(&start("d1", tab, "Add a very-secret limit")).await;
+    p.c.send(&ClientMsg::WatchWorkspace).await;
+    p.expect("the workspace", |m| matches!(m, ServerMsg::Workspace(w) if w.duo && w.open && w.projects[0].tabs[0].critic.as_deref() == Some("codex"))).await;
+    pc.c.send(&ClientMsg::DuoTaken { ask, why: None }).await;
+    assert_eq!(answer(&mut p).await, ("d1".into(), None, None));
+    let asked_again = std::cell::Cell::new(false);
+    let did = pc.c.expect(|m| { asked_again.set(asked_again.get() || matches!(m, ServerMsg::DuoAsked { .. })); matches!(m, ServerMsg::RemoteDid(_)) }).await;
+    assert!(!asked_again.get(), "asked twice, begun once");
+    let ServerMsg::RemoteDid(d) = did else { unreachable!() };
+    assert_eq!((d.act, d.phone.as_str(), d.tab.as_str()), (RemoteAct::Started, "iPhone", "a critique in server"));
+
+    p.c.send(&ClientMsg::DuoStop { run: 7 }).await;
+    // The next the desktop hears of this: the Stop, so the second ask never reached it.
+    let ServerMsg::DuoStopAsked { run } = pc.c.expect(|m| { assert!(!matches!(m, ServerMsg::DuoAsked { .. })); matches!(m, ServerMsg::DuoStopAsked { .. }) }).await else { unreachable!() };
+    assert_eq!(run, 7);
+    pc.c.send(&window(vec![RemoteDuo { run: 7, tabs: vec![tab], on: false, words: "Stopped".into(), more: Some("C:\\work\\shop is gone".into()), at: Some(1) }])).await;
+    p.expect("the end", |m| matches!(m, ServerMsg::Workspace(w) if w.duos.len() == 1 && w.duos[0].words == "Stopped" && w.duos[0].more.is_none())).await;
+
+    // The desktop's own refusal, in its words.
+    p.c.send(&start("d2", tab, "Another")).await;
+    let ServerMsg::DuoAsked { ask, .. } = pc.c.expect(|m| matches!(m, ServerMsg::DuoAsked { .. })).await else { unreachable!() };
+    pc.c.send(&ClientMsg::DuoTaken { ask, why: Some("Claude is still working. Start this once it is done.".into()) }).await;
+    assert_eq!(answer(&mut p).await, ("d2".into(), Some(RemoteRefusal::Failed), Some("Claude is still working. Start this once it is done.".into())));
+
+    pc.manager.set_phone_remote(false);
+    p.c.send(&start("off", tab, "x")).await;
+    assert_eq!(answer(&mut p).await.1, Some(RemoteRefusal::Off));
+    p.c.send(&ClientMsg::DuoStop { run: 7 }).await;
+    p.expect("off", |m| matches!(m, ServerMsg::RemoteOff)).await;
+}
+
 /// With a PIN set, a phone is answered nothing but that it is locked, reads included, until it says
 /// the PIN; back within five minutes it is not asked. The desktop is told which phones are there.
 #[tokio::test(flavor = "multi_thread")]
@@ -390,7 +463,7 @@ async fn a_locked_phone_sees_and_types_nothing() {
     q.c.send(&typing).await;
     q.c.send(&device("b")).await;
     q.expect("the first word: locked", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
-    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::TaskSee { task: 1 }, ClientMsg::TaskGive { id: "t".into(), session_id: pc.tab, agent: "codex".into(), text: "never".into() }, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
+    for m in [ClientMsg::List, ClientMsg::WatchSignals, ClientMsg::WatchWorkspace, ClientMsg::ViewOpen { session_id: pc.tab, lines: 10 }, typing, ClientMsg::TaskSee { task: 1 }, ClientMsg::TaskGive { id: "t".into(), session_id: pc.tab, agent: "codex".into(), text: "never".into() }, ClientMsg::DuoStart { id: "d".into(), session_id: pc.tab, with: None, kind: kaava_ipc::DuoKind::Critique, text: "never".into() }, ClientMsg::DuoStop { run: 1 }, ClientMsg::RemoteClose { session_id: pc.tab }, ClientMsg::RemotePin { pin: None }] {
         q.c.send(&m).await;
         q.expect("locked still", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 5 }) { true } else { panic!("{m:?}") }).await;
     }

@@ -48,6 +48,7 @@ pub mod phone_push;
 pub mod remote;
 pub mod view;
 pub mod desk;
+pub mod duo;
 // The planning files a project already has (planning presets for an existing project).
 pub mod plan_survey;
 pub mod plan_find;
