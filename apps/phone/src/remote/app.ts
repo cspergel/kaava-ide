@@ -987,9 +987,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       const waits = c.live && shown.some((x) => c.chats.get(x.id) === undefined && c.answers.get(x.id) === undefined);
       const name = here()?.name ?? 'this project';
       const kind = side();
-      const cards = waits ? [] : [...duoCards(shown), ...taskCards(shown)];
+      const duos = waits ? [] : duoCards(shown);
+      const cards = waits ? [] : [...duos, ...taskCards(shown)];
       fill(el, `f${t?.id}/${name}/${waits}/${c.live}/${kind}/${cards.map((x) => x.key).join()}`, () => [
-        h('div.hint', null,
+        duos.length > 0 ? null : h('div.hint', null,
           h('p', null, waits ? 'Loading…' : `Say what you want done in ${name}.`),
           !t && kind !== null && kind !== 'both' ? btn(`Start ${PROGRAM[kind]}`, () => start(here()!.id, kind), '.gold', !c.live || !here()?.id) : null),
         ...cards.map((x) => x.make()),
