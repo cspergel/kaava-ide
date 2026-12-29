@@ -17,7 +17,7 @@ describe('what the PC tells of two agents on one thing', () => {
     expect(duoLine(duo({ words: '2 problems found, 1 fixed', more: 'Claude says why.' }), true)).toBe('2 problems found, 1 fixed. Claude says why.');
     expect(duoLine(duo({ words: "It did not begin. Codex can't be opened.", more: 'Try later.' }), true)).toBe("It did not begin. Codex can't be opened. Try later.");
     expect(duoLine(duo({ on: true, words: 'Claude builds' }), true)).toBe('Claude builds');
-    expect(duoLine(duo({ on: true, words: 'Claude builds' }), false)).toBe('Claude builds. It goes on once Kaava is open on the PC.');
+    expect(duoLine(duo({ on: true, words: 'Claude builds' }), false)).toBe("Claude builds. Kaava's window is closed on the PC, so it goes no further.");
     expect(duoLine(duo({ words: 'Codex found no problem' }), false)).toBe('Codex found no problem');
   });
 

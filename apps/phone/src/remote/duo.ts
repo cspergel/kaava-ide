@@ -24,8 +24,8 @@ export const duos = (v: unknown): Duo[] =>
     d && num(d.run) && words(d.words) ? { run: d.run, tabs: Array.isArray(d.tabs) ? d.tabs.filter(num) : [], on: d.on === true, words: words(d.words), more: words(d.more), at: num(d.at) ? d.at : null } : [],
   );
 
-/** Its line in the conversation. With the PC's window closed nothing takes it further, so it isn't said to go on. */
-export const duoLine = (d: Duo, windowOpen: boolean): string => (d.on && !windowOpen ? `${d.words}. It goes on once Kaava is open on the PC.` : [d.words, d.more].filter(Boolean).join('. ').replace(/([.?!])\. /g, '$1 '));
+/** Its line in the conversation. With the PC's window closed nothing takes it further, so that is said. */
+export const duoLine = (d: Duo, windowOpen: boolean): string => (d.on && !windowOpen ? `${d.words}. Kaava's window is closed on the PC, so it goes no further.` : [d.words, d.more].filter(Boolean).join('. ').replace(/([.?!])\. /g, '$1 '));
 
 export const DUO: Record<DuoKind, { name: string; ask: string }> = {
   critique: { name: 'Build, then critique', ask: 'What should be built?' },

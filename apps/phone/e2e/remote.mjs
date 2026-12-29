@@ -730,7 +730,7 @@ async function main() {
   check('l_the_pcs_record_has_it_without_its_words', begun.tab === 'a critique in Pricing page' && !JSON.stringify(begun).includes('yearly'), JSON.stringify(begun));
   // The window closes: it is not said to go on, and nothing can be started.
   pc.close();
-  check('l_a_closed_window_is_said_in_its_line', (await until('it said', `document.querySelector('.bit.duo')?.innerText.includes('once Kaava is open on the PC') && !document.querySelector('.bit.duo button')`)), await duoNow());
+  check('l_a_closed_window_is_said_in_its_line', (await until('it said', `document.querySelector('.bit.duo')?.innerText.includes('so it goes no further') && !document.querySelector('.bit.duo button')`)), await duoNow());
   await tap('.add');
   const shutLines = await ev(`return [...document.querySelectorAll('.sheet .o')].slice(0, 2).map((e) => [e.disabled, e.innerText.includes('Kaava must be open on the PC')].join()).join(' ')`);
   check('l_and_in_both_lines', shutLines === 'true,true true,true', shutLines);
