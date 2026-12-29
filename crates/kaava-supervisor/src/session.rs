@@ -2682,11 +2682,12 @@ impl LinkHub {
         if !self.codex_shells.lock().unwrap().insert(id) {
             return;
         }
+        // The shell may have moved since the tab opened: the running Codex knows its own folder. Looked for
+        // first (it takes a while): said to be pending, the tab is followed at once.
+        let codex = shell.and_then(crate::agents::codex::typed::running);
         self.set(id, AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None });
         self.codex_homes.lock().unwrap().insert(id, home.to_path_buf());
         if let Some(linker) = self.linker(&crate::agents::codex::adapter::CODEX) {
-            // The shell may have moved since the tab opened: the running Codex knows its own folder.
-            let codex = shell.and_then(crate::agents::codex::typed::running);
             let cwd = codex.as_ref().and_then(|c| c.cwd.clone()).or(cwd);
             // Its own start where it is known: a session made before it, a moment ago, is another's.
             let ago = codex.as_ref().map_or(CODEX_SHELL_SLACK, |c| Duration::from_millis(crate::agents::clock::now_ms().saturating_sub(c.since())));

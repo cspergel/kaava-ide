@@ -47,6 +47,8 @@ struct State {
     torn: Vec<(PathBuf, Instant)>,
     retried: HashSet<PathBuf>,
     changed: bool,
+    /// What following a tab changed, to be reported by the thread.
+    told: Vec<(SessionId, Change)>,
     started: bool,
     stop: bool,
     /// First lines read, and folders listed (tests' counters, P3).
@@ -71,7 +73,8 @@ impl CodexWatch {
     pub fn follow(self: &Arc<Self>, tab: &TabProcess, home: &Path, known: Option<(String, Option<String>)>) {
         let spawned_ms = crate::agents::clock::now_ms().saturating_sub(tab.spawned.elapsed().as_millis() as u64);
         let mut st = self.state.lock().unwrap();
-        st.matcher.track(tab.id, tab.cwd.as_deref().unwrap_or_default(), spawned_ms, tab.spawned, known);
+        let told = st.matcher.track(tab.id, tab.cwd.as_deref().unwrap_or_default(), spawned_ms, tab.spawned, known);
+        st.told.extend(told);
         st.roots.insert(tab.id, home.join(rollout::SESSIONS));
         st.changed = true;
         if !st.started {
@@ -139,7 +142,7 @@ impl CodexWatch {
             }
             let polled = roots.iter().any(|r| !st.watches.contains_key(r));
             let changed = std::mem::take(&mut st.changed);
-            let mut reports = Vec::new();
+            let mut reports = std::mem::take(&mut st.told);
             if changed {
                 let since = st.matcher.earliest_ms().unwrap_or(0).saturating_sub(SLACK_MS);
                 for r in &roots {

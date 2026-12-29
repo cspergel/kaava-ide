@@ -1212,6 +1212,7 @@ pub fn remove(data: &Path, copy: &str, lose: bool, busy: impl FnOnce() -> Vec<(S
         }
         let i = ignored_in(&c);
         if !i.files.is_empty() {
+            // The desktop app knows this refusal by its first words: "it holds files Git ignores".
             return lost(format!("it holds files Git ignores, which are not brought in: {}", some(&i.files, i.more)));
         }
         if i.unknown {

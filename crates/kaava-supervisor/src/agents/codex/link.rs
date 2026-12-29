@@ -15,6 +15,8 @@
 //! - **A new rollout in a folder with no pending tab** (`/new` in a running Codex, K5): the folder's
 //!   one Codex tab, linked, relinks to it; with two or more there, every linked one that could have
 //!   made it is unlinked, since which did can't be told (K6).
+//!   If it was a tab's that was not followed yet (a Codex typed in a shell is, only once its process
+//!   is found), that tab takes it when it is, and the others get back what they had.
 //! - **Not linked** once pending [`NOT_LINKED_AFTER`] at its prompt (K10). Codex makes its rollout
 //!   only once the session has something to keep, so a tab sat at its prompt has none yet: a
 //!   rollout that comes later still links it.
@@ -68,17 +70,44 @@ impl Tab {
 #[derive(Debug, Default)]
 pub struct Matcher {
     tabs: BTreeMap<SessionId, Tab>,
+    /// The last rollout taken for a running Codex's `/new`, and what each tab it changed was before.
+    last_new: Option<(Meta, Vec<(SessionId, State)>)>,
 }
 
 impl Matcher {
     /// Follows tab `id`, started in folder `cwd` at `spawned_ms` (Unix ms; `started` the same
     /// moment on the monotonic clock); `known`: the conversation a Resume is linked to from the start.
-    pub fn track(&mut self, id: SessionId, cwd: &str, spawned_ms: u64, started: Instant, known: Option<(String, Option<String>)>) {
+    /// Returns what changes: a rollout taken for another tab's `/new` may be this one's.
+    pub fn track(&mut self, id: SessionId, cwd: &str, spawned_ms: u64, started: Instant, known: Option<(String, Option<String>)>) -> Vec<(SessionId, Change)> {
         let state = match known {
             Some((id, cwd)) => State::Linked { id, cwd },
             None => State::Pending,
         };
+        let fresh = state == State::Pending;
         self.tabs.insert(id, Tab { folder: fold_dir(cwd), spawned_ms, state, check_at: started + NOT_LINKED_AFTER });
+        match self.last_new.take_if(|(m, was)| fresh && fold_dir(&m.cwd) == fold_dir(cwd) && spawned_ms <= m.at_ms && !was.iter().any(|(w, _)| *w == id)) {
+            Some((m, was)) => self.give_back(id, m, was),
+            None => Vec::new(),
+        }
+    }
+
+    /// Rollout `m`, taken for a `/new` of the tabs in `was`, is tab `id`'s own.
+    fn give_back(&mut self, id: SessionId, m: Meta, was: Vec<(SessionId, State)>) -> Vec<(SessionId, Change)> {
+        let mut out = Vec::new();
+        for (other, before) in was {
+            let Some(t) = self.tabs.get_mut(&other) else { continue };
+            let untouched = match &t.state {
+                State::Linked { id, .. } => *id == m.id,
+                s => *s == State::NotLinked { open: false },
+            };
+            if let (true, State::Linked { id, cwd }) = (untouched, &before) {
+                out.push((other, Change::Linked { id: id.clone(), cwd: cwd.clone(), new_conversation: false }));
+                t.state = before;
+            }
+        }
+        self.tabs.get_mut(&id).expect("just tracked").state = State::Linked { id: m.id.clone(), cwd: Some(m.cwd.clone()) };
+        out.push((id, Change::Linked { id: m.id, cwd: Some(m.cwd), new_conversation: true }));
+        out
     }
 
     pub fn untrack(&mut self, id: SessionId) {
@@ -126,6 +155,7 @@ impl Matcher {
         // No tab waits for it: a running Codex's `/new` (K5, K6).
         let here: Vec<SessionId> = self.tabs.iter().filter(|(_, t)| t.folder == folder).map(|(id, _)| *id).collect();
         let made: Vec<SessionId> = here.iter().copied().filter(|id| self.tabs[id].spawned_ms <= m.at_ms && matches!(self.tabs[id].state, State::Linked { .. })).collect();
+        self.last_new = Some((m.clone(), made.iter().map(|id| (*id, self.tabs[id].state.clone())).collect()));
         match (here.len(), made.as_slice()) {
             (1, [only]) => {
                 self.tabs.get_mut(only).unwrap().state = State::Linked { id: m.id.clone(), cwd: Some(m.cwd.clone()) };
@@ -181,5 +211,37 @@ mod tests {
         assert_eq!(m.deadline(), Some(now + NOT_LINKED_AFTER));
         m.track(2, r"C:\w", 1000, now, Some(("c".into(), None)));
         assert_eq!(m.state(2), Some(&State::Linked { id: "c".into(), cwd: None }));
+    }
+
+    /// Found 2026-12-29, must fail: `codex "do this"` typed in a shell made its rollout before the shell was
+    /// followed; the folder's other Codex tab was given it, and the shell was never linked.
+    #[test]
+    fn a_rollout_read_before_its_own_tab_is_followed_goes_to_that_tab() {
+        let now = Instant::now();
+        let meta = |id: &str, at_ms| Meta { id: id.into(), cwd: r"C:\w".into(), at_ms, interactive: true, ..Default::default() };
+        let linked = |id: &str| State::Linked { id: id.into(), cwd: Some(r"C:\w".into()) };
+        for others in [1, 2] {
+            let mut m = Matcher::default();
+            for t in 1..=others {
+                assert_eq!(m.track(t, r"C:\w", 1000, now, Some((format!("c{t}"), Some(r"C:\w".into())))), []);
+            }
+            m.rollout(&meta("mine", 5000));
+            let told = m.track(9, r"C:\w", 4900, now, None);
+            assert_eq!(told.len() as u32, others + 1);
+            assert_eq!(m.state(9), Some(&linked("mine")));
+            for t in 1..=others {
+                assert_eq!(m.state(t), Some(&linked(&format!("c{t}"))), "it has its own again");
+            }
+            // Once only.
+            assert_eq!(m.track(10, r"C:\w", 4900, now, None), []);
+        }
+        // One started after the rollout, or in another folder: it was the other's `/new`.
+        for (cwd, at) in [(r"C:\w", 5001), (r"C:\x", 4900)] {
+            let mut m = Matcher::default();
+            m.track(1, r"C:\w", 1000, now, Some(("c1".into(), None)));
+            m.rollout(&meta("new", 5000));
+            assert_eq!(m.track(9, cwd, at, now, None), []);
+            assert_eq!((m.state(1), m.state(9)), (Some(&linked("new")), Some(&State::Pending)));
+        }
     }
 }

@@ -33,7 +33,7 @@ pub const SESSIONS: &str = "sessions";
 pub const FIRST_LINE_MAX: usize = 4 << 20;
 
 /// What a rollout's `session_meta` says, as far as the linker reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Meta {
     /// The thread id: what `codex resume <id>` takes.
     pub id: String,
