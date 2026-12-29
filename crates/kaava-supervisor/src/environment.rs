@@ -251,7 +251,8 @@ pub fn validate(p: &kaava_ipc::Profile, key_exists: &dyn Fn(i64) -> bool) -> Res
     if name.is_empty() || name.len() > limits::MAX_NAME_BYTES || name.chars().any(char::is_control) {
         return Err((R::BadName, "a profile needs a name of 1 to 128 characters".into()));
     }
-    if !matches!(p.agent.as_str(), "claude" | "codex" | "qwen" | "opencode" | "shell") {
+    // An agent with an adapter, one of the templates' others, or any tab.
+    if crate::agents::adapter(&p.agent).is_none() && !matches!(p.agent.as_str(), "qwen" | "opencode" | "shell") {
         return Err((R::BadName, format!("unknown agent {:?}", p.agent)));
     }
     // A shell profile's command, folder, icon and colour (kaava_ipc::shell): a shell profile's only.

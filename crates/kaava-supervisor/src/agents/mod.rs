@@ -5,9 +5,8 @@
 //!
 //! **The adapter seam** (`docs/plans/2026-11-27-agent-adapters-and-profiles.md`, §2.2, Part A):
 //! everything agent-specific sits behind one [`Adapter`] per agent CLI, in a static registry
-//! ([`ADAPTERS`]). Claude Code is the first ([`claude::adapter::CLAUDE`]) and, for now, the only
-//! one. A session no adapter knows (a shell) gets no phase rule, no link, no Spy: the neutral
-//! states only (AP4, "honest only"). An adapter is a static: one no live tab uses costs nothing
+//! ([`ADAPTERS`]): Claude Code ([`claude::adapter::CLAUDE`]) and Codex CLI. A session no adapter
+//! knows (a shell) gets no phase rule, no link, no Spy: the neutral states only (AP4, "honest only"). An adapter is a static: one no live tab uses costs nothing
 //! beyond it.
 //!
 //! [`WorktreeHome`] is the binders' piece of the same seam (the binders plan, PB12).
@@ -15,12 +14,18 @@
 pub mod claude;
 // OpenAI's Codex CLI, the second adapter (the adapters plan, Part C).
 pub mod codex;
+// The call such an agent runs now, for the agents card and the phone.
+pub mod calls;
 // Any Agent Client Protocol agent, as a Kaava-drawn conversation (docs/plans/2026-11-29-acp-adapter.md).
 pub mod acp;
 // Claude's RFC 3339 timestamps, and the clock the radar, the usage and the plans read (neutral).
 pub mod clock;
 // A tab's link to its conversation: the neutral linker (the adapters plan, Task A3).
 pub mod link;
+// The linker of an agent with no pid file, over its folder of sessions.
+pub mod new_sessions;
+// An agent typed at a shell's prompt, found by its process.
+pub mod typed;
 // The neutral records and tailer, and a transcript's tail window (the adapters plan, Task A2).
 pub mod record;
 pub mod tail;
@@ -48,6 +53,8 @@ pub enum Phase {
 pub enum UsageKind {
     /// None read.
     None,
+    /// Its plan's limits, as each turn records them in its rollout: Codex's (`usage::codex`).
+    CodexLimits,
     /// Tokens from the transcript (est.), and the opt-in status-line samples (exact): Claude's.
     TranscriptAndStatusline,
 }
@@ -149,6 +156,31 @@ pub trait Adapter: Send + Sync + 'static {
         let _ = ask;
         None
     }
+    /// Its program's file name: what it is looked for by under a shell it was typed in, and what tells
+    /// a hook it ran from Claude's (`crate::hook_hub`). `None`: neither.
+    fn process(&self) -> Option<&'static str> {
+        None
+    }
+    /// It, running under shell process `(pid, start)` (typed at its prompt), if it does.
+    fn running(&self, shell: (u32, u64)) -> Option<typed::Running> {
+        typed::running(shell, self.process()?, typed::Which::Newest)
+    }
+    /// Whether a plain shell's `title` may be its own: for an agent that does not say itself that it runs
+    /// ([`kaava_ipc::AgentReport`]). Its process is then looked for: a title alone is never taken for it.
+    fn titled(&self, title: &str) -> bool {
+        let _ = title;
+        false
+    }
+    /// Which conversation a command typed in a shell goes on with, from its arguments `args`; `None`: a new
+    /// one, linked as a new tab's is.
+    fn resumes(&self, args: &[String]) -> Option<typed::Resumes> {
+        let _ = args;
+        None
+    }
+    /// How its transcript is read as a conversation ([`talk`], [`step`]); `None`: it is not.
+    fn talk(&self) -> Option<talk::Kind> {
+        None
+    }
 }
 
 /// `ask` as an agent's first message on its command line. A single word could be read as one of its
@@ -246,7 +278,7 @@ pub fn wire_list() -> Vec<kaava_ipc::AgentInfo> {
             kaava_ipc::AgentInfo {
                 id: a.id().into(),
                 label: a.label().into(),
-                caps: kaava_ipc::AgentCaps { link: c.link, transcript: c.transcript, children: c.children, composer: c.composer, isolate: c.isolate, resume: c.resume, fork: c.fork },
+                caps: kaava_ipc::AgentCaps { link: c.link, transcript: c.transcript, children: c.children, composer: c.composer, isolate: c.isolate, resume: c.resume, fork: c.fork, review: a.review_args("?").is_some(), task: a.task_args("?").is_some() },
                 installed: env.as_ref().is_some_and(|e| a.resolve(e).is_ok()),
                 kind: None,
                 found: None,
@@ -275,6 +307,19 @@ pub fn reported(info: &kaava_ipc::SessionInfo, facts: &Facts) -> Option<&'static
     }
     let a = adapter(&facts.agent.as_ref()?.app)?;
     (a.program() == Program::Shell).then_some(a)
+}
+
+/// What is said for agent `a`, found by its process in a shell whose title is `title`
+/// ([`kaava_ipc::AGENT_SEEN`]): its state as its title says it, `unknown` where that says nothing.
+pub fn seen_report(a: &dyn Adapter, title: Option<&str>) -> kaava_ipc::AgentReport {
+    let facts = Facts { title: title.map(str::to_owned), ..Facts::default() };
+    let state = match a.phase(&facts) {
+        Some(Phase::Working) => "working",
+        Some(Phase::NeedsYou) => "blocked",
+        Some(Phase::Idle) => "idle",
+        None => "unknown",
+    };
+    kaava_ipc::AgentReport { app: a.id().into(), state: state.into(), kind: Some(kaava_ipc::AGENT_SEEN.into()) }
 }
 
 /// A session's phase by its adapter's rule: `None` for a session no adapter knows (a shell): no

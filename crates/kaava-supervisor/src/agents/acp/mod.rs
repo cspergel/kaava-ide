@@ -144,7 +144,7 @@ pub fn wire_rows(env: Option<&EnvVars>) -> Vec<kaava_ipc::AgentInfo> {
             kaava_ipc::AgentInfo {
                 id: a.0.id.into(),
                 label: a.0.label.into(),
-                caps: kaava_ipc::AgentCaps { link: CAPS.link, transcript: CAPS.transcript, children: CAPS.children, composer: CAPS.composer, isolate: CAPS.isolate, resume: CAPS.resume, fork: CAPS.fork },
+                caps: kaava_ipc::AgentCaps { link: CAPS.link, transcript: CAPS.transcript, children: CAPS.children, composer: CAPS.composer, isolate: CAPS.isolate, resume: CAPS.resume, fork: CAPS.fork, review: false, task: false },
                 installed: found != kaava_ipc::acp::AcpFound::None,
                 kind: Some(kaava_ipc::acp::AgentKind::Acp),
                 found: Some(found),

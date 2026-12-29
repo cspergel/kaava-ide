@@ -63,7 +63,7 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_from: Option<Box<crate::phone_start::StartedFrom>>,
     /// The agent CLI its tab runs, when it is not Claude Code ([`crate::FEATURE_AGENTS`]):
-    /// `"codex"`, with `program` then `shell` (AP14: an old client sees a shell). Absent: Claude
+    /// `"codex"` or `"grok"`, with `program` then `shell` (AP14: an old client sees a shell). Absent: Claude
     /// (`program: claude`), or a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -1483,6 +1483,10 @@ pub struct Progress {
 /// `working`, `blocked` (it waits for the user: `kind` says why, `permission` for an approval),
 /// `done` (a turn ended) or `idle` (at its prompt); `state=clear` (it left, or a block ended) is no
 /// report at all. Each value is ASCII, at most 32 bytes; a report without `app` is ignored.
+///
+/// `kind` [`AGENT_SEEN`]: not the program's own word. It said nothing of itself (Grok does so only where
+/// its settings or the terminal ask for it); Kaava found its process in the shell, and `state` is what its
+/// title says, or `unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentReport {
     pub app: String,
@@ -1490,6 +1494,9 @@ pub struct AgentReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
+
+/// An [`AgentReport`]'s `kind` for an agent Kaava found by its process, not by its own report.
+pub const AGENT_SEEN: &str = "seen";
 
 fn is_false(b: &bool) -> bool {
     !*b

@@ -1,13 +1,13 @@
-//! Codex's Spy (2026-12-20, the adapters plan, Task C3 cut to the agents card's line): for each
-//! linked Codex tab, its rollout read as it grows, read-only, by the neutral tailer and Codex's own
-//! records ([`super::records`]), and the call it runs now told as a [`SpyState`] (its lead's `tool`
-//! and `tools`; Codex has no children Kaava reads).
+//! The call an agent that is not Claude runs now (2026-12-20, the adapters plan, Task C3 cut to the agents
+//! card's line): for each linked tab of one, its transcript read as it grows, read-only, by the neutral
+//! tailer and its adapter's own records ([`super::Adapter::records`]), and told as a [`SpyState`] (its
+//! lead's `tool` and `tools`; no children of theirs are read).
 //!
-//! - **What is read:** only the linked conversation's rollout (`rollout::find`), from where the last
-//!   read stopped. Never its first read's whole history again: the first read of a tab's rollout
+//! - **What is read:** only the linked conversation's transcript ([`super::Adapter::transcript`]), from where the last
+//!   read stopped. Never its first read's whole history again: the first read of a tab's transcript
 //!   counts its calls and keeps only one still open.
-//! - **When:** one thread for every Codex tab. It sleeps while none works; while one works or waits
-//!   for its user (its own report, OSC 7501: [`CodexSpy::phase`]), it looks at that rollout's size
+//! - **When:** one thread for every such tab. It sleeps while none works; while one works or waits
+//!   for its user (its phase: [`CallSpy::phase`]), it looks at that transcript's size
 //!   every [`EVERY`] and reads only when it grew. A turn's end reads once more, then nothing runs.
 //! - **Told:** through `publish`, only on a change (the call now, or the count).
 
@@ -21,20 +21,22 @@ use std::{
 use kaava_ipc::{SessionId, SpyState, ToolNow};
 
 use crate::agents::{
+    Adapter,
     record::Event,
     tail::{Look, Tail},
 };
 
-/// How often a working tab's rollout is looked at.
+/// How often a working tab's transcript is looked at.
 pub const EVERY: Duration = Duration::from_secs(1);
 
 /// Where a tab's state goes (the Spy's hub, to every `watch_spy` connection).
 pub type Publish = Box<dyn Fn(SessionId, SpyState) + Send + Sync>;
 
 struct Tab {
+    agent: &'static dyn Adapter,
     home: PathBuf,
     conv: String,
-    /// Its rollout, once found.
+    /// Its transcript, once found.
     tail: Option<Tail>,
     /// Calls made and not answered yet, in order (call id, what it is).
     open: Vec<(String, ToolNow)>,
@@ -55,33 +57,33 @@ struct State {
     halted: bool,
 }
 
-pub struct CodexSpy {
+pub struct CallSpy {
     state: Mutex<State>,
     wake: Condvar,
     publish: Publish,
 }
 
-impl CodexSpy {
+impl CallSpy {
     pub fn new(publish: Publish) -> Arc<Self> {
         let spy = Arc::new(Self { state: Mutex::new(State::default()), wake: Condvar::new(), publish });
         let me = Arc::downgrade(&spy);
-        let _ = std::thread::Builder::new().name("codex-spy".into()).spawn(move || run(&me));
+        let _ = std::thread::Builder::new().name("agent-calls".into()).spawn(move || run(&me));
         spy
     }
 
-    /// Tab `id` is linked to Codex conversation `conv` of home `home`: followed from now on (a new
-    /// conversation, `/new`: from its own rollout).
-    pub fn linked(&self, id: SessionId, home: &Path, conv: &str) {
+    /// Tab `id` is linked to `agent`'s conversation `conv` of home `home`: followed from now on (a new
+    /// conversation, `/new`: from its own transcript).
+    pub fn linked(&self, id: SessionId, agent: &'static dyn Adapter, home: &Path, conv: &str) {
         let mut s = self.state.lock().unwrap();
         if s.tabs.get(&id).is_some_and(|t| t.conv == conv) {
             return;
         }
         let active = s.tabs.get(&id).is_some_and(|t| t.active);
-        s.tabs.insert(id, Tab { home: home.to_path_buf(), conv: conv.to_string(), tail: None, open: Vec::new(), tools: 0, active, owed: true, last: None });
+        s.tabs.insert(id, Tab { agent, home: home.to_path_buf(), conv: conv.to_string(), tail: None, open: Vec::new(), tools: 0, active, owed: true, last: None });
         self.wake.notify_all();
     }
 
-    /// Tab `id`'s phase, by Codex's own report: `busy` while it works or waits for its user.
+    /// Tab `id`'s phase, by its adapter's rule: `busy` while it works or waits for its user.
     pub fn phase(&self, id: SessionId, busy: bool) {
         let mut s = self.state.lock().unwrap();
         if let Some(t) = s.tabs.get_mut(&id) {
@@ -93,7 +95,7 @@ impl CodexSpy {
         }
     }
 
-    /// Tab `id`'s Codex ended (its process, or it left the shell): no call runs now; not followed.
+    /// Tab `id`'s agent ended (its process, or it left the shell): no call runs now; not followed.
     /// Told from the thread: the caller may hold the session map's lock.
     pub fn ended(&self, id: SessionId) {
         let mut s = self.state.lock().unwrap();
@@ -118,14 +120,14 @@ impl CodexSpy {
     }
 }
 
-impl Drop for CodexSpy {
+impl Drop for CallSpy {
     fn drop(&mut self) {
         self.state.get_mut().map(|s| s.halted = true).ok();
         self.wake.notify_all();
     }
 }
 
-fn run(me: &Weak<CodexSpy>) {
+fn run(me: &Weak<CallSpy>) {
     loop {
         let Some(spy) = me.upgrade() else { return };
         let mut s = spy.state.lock().unwrap();
@@ -155,12 +157,12 @@ fn run(me: &Weak<CodexSpy>) {
     }
 }
 
-/// Reads tab `t`'s rollout if it grew; its new state if that changed.
+/// Reads tab `t`'s transcript if it grew; its new state if that changed.
 fn read(t: &mut Tab) -> Option<SpyState> {
     t.owed = false;
     if t.tail.is_none() {
-        let path = super::rollout::find(&t.home, &t.conv)?;
-        t.tail = Some(Tail::with_parser(path, Box::new(super::records::CodexRecords::new())));
+        let path = t.agent.transcript(&t.home, &t.conv, None)?;
+        t.tail = Some(Tail::with_parser(path, t.agent.records(&t.conv)?));
     }
     let tail = t.tail.as_mut()?;
     let events = match tail.look() {
@@ -191,7 +193,7 @@ fn read(t: &mut Tab) -> Option<SpyState> {
 }
 
 /// Events into the open calls and the count. A call that an interrupt left unanswered stays open
-/// until the turn's end clears it ([`CodexSpy::phase`] owes a read; a call older than the newest
+/// until the turn's end clears it ([`CallSpy::phase`] owes a read; a call older than the newest
 /// answered one is done).
 fn apply(t: &mut Tab, events: &[Event]) {
     for e in events {
@@ -219,7 +221,7 @@ mod tests {
     use super::*;
 
     fn tab() -> Tab {
-        Tab { home: PathBuf::new(), conv: "c".into(), tail: None, open: Vec::new(), tools: 0, active: true, owed: false, last: None }
+        Tab { agent: &crate::agents::codex::adapter::CODEX, home: PathBuf::new(), conv: "c".into(), tail: None, open: Vec::new(), tools: 0, active: true, owed: false, last: None }
     }
 
     fn call(id: &str, cmd: &str) -> Event {
@@ -291,11 +293,11 @@ mod tests {
     fn a_tab_is_followed_from_its_link_until_its_end() {
         let told = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&told);
-        let spy = CodexSpy::new(Box::new(move |id, s| sink.lock().unwrap().push((id, s))));
+        let spy = CallSpy::new(Box::new(move |id, s| sink.lock().unwrap().push((id, s))));
         let dir = tempfile::tempdir().unwrap();
         spy.phase(7, true);
         assert_eq!(spy.tabs(), 0, "not linked: not followed");
-        spy.linked(7, dir.path(), "none-yet");
+        spy.linked(7, &crate::agents::codex::adapter::CODEX, dir.path(), "none-yet");
         spy.phase(7, true);
         assert_eq!(spy.tabs(), 1);
         spy.ended(7);
@@ -305,7 +307,7 @@ mod tests {
         let caller = std::thread::current().id();
         let on = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&on);
-        let spy2 = CodexSpy::new(Box::new(move |id, s: SpyState| sink.lock().unwrap().push((id, s.lead.tool.is_none(), std::thread::current().id()))));
+        let spy2 = CallSpy::new(Box::new(move |id, s: SpyState| sink.lock().unwrap().push((id, s.lead.tool.is_none(), std::thread::current().id()))));
         {
             let mut st = spy2.state.lock().unwrap();
             let mut busy = SpyState::default();

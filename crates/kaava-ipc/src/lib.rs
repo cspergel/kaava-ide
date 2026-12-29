@@ -85,6 +85,7 @@ pub use new_project::FEATURE_PROJECT_CREATE;
 pub use endpoint::Endpoint;
 pub use frame::{decode_output, encode_output};
 pub use messages::{
+    AGENT_SEEN,
     AgentLink, AgentReport, Brief, ClientMsg, GitBrief, FEATURE_AGENT_LINK, FEATURE_FOCUS, FEATURE_KITTY, LinkState, ResumeMode, ResumeRefusal, FEATURE_PAUSE, FEATURE_PERSIST, FEATURE_SIGNALS, FEATURE_SNAPSHOT, FEATURE_WORKTREE, FEATURE_HOOKS, FEATURE_SPAWN_REQ, FEATURE_SPAWN_KEY, FEATURE_LINKS_TOLD, MAX_SPAWN_KEY, PinRefusal, HookSignal, MAX_LAYOUT_BYTES, Program, Progress, RestoreMode, Restored, SaveTrouble, SavedScreen,
     ServerMsg, SessionId, SessionInfo, TabRecord, WindowPlacement, Worktree,
 };

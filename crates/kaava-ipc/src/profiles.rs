@@ -45,7 +45,7 @@ pub struct Profile {
     /// A UUID v4, stable; empty in a [`crate::ClientMsg::ProfileSave`] of a new one.
     pub id: String,
     pub name: String,
-    /// The agent it is for: `claude`, `codex`, `qwen`, `opencode`, or `shell` (any tab). Only
+    /// The agent it is for: `claude`, `codex`, `grok`, `qwen`, `opencode`, or `shell` (any tab). Only
     /// the precedence warnings and the templates read it: any tab may use any profile.
     pub agent: String,
     /// Variables set (replacing the user's own of that name, compared without case).

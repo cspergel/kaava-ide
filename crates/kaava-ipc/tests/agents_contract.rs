@@ -37,7 +37,7 @@ fn a_reviews_question_is_no_flag_and_fits_a_command_line() {
 }
 
 fn server(name: &str) -> ServerMsg {
-    let caps = |all: bool| AgentCaps { link: true, transcript: all, children: all, composer: all, isolate: all, resume: true, fork: true };
+    let caps = |all: bool| AgentCaps { link: true, transcript: all, children: all, composer: all, isolate: all, resume: true, fork: true, review: false, task: false };
     match name {
         "agents" => ServerMsg::Agents {
             list: vec![

@@ -1289,9 +1289,9 @@ fn signals_msg(id: SessionId, facts: &Facts, bell: bool) -> kaava_ipc::ServerMsg
     }
 }
 
-/// How long before its first report a Codex typed in a shell may have started (its session's
-/// start, which the linker matches against).
-pub const CODEX_SHELL_SLACK: Duration = Duration::from_secs(20);
+/// How long before it was first seen an agent typed in a shell may have started, when its process can't
+/// say (its session's start, which the linker matches against).
+pub const TYPED_SLACK: Duration = Duration::from_secs(20);
 
 /// Bytes of an output frame before its payload: the session id.
 pub const FRAME_HEADER: usize = size_of::<SessionId>();
@@ -1529,15 +1529,20 @@ struct Session {
     /// Its settled state has been Idle at least once (its agent at its prompt): before that, a
     /// dialog is part of its start (the composer's `prompt_seen`).
     prompt_seen: bool,
-    /// The phase Codex last said in this tab (started as Codex, or typed in it): a turn's end
-    /// reads Codex's limits again.
-    codex_phase: Option<timeline::capture::Phase>,
-    /// A plain shell tab's hub and Codex folder (its environment's), for a Codex typed at its
-    /// prompt: followed while Codex reports itself in it ([`kaava_ipc::AgentReport`]).
+    /// The phase this tab's agent, if it is not Claude, was last in (started as its tab, or typed in a
+    /// shell): a turn's end is read from it.
+    agent_phase: Option<timeline::capture::Phase>,
+    /// A plain shell tab's hub and each such agent's folder (its environment's), for one typed at its
+    /// prompt: followed while it reports itself in it ([`kaava_ipc::AgentReport`]), or is seen in it.
     shell_hub: Option<std::sync::Weak<LinkHub>>,
-    codex_home: Option<std::path::PathBuf>,
-    /// Codex reports itself in this shell tab now (and the hub was told).
-    codex_shell: bool,
+    typed_homes: Vec<(&'static dyn crate::agents::Adapter, std::path::PathBuf)>,
+    /// The agent in this shell tab now (and the hub was told).
+    typed: Option<&'static dyn crate::agents::Adapter>,
+    /// An agent that does not report itself, its process found in this shell tab: reported for it
+    /// ([`kaava_ipc::AGENT_SEEN`]) until it exits.
+    seen: Option<&'static dyn crate::agents::Adapter>,
+    /// Its title may be such an agent's: its process is being looked for, or waited on.
+    looking: bool,
     /// A plain shell tab's own process and its creation time.
     shell_process: Option<(u32, u64)>,
     /// A composer message waiting to be typed into it (MC3: one at most).
@@ -1626,10 +1631,12 @@ impl Session {
             hold: None,
             draft: Draft::default(),
             prompt_seen: false,
-            codex_phase: None,
+            agent_phase: None,
             shell_hub: None,
-            codex_home: None,
-            codex_shell: false,
+            typed_homes: Vec::new(),
+            typed: None,
+            seen: None,
+            looking: false,
             shell_process: None,
             held: None,
             redact: None,
@@ -1669,8 +1676,45 @@ impl Session {
 
     /// The scanner's signals after a delivered chunk: settled, sent when due.
     fn observe_signals(&mut self, now: Instant) {
-        self.settler.observe(self.vt.signals(), now);
+        let said = self.vt.signals();
+        match self.seen.filter(|_| said.agent.is_none()) {
+            Some(a) => {
+                let mut said = said.clone();
+                said.agent = Some(crate::agents::seen_report(a, said.title.as_deref()));
+                self.settler.observe(&said, now);
+            }
+            None => self.settler.observe(said, now),
+        }
         self.pump_signals(now);
+    }
+
+    /// A plain shell's settled `title` may be an agent's that does not report itself: its process is looked
+    /// for under the shell, off this thread, and if it is there, it is this tab's until it exits.
+    fn look_for_agent(&mut self, title: Option<&str>) {
+        if self.looking || self.typed.is_some() {
+            return;
+        }
+        let (Some(title), Some(shell), Some(hub)) = (title, self.shell_process, self.shell_hub.clone()) else { return };
+        let Some(&(agent, _)) = self.typed_homes.iter().find(|(a, _)| a.titled(title)) else { return };
+        let id = self.info.session_id;
+        self.looking = std::thread::Builder::new()
+            .name("agent-seen".into())
+            .spawn(move || {
+                let found = agent.running(shell);
+                let tell = |seen: Option<&'static dyn crate::agents::Adapter>, looking: bool| {
+                    let Some(map) = hub.upgrade().and_then(|h| h.sessions.upgrade()) else { return };
+                    if let Some(s) = map.lock().unwrap().get_mut(&id) {
+                        (s.seen, s.looking) = (seen, looking);
+                        s.observe_signals(Instant::now());
+                    }
+                };
+                if let Some(running) = found {
+                    tell(Some(agent), true);
+                    running.wait();
+                }
+                tell(None, false);
+            })
+            .is_ok();
     }
 
     /// Sends the session's signals if a message is due at `now`, and arms the timer for the next
@@ -1694,45 +1738,48 @@ impl Session {
         if let (Some(m), Some(saver)) = (&msg, self.saver.clone()) {
             saver.phase(self, &m.facts, now);
         }
-        // Codex typed in a plain shell: followed from its first report, let go at its last.
+        // An agent typed in a plain shell: followed from its first report, let go at its last.
         if let Some(m) = &msg
             && self.info.program == Program::Shell
             && self.info.agent.is_none()
         {
-            let now_codex = crate::agents::reported(&self.info, &m.facts).is_some_and(|a| a.id() == "codex");
-            if now_codex != self.codex_shell {
-                self.codex_shell = now_codex;
-                let hub = self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade);
-                if let (Some(hub), Some(home)) = (hub, self.codex_home.clone()) {
+            let now_in = crate::agents::reported(&self.info, &m.facts);
+            if now_in.map(|a| a.id()) != self.typed.map(|a| a.id()) {
+                self.typed = now_in;
+                if let Some(hub) = self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade) {
+                    let home = now_in.and_then(|a| self.typed_homes.iter().find(|(b, _)| b.id() == a.id())).cloned();
                     let (id, cwd) = (self.info.session_id, self.info.cwd.clone());
                     // Off `sessions`: following takes the hub's shell gate, then `sessions`.
-                    let _ = std::thread::Builder::new().name("codex-shell".into()).spawn(move || {
-                        if now_codex {
-                            hub.adopt_codex_shell(id, &home, cwd);
-                        } else {
-                            hub.release_codex_shell(id);
+                    let _ = std::thread::Builder::new().name("agent-shell".into()).spawn(move || {
+                        // One straight after another: the first is let go.
+                        hub.release_typed(id, now_in);
+                        if let Some((agent, home)) = home {
+                            hub.adopt_typed(id, agent, &home, cwd);
                         }
                     });
                 }
             }
+            self.look_for_agent(m.facts.title.as_deref());
         }
-        // A Codex turn's end: its limits may have moved (the usage thread reads them).
+        // Such an agent's phase: its calls are read while it works; at Codex's turn's end its limits may have
+        // moved (the usage thread reads them).
         let hub = self.links.clone().or_else(|| self.shell_hub.as_ref().and_then(std::sync::Weak::upgrade));
         if let (Some(m), Some(h)) = (&msg, &hub)
-            && crate::agents::for_session(&self.info).or_else(|| crate::agents::reported(&self.info, &m.facts)).is_some_and(|a| a.id() == "codex")
+            && let Some(agent) = crate::agents::for_session(&self.info).or_else(|| crate::agents::reported(&self.info, &m.facts)).filter(|a| a.program() == Program::Shell)
         {
             use timeline::capture::Phase;
             let phase = crate::agents::phase_of(&self.info, &m.facts);
-            if phase != self.codex_phase {
-                h.codex_spy.phase(self.info.session_id, matches!(phase, Some(Phase::Working | Phase::NeedsYou)));
+            if phase != self.agent_phase {
+                h.calls.phase(self.info.session_id, matches!(phase, Some(Phase::Working | Phase::NeedsYou)));
             }
             if phase == Some(Phase::Idle)
-                && matches!(self.codex_phase, Some(Phase::Working | Phase::NeedsYou))
-                && let (Some(u), Some(home)) = (h.usage.get(), self.codex_home.clone().or_else(|| crate::agents::codex::codex_home(None)))
+                && matches!(self.agent_phase, Some(Phase::Working | Phase::NeedsYou))
+                && agent.caps().usage == crate::agents::UsageKind::CodexLimits
+                && let (Some(u), Some(home)) = (h.usage.get(), self.typed_homes.iter().find(|(a, _)| a.id() == agent.id()).map(|(_, h)| h.clone()).or_else(|| agent.home(None)))
             {
                 u.codex_turn(home);
             }
-            self.codex_phase = phase;
+            self.agent_phase = phase;
         }
         // The playbook runner (the controller plan, M2.2): only while a run is active.
         if let (Some(m), Some(h)) = (&msg, &self.links)
@@ -2171,13 +2218,13 @@ impl Session {
         }
     }
 
-    /// The agent in it now by `facts`: its own, the one its program reports itself (Codex typed at a
+    /// The agent in it now by `facts`: its own, the one its program reports itself (typed at a
     /// shell's prompt), or the Claude linked in a shell. The last is not in
     /// [`crate::agents::phase_of`], whose callers type and record by a tab's own kind.
     fn agent_by(&self, facts: &Facts, hub: Option<&Arc<LinkHub>>) -> Option<&'static dyn crate::agents::Adapter> {
         crate::agents::for_session(&self.info).or_else(|| crate::agents::reported(&self.info, facts)).or_else(|| {
             // Lock order: `sessions`, then the hub's `links`.
-            let linked = !self.codex_shell && hub?.links.lock().unwrap().get(&self.info.session_id).is_some_and(|l| l.state == LinkState::Linked);
+            let linked = self.typed.is_none() && hub?.links.lock().unwrap().get(&self.info.session_id).is_some_and(|l| l.state == LinkState::Linked);
             linked.then(|| crate::agents::for_program(Program::Claude)).flatten()
         })
     }
@@ -2469,12 +2516,13 @@ pub struct LinkHub {
     shells: Arc<claude_agent::shell_claude::ShellClaudes>,
     /// Orders a shell tab's link reports and its release (see [`LinkHub::changed`]).
     shell_gate: Mutex<()>,
-    /// Plain shell tabs a Codex typed at their prompt is followed in (Codex's own report).
-    codex_shells: Mutex<std::collections::HashSet<SessionId>>,
-    /// Each Codex tab's Codex home, from its spawn or its adoption (its Spy finds its rollout there).
-    codex_homes: Mutex<HashMap<SessionId, std::path::PathBuf>>,
-    /// Codex's Spy: each linked Codex tab's call now (2026-12-20).
-    pub codex_spy: Arc<crate::agents::codex::spy::CodexSpy>,
+    /// Plain shell tabs an agent typed at their prompt is followed in, and which.
+    typed: Mutex<HashMap<SessionId, &'static str>>,
+    /// Each tab of an agent that is not Claude: the agent and its folder, from its spawn or its adoption
+    /// (its transcript is found there).
+    others: Mutex<HashMap<SessionId, (&'static dyn crate::agents::Adapter, std::path::PathBuf)>>,
+    /// Each such tab's call now, once linked (2026-12-20).
+    pub calls: Arc<crate::agents::calls::CallSpy>,
     /// Codex runs that tabs' Claudes send out.
     sent: Arc<crate::agents::codex::sent::SentRuns>,
     /// The hook feed (M8, `crate::hook_hub`): its intake listens while the `agent_hooks`
@@ -2527,6 +2575,10 @@ impl crate::hook_hub::Sessions for LinkHub {
     }
 
     fn conversation(&self, id: SessionId, conv: &str, cwd: Option<String>) {
+        // Another agent's tab: Claude's hook names no conversation of its.
+        if self.others.lock().unwrap().contains_key(&id) {
+            return;
+        }
         let link = self.links.lock().unwrap().get(&id).cloned();
         match link {
             // A tab whose Claude is followed: the hook names its conversation at once (a first, or
@@ -2552,9 +2604,9 @@ impl LinkHub {
         let hooks_hub = crate::hook_hub::HookHub::new();
         let hub = Arc::new_cyclic(|me: &Weak<LinkHub>| {
             let spy = claude_agent::spy_watch::SpyHub::new();
-            // Codex's tabs' calls, told through the same hub (2026-12-20).
+            // The other agents' tabs' calls, told through the same hub (2026-12-20).
             let to_spy = Arc::downgrade(&spy);
-            let codex_spy = crate::agents::codex::spy::CodexSpy::new(Box::new(move |id, state| {
+            let calls = crate::agents::calls::CallSpy::new(Box::new(move |id, state| {
                 if let Some(s) = to_spy.upgrade() {
                     s.publish_other(id, state);
                 }
@@ -2627,7 +2679,7 @@ impl LinkHub {
                     c.spy(id, state);
                 }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), codex_shells: Mutex::default(), codex_homes: Mutex::default(), codex_spy, sent, hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), typed: Mutex::default(), others: Mutex::default(), calls, sent, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -2677,49 +2729,46 @@ impl LinkHub {
         true
     }
 
-    /// Shell tab `id` reports Codex running in it (typed at its prompt): its link is followed by
-    /// Codex's linker as a Codex tab's is, from a little before the report ([`CODEX_SHELL_SLACK`]:
-    /// Codex dates its session from its start, and reports itself a moment after). Never stored:
-    /// the tab is still a shell. Nothing if the tab ended, or Codex left it, meanwhile.
-    fn adopt_codex_shell(&self, id: SessionId, home: &std::path::Path, cwd: Option<String>) {
+    /// Shell tab `id` has `agent` running in it (typed at its prompt): its link is followed by that
+    /// agent's linker as its own tab's is, from a little before it was seen ([`TYPED_SLACK`]: a session
+    /// is dated from its agent's start, and the report comes a moment after). Never stored: the tab is
+    /// still a shell. Nothing if the tab ended, or the agent left it, meanwhile.
+    fn adopt_typed(&self, id: SessionId, agent: &'static dyn crate::agents::Adapter, home: &std::path::Path, cwd: Option<String>) {
         let _gate = self.shell_gate.lock().unwrap();
         let Some(map) = self.sessions.upgrade() else { return };
         let shell = match map.lock().unwrap().get(&id) {
-            Some(s) if s.info.alive && s.codex_shell => s.shell_process,
+            Some(s) if s.info.alive && s.typed.is_some_and(|a| a.id() == agent.id()) => s.shell_process,
             _ => return,
         };
-        if !self.codex_shells.lock().unwrap().insert(id) {
+        if self.typed.lock().unwrap().insert(id, agent.id()).is_some() {
             return;
         }
-        // The shell may have moved since the tab opened: the running Codex knows its own folder. Looked for
+        // The shell may have moved since the tab opened: the running agent knows its own folder. Looked for
         // first (it takes a while): said to be pending, the tab is followed at once.
-        let codex = shell.and_then(crate::agents::codex::typed::running);
+        let running = shell.and_then(|s| agent.running(s));
         self.set(id, AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None });
-        self.codex_homes.lock().unwrap().insert(id, home.to_path_buf());
-        if let Some(linker) = self.linker(&crate::agents::codex::adapter::CODEX) {
-            let cwd = codex.as_ref().and_then(|c| c.cwd.clone()).or(cwd);
+        self.others.lock().unwrap().insert(id, (agent, home.to_path_buf()));
+        if let Some(linker) = self.linker(agent) {
+            let cwd = running.as_ref().and_then(|c| c.cwd.clone()).or(cwd);
             // Its own start where it is known: a session made before it, a moment ago, is another's.
-            let ago = codex.as_ref().map_or(CODEX_SHELL_SLACK, |c| Duration::from_millis(crate::agents::clock::now_ms().saturating_sub(c.since())));
+            let ago = running.as_ref().map_or(TYPED_SLACK, |c| Duration::from_millis(crate::agents::clock::now_ms().saturating_sub(c.since())));
             let spawned = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
             linker.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned, cwd: cwd.clone() }, home, None);
-            if let (Some(codex), Some(cwd)) = (codex, cwd) {
-                self.find_resumed(id, home, codex, cwd);
+            if let (Some(running), Some(cwd)) = (running, cwd) {
+                self.find_resumed(id, agent, home, running, cwd);
             }
         }
     }
 
-    /// Links shell tab `id` to the conversation the Codex typed in it resumes (`codex::typed`), once it
-    /// can be told: looked for on a thread, ever less often, until it is found or that Codex ended.
-    fn find_resumed(&self, id: SessionId, home: &std::path::Path, codex: crate::agents::codex::typed::Running, cwd: String) {
-        use crate::agents::codex::{adapter::CODEX, typed};
-        let wants = typed::wants(&codex.args);
-        if wants == typed::Wants::New {
-            return;
-        }
+    /// Links shell tab `id` to the conversation the agent typed in it goes on with
+    /// ([`crate::agents::Adapter::resumes`]), once it can be told: looked for on a thread, ever less often,
+    /// until it is found or that agent ended.
+    fn find_resumed(&self, id: SessionId, agent: &'static dyn crate::agents::Adapter, home: &std::path::Path, running: crate::agents::typed::Running, cwd: String) {
+        let Some(find) = agent.resumes(&running.args) else { return };
         let (me, home) = (self.me.clone(), home.to_path_buf());
-        let _ = std::thread::Builder::new().name("codex-resumed".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("agent-resumed".into()).spawn(move || {
             let mut wait = Duration::from_millis(250);
-            while codex.lives() {
+            while running.lives() {
                 let Some(hub) = me.upgrade() else { return };
                 let taken = {
                     let links = hub.links.lock().unwrap();
@@ -2728,13 +2777,13 @@ impl LinkHub {
                     }
                     links.iter().filter(|(other, _)| **other != id).filter_map(|(_, l)| l.conversation_id.clone()).collect()
                 };
-                if let Some(m) = typed::find(&home, &wants, &cwd, codex.since(), &taken) {
+                if let Some(m) = find(&home, &cwd, running.since(), &taken) {
                     {
                         let _gate = hub.shell_gate.lock().unwrap();
-                        if !hub.codex_shells.lock().unwrap().contains(&id) || !codex.lives() {
+                        if hub.typed.lock().unwrap().get(&id) != Some(&agent.id()) || !running.lives() {
                             return;
                         }
-                        if let Some(l) = hub.linker(&CODEX) {
+                        if let Some(l) = hub.linker(agent) {
                             l.track(crate::agents::link::TabProcess { id, pid: 0, proc_start: 0, spawned: Instant::now(), cwd: Some(cwd.clone()) }, &home, Some((m.id.clone(), Some(m.cwd.clone()))));
                         }
                     }
@@ -2748,18 +2797,22 @@ impl LinkHub {
         });
     }
 
-    /// Shell tab `id`'s Codex left it (its report cleared, or the tab ended): its link is undone,
-    /// told as `not_linked`.
-    fn release_codex_shell(&self, id: SessionId) {
+    /// Shell tab `id`'s typed agent left it (its report cleared, its process or the tab ended), unless it
+    /// is `now`: its link is undone, told as `not_linked`.
+    fn release_typed(&self, id: SessionId, now: Option<&'static dyn crate::agents::Adapter>) {
         let _gate = self.shell_gate.lock().unwrap();
-        if !self.codex_shells.lock().unwrap().remove(&id) {
-            return;
+        {
+            let mut typed = self.typed.lock().unwrap();
+            if typed.get(&id).is_none_or(|was| now.is_some_and(|a| a.id() == *was)) {
+                return;
+            }
+            typed.remove(&id);
         }
         for l in self.linkers_now() {
             l.untrack(id);
         }
-        self.codex_homes.lock().unwrap().remove(&id);
-        self.codex_spy.ended(id);
+        self.others.lock().unwrap().remove(&id);
+        self.calls.ended(id);
         if let Some(u) = self.usage.get() {
             u.ended(id);
         }
@@ -2814,8 +2867,8 @@ impl LinkHub {
             Some((conv, cwd)) => AgentLink { state: LinkState::Linked, conversation_id: Some(conv), cwd },
             None => AgentLink { state: LinkState::Pending, conversation_id: None, cwd: None },
         };
-        // The Spy and the radar follow only an adapter whose transcript the Spy reads (Claude's;
-        // Codex's rollouts are parsed, `agents::codex::records`, but not yet followed: Task C3).
+        // The Spy and the radar follow only an adapter whose transcript the Spy reads (Claude's; the
+        // others' calls are read by `agents::calls`).
         if agent.caps().transcript {
             self.spy.claude_tab(id, dir, proc_start);
             self.sent.claude_tab(id, dir);
@@ -2836,10 +2889,10 @@ impl LinkHub {
                 u.linked(id, conv);
             }
         }
-        if agent.id() == "codex" {
-            self.codex_homes.lock().unwrap().insert(id, dir.to_path_buf());
+        if agent.program() == Program::Shell {
+            self.others.lock().unwrap().insert(id, (agent, dir.to_path_buf()));
             if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
-                self.codex_spy.linked(id, dir, conv);
+                self.calls.linked(id, agent, dir, conv);
             }
         }
         if let Some(linker) = self.linker(agent) {
@@ -2885,13 +2938,13 @@ impl LinkHub {
 
     fn changed(&self, id: SessionId, change: LinkChange) {
         // A plain shell tab's Claude (`shell_claude`): only while it is followed (a report after its
-        // end is not), and never stored: the tab comes back as a shell. (A Codex tab is a shell
+        // end is not), and never stored: the tab comes back as a shell. (Another agent's tab is a shell
         // program with its agent named: its own link, as ever.) Under the shell gate, which its
         // release takes too: a report is wholly before the release or dropped, never after it.
         let shell = self.sessions.upgrade().and_then(|m| m.lock().unwrap().get(&id).map(|s| s.info.program == Program::Shell && s.info.agent.is_none())).unwrap_or(false);
         if shell {
             let _gate = self.shell_gate.lock().unwrap();
-            if self.shells.adopted(id) || self.codex_shells.lock().unwrap().contains(&id) {
+            if self.shells.adopted(id) || self.typed.lock().unwrap().contains_key(&id) {
                 self.changed_now(id, change, true);
             }
         } else {
@@ -2906,9 +2959,9 @@ impl LinkHub {
             LinkChange::NotLinked => AgentLink { state: LinkState::NotLinked, conversation_id: None, cwd: None },
         };
         if let LinkChange::Linked { id: conv, cwd, .. } = &change {
-            let codex_home = self.codex_homes.lock().unwrap().get(&id).cloned();
-            if let Some(home) = codex_home {
-                self.codex_spy.linked(id, &home, conv);
+            let other = self.others.lock().unwrap().get(&id).cloned();
+            if let Some((agent, home)) = other {
+                self.calls.linked(id, agent, &home, conv);
             }
             self.spy.linked(id, conv, cwd.clone());
             self.sent.linked(id, conv);
@@ -3079,7 +3132,7 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
                 }
                 links.spy.ended(id);
                 links.sent.ended(id);
-                links.codex_spy.ended(id);
+                links.calls.ended(id);
                 links.radar.ended(id);
                 links.checks.ended(id, claude_agent::clock::now_ms());
                 // M8: its hooks' asks close and its turn is Ended (a process that ended asks nothing).
@@ -3124,17 +3177,17 @@ fn record_exit(sessions: &Sessions, id: SessionId, code: Option<u32>) {
             s.subscribers.clear();
             // Ends the writer thread once it has finished (or failed) what is already queued.
             s.input = None;
-            let codex = std::mem::take(&mut s.codex_shell).then(|| s.shell_hub.clone()).flatten();
-            (std::mem::replace(&mut s.pty, Pty::Released), (s.shells.take(), codex))
+            let typed = s.typed.take().and_then(|_| s.shell_hub.clone());
+            (std::mem::replace(&mut s.pty, Pty::Released), (s.shells.take(), typed))
         })
     };
-    let (released, (shells, codex)) = match released {
+    let (released, (shells, typed)) = match released {
         Some((r, (sh, c))) => (Some(r), (Some(sh), c)),
         None => (None, (None, None)),
     };
-    // A Codex typed in it: let go (outside `sessions`, as its following was).
-    if let Some(hub) = codex.and_then(|w| w.upgrade()) {
-        hub.release_codex_shell(id);
+    // An agent typed in it: let go (outside `sessions`, as its following was).
+    if let Some(hub) = typed.and_then(|w| w.upgrade()) {
+        hub.release_typed(id, None);
     }
     // A shell tab's watch for a Claude started in it: told outside `sessions` (it may stop a watch,
     // whose thread may be waiting for `sessions` to adopt).
@@ -4444,10 +4497,10 @@ impl SessionManager {
     /// A plain shell tab `id` (no agent): Claude Code started in it is looked for from now on
     /// (`shell_claude`), in the Claude folder its environment names.
     fn watch_shell(&self, id: SessionId, spec: &SpawnSpec) {
-        // A Codex typed at its prompt reports itself (no watch needed): followed from its report.
+        // Another agent typed at its prompt reports itself, or is seen by its title (no watch needed).
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&id) {
             s.shell_hub = Some(Arc::downgrade(&self.links));
-            s.codex_home = crate::agents::codex::codex_home(spec.env.as_ref());
+            s.typed_homes = crate::agents::ADAPTERS.iter().filter(|a| a.program() == Program::Shell).filter_map(|a| Some((*a, a.home(spec.env.as_ref())?))).collect();
             if let Pty::Running(h) = &s.pty {
                 s.shell_process = h.child();
             }
@@ -5010,12 +5063,12 @@ impl SessionManager {
 
     /// Tab `id`'s conversation, its transcript, and whose it is.
     fn talk_file(&self, id: SessionId) -> Option<(String, std::path::PathBuf, crate::agents::talk::Kind)> {
-        use crate::agents::{codex, talk};
-        let codex_home = self.links.codex_homes.lock().unwrap().get(&id).cloned();
+        use crate::agents::talk;
+        let other = self.links.others.lock().unwrap().get(&id).cloned();
         let (now, link_cwd, start) = self.resume_facts(id);
         let now = now?;
-        let (path, kind) = if let Some(home) = codex_home {
-            (codex::rollout::find(&home, &now)?, talk::Kind::Codex)
+        let (path, kind) = if let Some((agent, home)) = other {
+            (agent.transcript(&home, &now, None)?, agent.talk()?)
         } else {
             let claude = crate::agents::for_program(Program::Claude)?;
             (claude.transcript(&claude.home(None)?, &now, link_cwd.as_deref().or(start.as_deref()))?, talk::Kind::Claude)

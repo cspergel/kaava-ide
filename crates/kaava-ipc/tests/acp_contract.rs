@@ -42,7 +42,7 @@ fn client(name: &str) -> ClientMsg {
 }
 
 fn caps(full: bool) -> AgentCaps {
-    AgentCaps { link: true, transcript: true, children: full, composer: true, isolate: full, resume: true, fork: full }
+    AgentCaps { link: true, transcript: true, children: full, composer: true, isolate: full, resume: true, fork: full, review: false, task: false }
 }
 
 fn info(id: u32, agent: &str, label: &str, state: AcpState) -> AcpInfo {

@@ -31,7 +31,7 @@ pub fn review_ask_ok(text: &str) -> bool {
 /// One agent CLI the supervisor has an adapter for ([`crate::ServerMsg::Agents`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
-    /// Its stable name: `claude`, `codex` (a [`crate::ClientMsg::SpawnAgent`]'s `agent`).
+    /// Its stable name: `claude`, `codex`, `grok` (a [`crate::ClientMsg::SpawnAgent`]'s `agent`).
     pub id: String,
     /// How the chrome names it: "Codex CLI".
     pub label: String,
@@ -66,4 +66,11 @@ pub struct AgentCaps {
     pub resume: bool,
     /// A conversation is forked by its id.
     pub fork: bool,
+    /// It can be held to reading: a [`crate::ClientMsg::SpawnReview`] may name it. Absent when it can't, and
+    /// from a supervisor that does not say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
+    /// It takes a first message: a [`crate::ClientMsg::SpawnTask`] may name it. Absent as `review` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task: bool,
 }

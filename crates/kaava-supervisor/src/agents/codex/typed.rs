@@ -16,7 +16,7 @@ use super::{
     fold_dir,
     rollout::{self, First, Meta},
 };
-use crate::agents::{claude::shell_claude::process, clock};
+use crate::agents::clock;
 
 /// The most rollouts whose first line one look reads.
 const LOOK: usize = 60;
@@ -103,49 +103,10 @@ pub fn find(home: &Path, wants: &Wants, cwd: &str, since: u64, taken: &HashSet<S
     }
 }
 
-/// The Codex running under process `shell`: its pid and creation time, arguments and folder.
-pub struct Running {
-    pub pid: u32,
-    pub start: u64,
-    pub args: Vec<String>,
-    pub cwd: Option<String>,
-}
-
-impl Running {
-    /// When it started (Unix ms).
-    pub fn since(&self) -> u64 {
-        (self.start / 10_000).saturating_sub(11_644_473_600_000)
-    }
-    pub fn lives(&self) -> bool {
-        process::started(self.pid) == Some(self.start)
-    }
-}
-
-/// The `codex.exe` started under shell process `(pid, start)`: the newest, if there are more.
-pub fn running(shell: (u32, u64)) -> Option<Running> {
-    let table = process::table();
-    let parents = table.iter().map(|(pid, (parent, _))| (*pid, *parent)).collect();
-    let mut best: Option<(u32, u64)> = None;
-    for (&pid, (_, name)) in &table {
-        if !name.eq_ignore_ascii_case("codex.exe") {
-            continue;
-        }
-        let Some(start) = process::started(pid) else { continue };
-        let up = crate::agents::claude::shell_claude::chain(pid, start, &parents, &process::started);
-        if up.contains(&shell) && best.is_none_or(|(_, s)| start > s) {
-            best = Some((pid, start));
-        }
-    }
-    let (pid, start) = best?;
-    let (line, cwd) = process::parameters(pid)?;
-    let args = crate::shell_profiles::split_command_line(&line).into_iter().skip(1).collect();
-    Some(Running { pid, start, args, cwd })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
@@ -222,16 +183,5 @@ mod tests {
         session(h, 3, r"C:\w", DAY, t + 3_000, TUI);
         assert_eq!(find(h, &picked, r"C:\w", t, &none).map(|m| m.id), Some(id(3)));
         assert_eq!(find(h, &picked, r"C:\w", t, &[id(3)].into()), None);
-    }
-
-    /// This test's own process, as Windows has it: its arguments and its folder.
-    #[test]
-    fn a_processs_arguments_and_folder_are_its_own() {
-        let (line, cwd) = process::parameters(std::process::id()).unwrap();
-        let exe = std::env::current_exe().unwrap();
-        assert!(line.contains(exe.file_stem().unwrap().to_str().unwrap()), "{line}");
-        assert_eq!(fold_dir(&cwd.unwrap()), fold_dir(&std::env::current_dir().unwrap().to_string_lossy()));
-        assert!(process::table().get(&std::process::id()).is_some_and(|(_, n)| exe.file_name().unwrap().eq_ignore_ascii_case(n)));
-        assert!(SystemTime::now() > UNIX_EPOCH && process::parameters(0).is_none());
     }
 }

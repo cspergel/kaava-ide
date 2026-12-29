@@ -8,7 +8,7 @@
 //! - [`rollout`]: a session's rollout file (`<home>\sessions\YYYY\MM\DD\rollout-<time>-<id>.jsonl`)
 //!   and its first record, `session_meta`;
 //! - [`link`]: the matcher, pure: new rollouts and a tab's spawn in, its link out (K1-K10);
-//! - [`watch`]: the linker: one change notification on `sessions\` (names only), its own thread;
+//! - [`watch`]: the linker: its sessions' folder as [`crate::agents::new_sessions`] watches it;
 //! - [`records`]: a rollout's lines as neutral events (`agents::record`);
 //! - [`resume`]: the only builder of `resume <id>` and `fork <id>`, and the checks before;
 //! - [`worktree`]: Codex's own isolation flag, not built yet (see there).
@@ -25,7 +25,6 @@ pub mod resume;
 pub mod review;
 pub mod rollout;
 pub mod sent;
-pub mod spy;
 pub mod typed;
 pub mod watch;
 pub mod worktree;

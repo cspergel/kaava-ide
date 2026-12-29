@@ -12,9 +12,10 @@ use kaava_supervisor::agents::{
     codex::{
         link::{AMBIGUOUS, Matcher, NOT_LINKED_AFTER, State},
         rollout::Meta,
-        watch::CodexWatch,
+        watch,
     },
     link::{Change, Linker, SessionId, TabProcess},
+    new_sessions::SessionWatch,
 };
 
 const SHOP: &str = r"C:\Work\Shop";
@@ -158,10 +159,10 @@ fn k10_no_rollout_at_the_prompt_is_not_linked_until_one_comes() {
 
 // ---- Through the watch ----
 
-fn watch() -> (Arc<CodexWatch>, mpsc::Receiver<(SessionId, Change)>) {
+fn started() -> (Arc<SessionWatch>, mpsc::Receiver<(SessionId, Change)>) {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    (CodexWatch::new(Box::new(move |id, c| drop(tx.lock().unwrap().send((id, c)))), Box::new(|_| true)), rx)
+    (watch::new(Box::new(move |id, c| drop(tx.lock().unwrap().send((id, c)))), Box::new(|_| true)), rx)
 }
 
 fn next(rx: &mpsc::Receiver<(SessionId, Change)>) -> (SessionId, Change) {
@@ -185,7 +186,7 @@ fn k7_a_rollout_in_a_new_day_folder_is_found() {
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_str().unwrap();
     std::fs::create_dir_all(home.path().join(r"sessions\2026\11\27")).unwrap();
-    let (w, rx) = watch();
+    let (w, rx) = started();
     w.track(tab(1, cwd), home.path(), None);
     std::thread::sleep(Duration::from_millis(200));
     let now = clock::now_ms();
@@ -207,7 +208,7 @@ fn k9_a_torn_first_line_is_read_again_once() {
     let cwd = work.path().to_str().unwrap();
     let day = home.path().join(r"sessions\2026\11\27");
     std::fs::create_dir_all(&day).unwrap();
-    let (w, rx) = watch();
+    let (w, rx) = started();
     w.track(tab(1, cwd), home.path(), None);
     std::thread::sleep(Duration::from_millis(200));
     let line = meta_line(A, cwd, clock::now_ms());
@@ -254,7 +255,7 @@ fn p3_a_linked_tab_costs_nothing_while_its_rollout_grows() {
     std::thread::sleep(Duration::from_millis(3000));
     let day = home.path().join(r"sessions\2026\11\27");
     std::fs::create_dir_all(&day).unwrap();
-    let (w, rx) = watch();
+    let (w, rx) = started();
     w.track(tab(1, cwd), home.path(), None);
     std::thread::sleep(Duration::from_millis(200));
     let p = day.join(format!("rollout-2026-11-27T10-00-00-{A}.jsonl"));

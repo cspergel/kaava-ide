@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use kaava_ipc::Program;
 
 use crate::{
-    agents::{Adapter, Caps, LeadWords, Launch, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, tail::RecordParser},
+    agents::{Adapter, Caps, LeadWords, Launch, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, tail::RecordParser, talk, typed},
     environment::EnvVars,
     signals::Facts,
 };
@@ -78,7 +78,7 @@ impl Adapter for Codex {
             fork: true,
             isolate: false,
             composer: false,
-            usage: UsageKind::None,
+            usage: UsageKind::CodexLimits,
             lead: LeadWords::InOrder,
         }
     }
@@ -105,7 +105,7 @@ impl Adapter for Codex {
     }
 
     fn linker(&self, report: link::Report, at_prompt: link::AtPrompt) -> Option<Box<dyn link::Linker>> {
-        Some(Box::new(super::watch::CodexWatch::new(report, at_prompt)))
+        Some(Box::new(super::watch::new(report, at_prompt)))
     }
 
     /// The rollout's own day folder (a rollout has no children's files).
@@ -131,6 +131,19 @@ impl Adapter for Codex {
 
     fn task_args(&self, ask: &str) -> Option<Vec<String>> {
         Some(vec![crate::agents::first_message(ask)])
+    }
+
+    fn process(&self) -> Option<&'static str> {
+        Some("codex.exe")
+    }
+
+    fn resumes(&self, args: &[String]) -> Option<typed::Resumes> {
+        let wants = super::typed::wants(args);
+        (wants != super::typed::Wants::New).then(|| -> typed::Resumes { Box::new(move |home, cwd, since, taken| super::typed::find(home, &wants, cwd, since, taken)) })
+    }
+
+    fn talk(&self) -> Option<talk::Kind> {
+        Some(talk::Kind::Codex)
     }
 }
 

@@ -2872,10 +2872,10 @@ impl Conn {
             let (cols, rows) = (cols.max(least_cols), rows.max(least_rows));
             let start = || {
                 let chosen = m.choose_profile(None, folder.as_deref())?;
-                if kind == RemoteKind::Codex {
-                    let codex = crate::agents::adapter("codex").ok_or_else(|| anyhow!("no Codex"))?;
-                    let (spec, keys) = programs::agent_spec_profiled(codex, folder.clone(), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow!(e))?;
-                    return m.spawn_agent(codex, spec, crate::profiles::Launch::new(chosen.as_ref(), keys));
+                if let RemoteKind::Agent(id) = &kind {
+                    let agent = crate::agents::adapter(id).ok_or_else(|| anyhow!("no agent {id:?}"))?;
+                    let (spec, keys) = programs::agent_spec_profiled(agent, folder.clone(), cols, rows, chosen.as_ref(), &m.secrets()).map_err(|e| anyhow!(e))?;
+                    return m.spawn_agent(agent, spec, crate::profiles::Launch::new(chosen.as_ref(), keys));
                 }
                 let program = if kind == RemoteKind::Claude { Program::Claude } else { Program::Shell };
                 let model = if program == Program::Claude { m.project_model_vars(folder.as_deref()) } else { Vec::new() };

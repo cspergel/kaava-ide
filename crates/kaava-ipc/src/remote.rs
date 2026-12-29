@@ -139,7 +139,7 @@ pub struct RemoteTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<SessionId>,
     pub title: String,
-    /// `claude`, `codex`.
+    /// `claude`, `codex`, `grok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub stage: RemoteStage,
@@ -245,13 +245,34 @@ pub enum RemoteState {
     Idle,
 }
 
-/// What a phone may start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What a phone may start: one word on the wire, `shell`, `claude`, or another agent's id
+/// ([`crate::AgentInfo::id`]: `codex`, `grok`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum RemoteKind {
     Shell,
     Claude,
-    Codex,
+    Agent(String),
+}
+
+impl From<String> for RemoteKind {
+    fn from(word: String) -> Self {
+        match word.as_str() {
+            "shell" => Self::Shell,
+            "claude" => Self::Claude,
+            _ => Self::Agent(word),
+        }
+    }
+}
+
+impl From<RemoteKind> for String {
+    fn from(kind: RemoteKind) -> Self {
+        match kind {
+            RemoteKind::Shell => "shell".into(),
+            RemoteKind::Claude => "claude".into(),
+            RemoteKind::Agent(id) => id,
+        }
+    }
 }
 
 /// An agent's last finished answer, as it wrote it (Markdown).
