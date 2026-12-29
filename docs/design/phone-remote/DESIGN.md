@@ -724,7 +724,7 @@ The user, of a clickable mock with this layout: "way better". Where it differs f
 - **A question** has the message box's place. **+** has Yes, Continue, a task, the terminal, compact and clear. An agent's terminal is a screen above its chat, with the keys; its message box comes with the other keys (the dots).
 - **Tasks** are cards at the end of the chat that gave them (the PC sends no time for a task); more than three are one card that opens the list. A task's page: the result (its agent's last answer, if its chat is still open), the files, then their lines.
 - **Found while building:** a finger drawn down a full screen program stopped scrolling when the row it began on was drawn again; the row now passes the touch on.
-- **Left out:** "Let them discuss it" needs the PC: a message that starts a discussion between two sessions, and its state told back.
+- **"Build, then critique" and "Let them discuss it"** (2026-12-28, `phone-duo`) are one line each under +, and run in Kaava's window on the PC, which says yes or no (`duo_start`, `duo_asked`, `duo_taken` in `kaava-ipc`). The first is there for one agent too: the PC opens the other beside it. The second only with both shown. What was typed in the message box is taken along. While it runs, one line at the end of the conversation has the PC's own words and Stop; when it is over the line stays where it ended. Without Kaava's window, or with an older one, the lines are not there. Asked twice under one id, it starts once; an answer that never came is said as not known.
 
 ## 19. Sources
 
