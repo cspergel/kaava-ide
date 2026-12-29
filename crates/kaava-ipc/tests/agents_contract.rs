@@ -17,8 +17,9 @@ fn codex_tab() -> SessionInfo {
 fn client(name: &str) -> ClientMsg {
     match name {
         "agents" => ClientMsg::Agents,
-        "spawn_agent" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(r"C:\Work\Shop".into()), cols: 120, rows: 30, profile: None },
-        "spawn_agent_profiled" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: None, cols: 80, rows: 24, profile: Some("default".into()) },
+        "spawn_agent" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(r"C:\Work\Shop".into()), cols: 120, rows: 30, profile: None, text: None, model: None },
+        "spawn_agent_profiled" => ClientMsg::SpawnAgent { agent: "codex".into(), cwd: None, cols: 80, rows: 24, profile: Some("default".into()), text: None, model: None },
+        "spawn_agent_first" => ClientMsg::SpawnAgent { agent: "claude".into(), cwd: None, cols: 80, rows: 24, profile: None, text: Some("Fix it.".into()), model: Some("claude-opus-5-6".into()) },
         "spawn_review" => ClientMsg::SpawnReview { agent: "codex".into(), cwd: Some(r"C:\Work\Shop".into()), cols: 60, rows: 30, text: "Review this.".into() },
         other => panic!("fixture entry {other:?} has no expected value"),
     }
@@ -34,6 +35,17 @@ fn a_reviews_question_is_no_flag_and_fits_a_command_line() {
     assert!(review_ask_ok(&"x".repeat(MAX_REVIEW_ASK)));
     assert!(!review_ask_ok(&"x".repeat(MAX_REVIEW_ASK + 1)));
     assert!(!review_ask_ok(&"\u{1f600}".repeat(MAX_REVIEW_ASK / 2 + 1)), "counted as Windows counts");
+}
+
+#[test]
+fn a_new_tabs_model_is_a_name_and_no_flag() {
+    assert_eq!(kaava_ipc::FEATURE_SPAWN_FIRST, "spawn_first");
+    for ok in ["m", "claude-opus-5-6", "gpt-6.3", "a_B", &"x".repeat(64)] {
+        assert!(kaava_ipc::spawn_model_ok(ok), "{ok}");
+    }
+    for bad in ["", "-m", "--model", "a b", "a\n", "a/b", "a\"b", "opus[1m]", "é", &"x".repeat(65)] {
+        assert!(!kaava_ipc::spawn_model_ok(bad), "{bad:?}");
+    }
 }
 
 fn server(name: &str) -> ServerMsg {

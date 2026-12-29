@@ -101,6 +101,11 @@ impl Adapter for Grok {
         Some(vec![crate::agents::first_message(ask)])
     }
 
+    /// Its `-m, --model <MODEL>` (`grok --help`, 2.0.31).
+    fn model_args(&self, model: &str) -> Option<Vec<String>> {
+        Some(vec!["--model".into(), model.into()])
+    }
+
     fn process(&self) -> Option<&'static str> {
         Some("grok.exe")
     }

@@ -54,7 +54,7 @@ async fn a_conversation_is_resumed_from_the_folder_its_profile_names() {
     c.send(&ClientMsg::ProfileSave { profile: Profile { id: String::new(), name: "Work".into(), agent: "codex".into(), set, unset: vec![], used_by: 0, overridden: vec![], shell: None } }).await;
     let ServerMsg::ProfileSaved { id: profile } = c.expect(|m| matches!(m, ServerMsg::ProfileSaved { .. } | ServerMsg::ProfileRefused { .. })).await else { panic!("the profile was refused") };
 
-    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: Some(profile.clone()) }).await;
+    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: Some(profile.clone()), text: None, model: None }).await;
     let ServerMsg::Spawned { session: tab } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await else { panic!("not started") };
     let a = tab.session_id;
     c.attach(a).await;

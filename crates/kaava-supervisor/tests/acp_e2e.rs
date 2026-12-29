@@ -200,7 +200,7 @@ async fn acp_agents_through_the_server() {
         assert_eq!(reason, why, "{m:?}");
     }
     // `spawn_agent` never starts an ACP agent as a terminal tab.
-    pc.send(&ClientMsg::SpawnAgent { agent: "acp:opencode".into(), cwd: None, cols: 80, rows: 24, profile: None }).await;
+    pc.send(&ClientMsg::SpawnAgent { agent: "acp:opencode".into(), cwd: None, cols: 80, rows: 24, profile: None, text: None, model: None }).await;
     let message = pc.expect_error().await;
     assert!(message.contains("no agent"), "{message}");
 

@@ -778,7 +778,8 @@ pub enum ClientMsg {
     Agents,
     /// Optional ([`crate::FEATURE_AGENTS`]): a new tab running agent `agent` (an id from
     /// [`ServerMsg::Agents`]), as [`ClientMsg::Spawn`] (the same size limits and `profile`); the CLI
-    /// starts exactly as typed, with no argument. Answered by [`ServerMsg::Spawned`], or `error`.
+    /// starts exactly as typed, with no argument but the two below. Answered by [`ServerMsg::Spawned`],
+    /// or `error`.
     SpawnAgent {
         agent: String,
         cwd: Option<String>,
@@ -786,6 +787,13 @@ pub enum ClientMsg {
         rows: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        /// ([`crate::FEATURE_SPAWN_FIRST`]) Its first message ([`crate::review_ask_ok`], else `error`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// ([`crate::FEATURE_SPAWN_FIRST`]) The model it starts on, by the CLI's own flag
+        /// ([`crate::spawn_model_ok`], else `error`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Optional ([`crate::FEATURE_REVIEW_HELPER`]): a new tab running agent `agent` in folder `cwd`,
     /// **read-only** (its adapter's own flags: the client names none), with `text` as its first

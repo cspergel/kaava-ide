@@ -229,7 +229,7 @@ async fn record_the_real_codex() {
             match verb {
                 "codex" => {
                     naming.push(a.to_string());
-                    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(rest.to_string()), cols: COLS, rows: ROWS, profile: None }).await;
+                    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(rest.to_string()), cols: COLS, rows: ROWS, profile: None, text: None, model: None }).await;
                 }
                 "shell" => {
                     naming.push(a.to_string());

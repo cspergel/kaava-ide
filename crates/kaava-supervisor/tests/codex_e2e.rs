@@ -75,7 +75,7 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     assert_eq!((codex.label.as_str(), codex.caps.link, codex.caps.resume, codex.caps.composer, codex.caps.isolate), ("Codex CLI", true, true, false, false));
 
     let cwd = work.to_string_lossy().into_owned();
-    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::SpawnAgent { agent: "codex".into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None, text: None, model: None }).await;
     let tab = spawned(&mut c).await;
     assert_eq!((tab.program, tab.agent.as_deref(), tab.title.as_str()), (Program::Shell, Some("codex"), "S01 · Codex CLI"));
     assert_eq!(manager.linkers(), 1, "Codex's own linker");

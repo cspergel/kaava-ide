@@ -74,7 +74,7 @@ pub mod task;
 pub mod work;
 pub use work::{FEATURE_TALK_DESK, Work};
 pub use task::{FEATURE_TASK, MAX_TASK_DIFF, MAX_TASK_FILES, TaskBrought, TaskChanges, TaskCopy, TaskFile, TaskFileKind};
-pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS, FEATURE_REVIEW_HELPER, MAX_REVIEW_ASK, review_ask_ok};
+pub use agents::{AgentCaps, AgentInfo, FEATURE_AGENTS, FEATURE_REVIEW_HELPER, FEATURE_SPAWN_FIRST, MAX_REVIEW_ASK, review_ask_ok, spawn_model_ok};
 // Shell profiles: a shell tab running cmd, WSL, Git Bash or ssh (approved 2026-11-29).
 pub mod shell;
 pub use shell::{FEATURE_SHELL_COMMAND, ShellCommand, ShellSource, ShellSpec, ShellSuggestion};

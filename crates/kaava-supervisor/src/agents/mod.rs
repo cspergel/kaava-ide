@@ -158,6 +158,12 @@ pub trait Adapter: Send + Sync + 'static {
         let _ = ask;
         None
     }
+    /// Its flag for the model a new tab starts on ([`kaava_ipc::ClientMsg::SpawnAgent`]'s `model`, checked):
+    /// built only in its own `adapter.rs`. `None`: it has none.
+    fn model_args(&self, model: &str) -> Option<Vec<String>> {
+        let _ = model;
+        None
+    }
     /// Its program's file name: what it is looked for by under a shell it was typed in, and what tells
     /// a hook it ran from Claude's (`crate::hook_hub`). `None`: neither.
     fn process(&self) -> Option<&'static str> {
@@ -195,6 +201,25 @@ pub trait Adapter: Send + Sync + 'static {
 /// subcommands (`resume`, `update`): a space after it makes it none, and says the same.
 pub fn first_message(ask: &str) -> String {
     if ask.contains(char::is_whitespace) { ask.to_owned() } else { format!("{ask} ") }
+}
+
+/// A new tab's arguments: its `model`, then its first message `text`, last. Why not, in words, when either
+/// is not one the agent can be given: then nothing starts.
+pub fn first_args(agent: &dyn Adapter, text: Option<&str>, model: Option<&str>) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    if let Some(m) = model {
+        if !kaava_ipc::spawn_model_ok(m) {
+            return Err("that is not a model's name".into());
+        }
+        args.extend(agent.model_args(m).ok_or_else(|| format!("{} takes no model when it starts", agent.label()))?);
+    }
+    if let Some(t) = text {
+        if !kaava_ipc::review_ask_ok(t) {
+            return Err("the first message is empty, too long, or not plain text".into());
+        }
+        args.extend(agent.task_args(t).ok_or_else(|| format!("{} takes no first message", agent.label()))?);
+    }
+    Ok(args)
 }
 
 /// What a Resume runs.

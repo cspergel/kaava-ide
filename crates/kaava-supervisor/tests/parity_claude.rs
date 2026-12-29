@@ -109,7 +109,8 @@ fn a_profile_changes_the_environment_only() {
 ///   its own approved preview held for the lead's effort ("Decided 2026-11-28");
 /// - the file it writes is the constant `settings.local.json`, under the project's `.claude`; no code
 ///   names `settings.json` to write, and no other code names `settings.local.json`;
-/// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere, but one:
+/// - Kaava types no `/model` or `/effort`, and no model or effort flag is built anywhere, but two: the
+///   model the user picked for a new tab (`spawn_agent`'s `model`), in the adapters of Claude and Grok; and
 ///   the missions' own title call (`mission_title.rs`, "Decided 2026-12-15": named by Claude
 ///   Haiku), a separate `claude -p` of Kaava's, never the user's session, which names `--model`
 ///   with its constant `MODEL` (`haiku`) and nothing else.
@@ -139,7 +140,8 @@ fn the_only_claude_settings_write_is_the_approved_one() {
             for typed in ["\"/model", "\"/effort", "\"--model", "\"--effort"] {
                 // The title call's own model, its constant only (its args and their test).
                 let title_call = rel == "mission_title.rs" && typed == "\"--model" && (line.contains("\"--model\", MODEL,") || line.contains("at(\"--model\"), Some(\"haiku\")"));
-                if line.contains(typed) && !title_call {
+                let picked = ["agents/claude/adapter.rs", "agents/grok/adapter.rs"].contains(&rel.as_str()) && line.trim() == "Some(vec![\"--model\".into(), model.into()])";
+                if line.contains(typed) && !title_call && !picked {
                     found.push(format!("{rel}:{}: {typed}", n + 1));
                 }
             }

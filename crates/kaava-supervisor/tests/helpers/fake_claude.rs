@@ -197,7 +197,8 @@ fn main() {
     let mut open_tools: Vec<String> = Vec::new();
     let mut metas: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut seq = 0u64;
-    if let [_, ask] = args.as_slice()
+    if let [_, ask] | [_, _, _, ask] = args.as_slice()
+        && (args.len() == 2 || args[1] == "--model")
         && !ask.starts_with('-')
     {
         if prompts {

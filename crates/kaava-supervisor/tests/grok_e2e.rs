@@ -73,7 +73,7 @@ async fn a_grok_tab_is_linked_read_and_resumed_by_its_id_and_never_taken_for_cla
     assert_eq!((grok.label.as_str(), grok.caps.link, grok.caps.resume, grok.caps.fork, grok.caps.review, grok.caps.task, grok.caps.composer), ("Grok", true, true, true, true, true, false));
 
     let cwd = work.to_string_lossy().into_owned();
-    c.send(&ClientMsg::SpawnAgent { agent: "grok".into(), cwd: Some(cwd.clone()), cols: 160, rows: 30, profile: None }).await;
+    c.send(&ClientMsg::SpawnAgent { agent: "grok".into(), cwd: Some(cwd.clone()), cols: 160, rows: 30, profile: None, text: None, model: None }).await;
     let tab = spawned(&mut c).await;
     assert_eq!((tab.program, tab.agent.as_deref(), tab.title.as_str()), (Program::Shell, Some("grok"), "S01 · Grok"));
     let a = tab.session_id;
@@ -134,6 +134,21 @@ async fn a_grok_tab_is_linked_read_and_resumed_by_its_id_and_never_taken_for_cla
     let ServerMsg::LastAnswer { answer: Some(said), .. } = c.expect(|m| matches!(m, ServerMsg::LastAnswer { .. })).await else { panic!("no answer from the review") };
     assert_eq!(said.text, "One bug.");
     c.send(&ClientMsg::Kill { session_id: h.session_id }).await;
+
+    // Its first message and its model, each whole on its command line, the message last; a flag starts nothing.
+    let first = |text: &str, model: &str| ClientMsg::SpawnAgent { agent: "grok".into(), cwd: Some(cwd.clone()), cols: 400, rows: 30, profile: None, text: Some(text.into()), model: Some(model.into()) };
+    let tabs = manager.list().len();
+    for (text, model) in [("--always-approve", "grok-4.6"), ("Fix it", "-m")] {
+        c.send(&first(text, model)).await;
+        let m = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await;
+        assert!(matches!(m, ServerMsg::Error { .. }) && manager.list().len() == tabs, "{m:?}");
+    }
+    c.send(&first("Fix \"it\".\nThen stop.", "grok-4.6")).await;
+    let t = spawned(&mut c).await;
+    c.attach(t.session_id).await;
+    c.output_until(t.session_id, r#"fake-grok argv: ["--model", "grok-4.6", "Fix \"it\".\nThen stop."]"#).await;
+    linked(&mut c, t.session_id).await;
+    c.send(&ClientMsg::Kill { session_id: t.session_id }).await;
 
     // Resumed by its id: refused while it runs here, then exactly that. Its bare form is never run.
     c.send(&ClientMsg::ResumeCheck { session_id: a }).await;

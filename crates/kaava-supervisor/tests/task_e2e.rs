@@ -402,7 +402,7 @@ async fn the_desktop_reads_two_conversations_and_the_work_between_them() {
     c.send(&ClientMsg::WatchLinks).await;
     for agent in ["claude", "codex"] {
         r.write("retry.ts", b"a\nb\nc\n");
-        c.send(&ClientMsg::SpawnAgent { agent: agent.into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None }).await;
+        c.send(&ClientMsg::SpawnAgent { agent: agent.into(), cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None, text: None, model: None }).await;
         let ServerMsg::Spawned { session: s } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
         let id = s.session_id;
         c.attach(id).await;
@@ -439,5 +439,87 @@ async fn the_desktop_reads_two_conversations_and_the_work_between_them() {
     c.send(&ClientMsg::Work { session_id: 9999, since: None, diff: true }).await;
     let ServerMsg::Work { work: None, why: Some(_), .. } = c.expect(|m| matches!(m, ServerMsg::Work { .. })).await else { panic!("work of no session") };
     c.close().await;
+    w.stop(child).await;
+}
+
+/// A new tab given its first message and its model (kaava_ipc::FEATURE_SPAWN_FIRST): each is one argument of
+/// the agent's own command line, the message last and whole; it runs in the folder itself, is linked, and
+/// is resumed after a restart by its conversation alone. A message or model that could be read as a flag
+/// starts nothing; with neither, the agent starts with no argument.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_starts_with_its_first_message_and_model() {
+    const TEXT: &str = "Fix \"it\" & 'that' %PATH% $x\nthen stop\\";
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    std::fs::write(format!("{}.transcript-prompts", w.claude.display()), b"").unwrap();
+    let r = Repo::new(&[("a.txt", b"a\n")]);
+    let cwd = r.path.to_string_lossy().into_owned();
+    let new = |agent: &str, text: Option<&str>, model: Option<&str>| ClientMsg::SpawnAgent { agent: agent.into(), cwd: Some(cwd.clone()), cols: 400, rows: 30, profile: None, text: text.map(Into::into), model: model.map(Into::into) };
+    let (child, mut c) = w.start().await;
+    c.send(&ClientMsg::WatchLinks).await;
+
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions: before } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    for (text, model) in [(Some("--yolo"), None), (Some(" -c x=1"), None), (Some(" \n"), None), (Some("a\0b"), None), (Some("Fix it"), Some("--yolo")), (None, Some("a b")), (None, Some("")), (None, Some("x\"y"))] {
+        for agent in ["claude", "codex"] {
+            c.send(&new(agent, text, model)).await;
+            let m = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await;
+            assert!(matches!(m, ServerMsg::Error { .. }), "{agent} {text:?} {model:?}: {m:?}");
+        }
+    }
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions: after } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    assert_eq!(after.len(), before.len(), "nothing started");
+
+    let mut keys = Vec::new();
+    for (agent, flag, program) in [("claude", "--model", Program::Claude), ("codex", "-m", Program::Shell)] {
+        // What the fake prints: Claude's begins with its own path.
+        let end = |args: &[&str]| format!("{}]", format!("{args:?}").trim_start_matches('[').trim_end_matches(']'));
+        for (text, model, args) in [(None, Some("model-a.1_x"), vec![flag, "model-a.1_x"]), (Some("stop"), None, vec!["stop "]), (Some(TEXT), Some("model-b"), vec![flag, "model-b", TEXT])] {
+            c.send(&new(agent, text, model)).await;
+            let ServerMsg::Spawned { session: s } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await else { panic!("{agent}: not started") };
+            assert_eq!((s.program, s.cwd.as_deref()), (program, Some(cwd.as_str())));
+            c.attach(s.session_id).await;
+            c.output_until(s.session_id, &format!("fake-{agent} ready")).await;
+            let out = c.output(s.session_id);
+            let argv = out.lines().find_map(|l| l.split_once(&format!("fake-{agent} argv: ["))).unwrap_or_else(|| panic!("{out}")).1.trim_end().to_owned();
+            let argv = if agent == "claude" { argv.split_once(", ").map(|a| a.1.to_owned()).unwrap_or_default() } else { argv };
+            assert_eq!(argv, end(&args), "{agent}");
+            if text == Some(TEXT) {
+                let conv = loop {
+                    if let ServerMsg::Link { session_id, link } = c.expect(|m| matches!(m, ServerMsg::Link { .. })).await
+                        && session_id == s.session_id
+                        && link.state == kaava_ipc::LinkState::Linked
+                    {
+                        break link.conversation_id.unwrap();
+                    }
+                };
+                keys.push((agent, s.key.unwrap(), conv));
+            } else {
+                c.send(&ClientMsg::Kill { session_id: s.session_id }).await;
+            }
+        }
+    }
+    let tabs = keys.iter().enumerate().map(|(i, (_, key, _))| TabRecord { position: i as u32, session_key: key.clone(), project: None }).collect();
+    c.send(&ClientMsg::SaveLayout { client: "desktop".into(), tabs, layout: serde_json::json!({}) }).await;
+    c.send(&ClientMsg::List).await;
+    c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+    c.close().await;
+    w.stop(child).await;
+
+    let (child, mut c) = w.start().await;
+    c.send(&ClientMsg::List).await;
+    let ServerMsg::Sessions { sessions } = c.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await else { unreachable!() };
+    for (agent, key, conv) in keys {
+        let back = sessions.iter().find(|s| s.key.as_deref() == Some(key.as_str())).unwrap_or_else(|| panic!("{agent}'s tab restored: {sessions:?}"));
+        c.send(&ClientMsg::ResumeAgent { session_id: back.session_id, mode: kaava_ipc::ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
+        let m = c.expect(|m| matches!(m, ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. } | ServerMsg::Error { .. })).await;
+        let ServerMsg::Resumed { session: s, .. } = m else { panic!("{agent}: {m:?}") };
+        c.attach(s.session_id).await;
+        c.output_until(s.session_id, &format!("fake-{agent} ready")).await;
+        let word = if agent == "claude" { "--resume" } else { "resume" };
+        assert!(c.output(s.session_id).contains(&format!("\"{word}\", \"{conv}\"]")), "{agent}: {}", c.output(s.session_id));
+        assert!(!c.output(s.session_id).contains("model-b"));
+    }
     w.stop(child).await;
 }

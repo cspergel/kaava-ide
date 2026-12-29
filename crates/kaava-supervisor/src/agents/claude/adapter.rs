@@ -105,6 +105,11 @@ impl Adapter for Claude {
     fn task_args(&self, ask: &str) -> Option<Vec<String>> {
         Some(vec![crate::agents::first_message(ask)])
     }
+
+    /// Its `--model <model>` (`claude --help`): over what the environment or the settings say.
+    fn model_args(&self, model: &str) -> Option<Vec<String>> {
+        Some(vec!["--model".into(), model.into()])
+    }
 }
 
 /// The phase settled signals say: working while the title starts with a spinner glyph (anything

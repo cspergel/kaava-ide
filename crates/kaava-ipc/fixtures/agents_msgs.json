@@ -3,6 +3,7 @@
     { "name": "agents",      "json": { "type": "agents" } },
     { "name": "spawn_agent", "json": { "type": "spawn_agent", "agent": "codex", "cwd": "C:\\Work\\Shop", "cols": 120, "rows": 30 } },
     { "name": "spawn_agent_profiled", "json": { "type": "spawn_agent", "agent": "codex", "cwd": null, "cols": 80, "rows": 24, "profile": "default" } },
+    { "name": "spawn_agent_first", "json": { "type": "spawn_agent", "agent": "claude", "cwd": null, "cols": 80, "rows": 24, "text": "Fix it.", "model": "claude-opus-5-6" } },
     { "name": "spawn_review", "json": { "type": "spawn_review", "agent": "codex", "cwd": "C:\\Work\\Shop", "cols": 60, "rows": 30, "text": "Review this." } }
   ],
   "server": [

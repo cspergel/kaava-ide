@@ -123,7 +123,7 @@ fn main() {
     title(&folder);
     report("state=idle:app=codex");
     // A first message (a review's, a task's): its turn starts at once, as Codex's own `[PROMPT]` does.
-    let first = match args.as_slice() {
+    let first = match if args.first().is_some_and(|a| a == "-m") { &args[2..] } else { &args[..] } {
         [flag, _, _, _, ask] if flag == "--sandbox" => Some(ask),
         [ask] if ask != "resume" && !ask.starts_with('-') => Some(ask),
         _ => None,

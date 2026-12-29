@@ -133,6 +133,11 @@ impl Adapter for Codex {
         Some(vec![crate::agents::first_message(ask)])
     }
 
+    /// Its `-m <MODEL>` (`--model`; openai/codex's `shared_options.rs`).
+    fn model_args(&self, model: &str) -> Option<Vec<String>> {
+        Some(vec!["-m".into(), model.into()])
+    }
+
     fn process(&self) -> Option<&'static str> {
         Some("codex.exe")
     }

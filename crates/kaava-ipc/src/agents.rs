@@ -28,6 +28,14 @@ pub fn review_ask_ok(text: &str) -> bool {
     !text.trim().is_empty() && !text.trim_start().starts_with('-') && !text.contains('\0') && text.encode_utf16().count() <= MAX_REVIEW_ASK
 }
 
+/// The feature: a [`crate::ClientMsg::SpawnAgent`] may carry `text` and `model`.
+pub const FEATURE_SPAWN_FIRST: &str = "spawn_first";
+
+/// Whether `model` can be a new tab's model on an agent's command line: a name, never read as a flag.
+pub fn spawn_model_ok(model: &str) -> bool {
+    (1..=64).contains(&model.len()) && !model.starts_with('-') && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 /// One agent CLI the supervisor has an adapter for ([`crate::ServerMsg::Agents`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
