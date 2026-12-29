@@ -76,6 +76,22 @@ pub fn read(path: &Path, kind: Kind, id: &str, from: Option<u64>, most: usize) -
     }
 }
 
+/// An answer: its text, what it answers, and when.
+type Answer = (String, Option<String>, Option<String>);
+
+/// The last answer finished in the transcript at `path`.
+pub fn last_answer(path: &Path, kind: Kind, id: &str) -> io::Result<Option<Answer>> {
+    super::transcript::look_back(path, |w| {
+        let found = match kind {
+            Kind::Claude => super::claude::brief::answer(w, id),
+            Kind::Codex => codex::records::answer(w.records()),
+        };
+        // With what it answers, it is whole: nothing before that changes it.
+        let settled = found.as_ref().is_some_and(|(_, prompt, _)| prompt.is_some());
+        (found, settled)
+    })
+}
+
 fn starts_line(f: &mut File, at: u64) -> io::Result<bool> {
     if at == 0 {
         return Ok(true);
@@ -343,6 +359,47 @@ mod tests {
         // A record bigger than the first look back: it looks further.
         let (_d, p) = file(&[said("before"), json!({ "type": "progress", "x": "y".repeat(FIRST_BACK as usize + 9) })]);
         assert_eq!(says(&read(&p, Kind::Claude, "s", None, 3).unwrap().items), ["said before"]);
+    }
+
+    /// The answer is near the end, its question before the first look back; or both are.
+    #[test]
+    fn the_last_answer_and_its_question_however_far_back() {
+        let user = |t: &str| json!({ "type": "user", "sessionId": "s", "message": { "content": t } });
+        let done = |t: &str| json!({ "type": "assistant", "sessionId": "s", "message": { "stop_reason": "end_turn", "content": [{ "type": "text", "text": t }] } });
+        let long = json!({ "type": "progress", "x": "y".repeat(FIRST_BACK as usize + 9) });
+        let (_d, p) = file(&[user("one"), done("first"), user("two"), long.clone(), done("second")]);
+        let (_d2, q) = file(&[user("one"), done("first"), user("two"), done("second"), long]);
+        for p in [p, q] {
+            assert_eq!(last_answer(&p, Kind::Claude, "s").unwrap(), Some(("second".into(), Some("two".into()), None)));
+        }
+    }
+
+    /// `cargo test -p kaava-supervisor --release --lib agents::talk::tests::long_transcripts --
+    /// --ignored --nocapture`: a made-up conversation of 60 MB, most of it what tools printed.
+    #[test]
+    #[ignore = "perf: run in release with --ignored --nocapture"]
+    fn long_transcripts() {
+        let turn = |i: usize| {
+            let at = "2026-12-22T10:00:00.000Z";
+            let out = format!("line {i} of what a tool printed, \"quoted\"\n").repeat(200);
+            [
+                json!({ "type": "user", "sessionId": "s", "timestamp": at, "message": { "content": format!("Do {i}") } }),
+                json!({ "type": "assistant", "sessionId": "s", "timestamp": at, "message": { "stop_reason": "tool_use", "content": [{ "type": "text", "text": "Looking." }, { "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": "npm test" } }] } }),
+                json!({ "type": "user", "sessionId": "s", "timestamp": at, "toolUseResult": { "stdout": out }, "message": { "content": [{ "type": "tool_result", "tool_use_id": format!("t{i}"), "content": out }] } }),
+                json!({ "type": "assistant", "sessionId": "s", "timestamp": at, "message": { "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done. ".repeat(50) }] } }),
+            ]
+        };
+        let (_d, p) = file(&(0..3200).flat_map(turn).collect::<Vec<_>>());
+        println!("{} MiB", std::fs::metadata(&p).unwrap().len() >> 20);
+        let best = |name: &str, f: &dyn Fn()| {
+            let best = (0..7).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed() }).min().unwrap();
+            println!("{name:28} {best:?}");
+        };
+        best("its last answer", &|| assert!(last_answer(&p, Kind::Claude, "s").unwrap().is_some()));
+        best("the same, 64 MiB read", &|| assert!(super::super::claude::brief::answer(&super::super::transcript::tail(&p, MAX_BACK).unwrap(), "s").is_some()));
+        for most in [80, 600, 10_000] {
+            best(&format!("its last {most} items"), &|| drop(read(&p, Kind::Claude, "s", None, most).unwrap()));
+        }
     }
 
     #[test]

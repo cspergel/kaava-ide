@@ -9,11 +9,9 @@ use serde_json::Value;
 use super::{
     codex::records::{SHELL_TOOLS, patch_text},
     talk::Kind,
-    transcript::{self, MAX_BACK},
+    transcript,
 };
 
-/// The first look back for a call; four times as far each time, up to [`MAX_BACK`].
-const FIRST_BACK: u64 = 1 << 20;
 /// What is kept of a text until its secrets are masked: far more than is sent.
 const RAW_CAP: usize = 256 * 1024;
 
@@ -28,19 +26,15 @@ pub fn find(path: &Path, kind: Kind, id: &str, call: &str) -> io::Result<Option<
     if call.is_empty() || call.len() > 200 {
         return Ok(None);
     }
-    let mut back = FIRST_BACK;
-    loop {
-        let w = transcript::tail(path, back)?;
+    transcript::look_back(path, |w| {
         let lines = w.records().filter(|l| memchr::memmem::find(l, call.as_bytes()).is_some()).filter_map(|l| serde_json::from_slice::<Value>(l).ok());
         let found = match kind {
             Kind::Claude => claude(lines, id, call),
             Kind::Codex => codex(lines, call),
         };
-        if found.is_some() || !w.cut || back >= MAX_BACK {
-            return Ok(found);
-        }
-        back = (back * 4).min(MAX_BACK);
-    }
+        let settled = found.is_some();
+        (found, settled)
+    })
 }
 
 /// `step` cut to what a phone is sent.
@@ -317,7 +311,7 @@ mod tests {
             used("t2", "Read", json!({ "file_path": "x" })),
             result("t2", json!(long), false, json!({})),
             used("w", "Write", json!({ "file_path": "x", "content": long })),
-            json!({ "type": "progress", "x": "y".repeat(FIRST_BACK as usize + 9) }),
+            json!({ "type": "progress", "x": "y".repeat(transcript::FIRST_BACK as usize + 9) }),
         ]);
         let (run, read, write) = (step(&p, Kind::Claude, "t1").unwrap(), step(&p, Kind::Claude, "t2").unwrap(), step(&p, Kind::Claude, "w").unwrap());
         assert!(run.cut && run.output.ends_with("line 4999") && run.output.starts_with("line ") && run.output.len() <= MAX_STEP_OUTPUT, "a command's end");
