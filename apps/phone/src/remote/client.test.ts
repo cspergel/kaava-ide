@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import serverMsgs from '../../../../crates/kaava-ipc/fixtures/server_msgs.json';
 import { AWAY_MS, Client, type Clock } from './client';
+import { bits } from './talk';
 
 /** The PC's end of a channel, and a clock the test turns. */
 class Pc implements Clock {
@@ -318,10 +319,12 @@ describe('an agent tab\'s conversation', () => {
     pc.pass(3_000);
     expect(pc.take('talk')).toEqual([]);
     talk({ from: 40 });
+    expect(bits(c.chats.get(1)!.items)).toHaveLength(2);
     pc.pass(1_500);
     expect(pc.take('talk')).toEqual([{ type: 'talk', session_id: 1, conv: 'k', from: 100, most: 80 }]);
     talk({ from: 100, to: 150, items: [{ kind: 'said', text: 'And more.' }], more: false });
     expect(texts()).toEqual(['Fix it', 'Fixed.', 'And more.']);
+    expect(bits(c.chats.get(1)!.items), 'read again once more came').toHaveLength(3);
     expect(c.chats.get(1)).toMatchObject({ to: 150, more: true });
   });
 

@@ -63,8 +63,15 @@ function once(items: Item[]): Item[] {
   });
 }
 
-/** The blocks, in order. A call with no end known is over once anything was said after it. */
+/** The blocks of each list last asked for: a chat's list is never added to, only replaced. */
+const made = new WeakMap<Item[], Bit[]>();
+/** The blocks, in order. A call with no end known is over once anything was said after it. Not to be changed. */
 export function bits(all: Item[]): Bit[] {
+  let out = made.get(all);
+  if (!out) made.set(all, (out = blocks(all)));
+  return out;
+}
+function blocks(all: Item[]): Bit[] {
   const items = once(all);
   const out: Bit[] = [];
   const ends = new Map<string, 'done' | 'failed'>();
