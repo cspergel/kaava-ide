@@ -1532,6 +1532,8 @@ struct Session {
     /// The phase this tab's agent, if it is not Claude, was last in (started as its tab, or typed in a
     /// shell): a turn's end is read from it.
     agent_phase: Option<timeline::capture::Phase>,
+    /// The phase of whatever agent is in it, as its result card's hub was last told.
+    turn_phase: Option<timeline::capture::Phase>,
     /// A plain shell tab's hub and each such agent's folder (its environment's), for one typed at its
     /// prompt: followed while it reports itself in it ([`kaava_ipc::AgentReport`]), or is seen in it.
     shell_hub: Option<std::sync::Weak<LinkHub>>,
@@ -1632,6 +1634,7 @@ impl Session {
             draft: Draft::default(),
             prompt_seen: false,
             agent_phase: None,
+            turn_phase: None,
             shell_hub: None,
             typed_homes: Vec::new(),
             typed: None,
@@ -1780,6 +1783,14 @@ impl Session {
                 u.codex_turn(home);
             }
             self.agent_phase = phase;
+        }
+        // Its own turn's result card: read at the turn's end.
+        if let (Some(m), Some(h)) = (&msg, &hub) {
+            let phase = self.agent_by(&m.facts, Some(h)).and_then(|a| a.phase(&m.facts));
+            if phase != self.turn_phase {
+                h.cards.phase(self.info.session_id, phase, claude_agent::clock::now_ms());
+                self.turn_phase = phase;
+            }
         }
         // The playbook runner (the controller plan, M2.2): only while a run is active.
         if let (Some(m), Some(h)) = (&msg, &self.links)
@@ -2600,6 +2611,21 @@ impl crate::hook_hub::Sessions for LinkHub {
 }
 
 impl LinkHub {
+    /// Tab `id`'s conversation, its transcript, and whose it is (blocking; no lock held).
+    fn talk_file(&self, id: SessionId) -> Option<(String, std::path::PathBuf, crate::agents::talk::Kind)> {
+        let other = self.others.lock().unwrap().get(&id).cloned();
+        let link = self.links.lock().unwrap().get(&id).cloned()?;
+        let start = self.sessions.upgrade()?.lock().unwrap().get(&id).and_then(|s| s.info.cwd.clone());
+        let now = link.conversation_id?;
+        let (path, kind) = if let Some((agent, home)) = other {
+            (agent.transcript(&home, &now, None)?, agent.talk()?)
+        } else {
+            let claude = crate::agents::for_program(Program::Claude)?;
+            (claude.transcript(&claude.home(None)?, &now, link.cwd.as_deref().or(start.as_deref()))?, crate::agents::talk::Kind::Claude)
+        };
+        Some((now, path, kind))
+    }
+
     fn new(sessions: &Sessions) -> Arc<Self> {
         let hooks_hub = crate::hook_hub::HookHub::new();
         let hub = Arc::new_cyclic(|me: &Weak<LinkHub>| {
@@ -2669,7 +2695,11 @@ impl LinkHub {
             }));
             let told = Arc::downgrade(&runs);
             let files = Arc::downgrade(&spy);
-            let cards = crate::card_hub::CardHub::new(Box::new(move |id, child| files.upgrade()?.child_file(id, child)));
+            let own = me.clone();
+            let cards = crate::card_hub::CardHub::new(
+                Box::new(move |id, child| files.upgrade()?.child_file(id, child)),
+                Box::new(move |id| own.upgrade()?.talk_file(id)),
+            );
             let made = Arc::downgrade(&cards);
             spy.on_state(Arc::new(move |id, state| {
                 if let Some(r) = told.upgrade() {
@@ -2884,6 +2914,7 @@ impl LinkHub {
         if let (LinkState::Linked, Some(conv)) = (view.state, view.conversation_id.as_deref()) {
             self.spy.linked(id, conv, view.cwd.clone());
             self.sent.linked(id, conv);
+            self.cards.linked(id, conv);
             self.radar.linked(id, view.cwd.as_deref());
             if let Some(u) = self.usage.get() {
                 u.linked(id, conv);
@@ -2965,6 +2996,7 @@ impl LinkHub {
             }
             self.spy.linked(id, conv, cwd.clone());
             self.sent.linked(id, conv);
+            self.cards.linked(id, conv);
             self.radar.linked(id, cwd.as_deref());
             if let Some(u) = self.usage.get() {
                 u.linked(id, conv);
@@ -4591,6 +4623,13 @@ impl SessionManager {
         for (id, state) in self.links.spy.states() {
             self.links.cards.spy(id, &state);
         }
+        // The tabs at their prompt now: what their own agent did last.
+        let idle: Vec<SessionId> = self.sessions.lock().unwrap().iter().filter(|(_, s)| s.info.alive && s.turn_phase == Some(timeline::capture::Phase::Idle)).map(|(id, _)| *id).collect();
+        for id in idle {
+            if self.link_of(id).is_some_and(|l| l.state == LinkState::Linked) {
+                self.links.cards.idle(id);
+            }
+        }
     }
 
     /// Every linked tab's Spy state goes to `backlog` from now on ([`kaava_ipc::ServerMsg::Spy`]),
@@ -5063,17 +5102,7 @@ impl SessionManager {
 
     /// Tab `id`'s conversation, its transcript, and whose it is.
     fn talk_file(&self, id: SessionId) -> Option<(String, std::path::PathBuf, crate::agents::talk::Kind)> {
-        use crate::agents::talk;
-        let other = self.links.others.lock().unwrap().get(&id).cloned();
-        let (now, link_cwd, start) = self.resume_facts(id);
-        let now = now?;
-        let (path, kind) = if let Some((agent, home)) = other {
-            (agent.transcript(&home, &now, None)?, agent.talk()?)
-        } else {
-            let claude = crate::agents::for_program(Program::Claude)?;
-            (claude.transcript(&claude.home(None)?, &now, link_cwd.as_deref().or(start.as_deref()))?, talk::Kind::Claude)
-        };
-        Some((now, path, kind))
+        self.links.talk_file(id)
     }
 
     /// An agent tab's last finished answer, from its own transcript, secrets masked as a brief's are

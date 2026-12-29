@@ -9,7 +9,7 @@
 //!   argument with a space in it is a first message: its turn starts at once.
 //! - **Its session** is made at the first message: its folder, a half written `meta.json`, then the whole one.
 //! - **On stdin lines:** `prompt <text>`, `tool <command>` (a `Shell` call), `again` (its message written once
-//!   more, as in a long turn), `answer <text>` (the turn's end), `busy`, `approve`, `idle` (titles), `exit`;
+//!   more, as in a long turn), `edit <path>` (a `StrReplace` call, nothing written), `answer <text>` (the turn's end), `busy`, `approve`, `idle` (titles), `exit`;
 //!   `hook <event>`: the program named by `<exe>.hook` is run as Claude's hook, with the event as Grok words
 //!   it (both ways); `plainhook <event>`: in Claude's words alone.
 use std::{
@@ -133,6 +133,11 @@ fn main() {
                 calls += 1;
                 s.write("assistant", json!([{ "type": "text", "text": "A note." }, { "type": "tool_use", "id": format!("call-{calls}"), "name": "Shell", "input": { "command": rest } }]));
                 println!("fake-grok tool {rest}");
+            }
+            "edit" => {
+                calls += 1;
+                s.write("assistant", json!([{ "type": "tool_use", "id": format!("call-{calls}"), "name": "StrReplace", "input": { "path": rest, "old_string": "a", "new_string": "b\nc" } }]));
+                println!("fake-grok edit {rest}");
             }
             "answer" => {
                 s.write("assistant", json!([{ "type": "text", "text": rest.replace('|', "\n") }]));
