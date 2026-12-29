@@ -1,8 +1,8 @@
 //! The parity guard per adapter (the adapters plan, Task A4; P2), over the supervisor's own source,
-//! beside `parity_claude.rs` (unchanged): each adapter's resume and isolation flags are built only
+//! beside `parity_claude.rs`: each adapter's resume and isolation flags are built only
 //! in its own modules, listed in [`ALLOWED`]; no "continue the last one" form (`--continue`,
 //! `--last`, `--all`, `latest`) and no `--session-id` is in any code at all (comments and tests
-//! may name them), but for one reader ([`READS`]). Every adapter in the registry has its row, and what its `resume_args` and
+//! may name them), but for what the user typed being read ([`READS`]). Every adapter in the registry has its row, and what its `resume_args` and
 //! `isolate_args` build is only its row's flags.
 //!
 //! Codex's (Task C4) are subcommand words, not flags: `resume` and `fork`, built only in
@@ -16,6 +16,7 @@ use kaava_supervisor::agents::{ADAPTERS, ResumeMode};
 const ALLOWED: &[(&str, &[(&str, &str)])] = &[
     ("claude", &[("--resume", "agents/claude/resume.rs"), ("--fork-session", "agents/claude/resume.rs"), ("--worktree", "agents/claude/worktree.rs")]),
     ("codex", &[("resume", "agents/codex/resume.rs"), ("fork", "agents/codex/resume.rs")]),
+    ("grok", &[("--resume", "agents/grok/resume.rs"), ("--fork", "agents/grok/resume.rs")]),
 ];
 
 /// What the scan looks for of `arg`: a flag as itself; a word as an owned string made from its
@@ -31,9 +32,17 @@ fn needles(arg: &str) -> Vec<String> {
 /// In no code anywhere: D10 widened ("never continue the last one"), and no id chosen by Kaava.
 const NEVER: &[&str] = &["--continue", "--last", "--all", "\"latest\"", "--session-id"];
 
-/// The one reader of a `NEVER` form: a Codex the **user** started with one is told by its arguments. Only
-/// a comparison with it, whole, and only in this file: it is never built, there or anywhere.
-const READS: (&str, &[&str]) = ("agents/codex/typed.rs", &["|a| a == \"--last\"", "|a| a == \"--all\""]);
+/// The readers of these forms: an agent the **user** started with one is told by its arguments. Only a
+/// comparison with it, whole, and only in these files: it is never built, there or anywhere.
+const READS: &[(&str, &[&str])] = &[
+    ("agents/codex/typed.rs", &["|a| a == \"--last\"", "|a| a == \"--all\""]),
+    ("agents/grok/typed.rs", &["|a| a == \"--resume\"", "|a| a == \"--fork\"", "|a| a == \"--fork-session\"", "|a| a == \"--continue\"", "|a| a == \"--session-id\""]),
+];
+
+/// Whether `line` holds `needle` whole: `--fork` is not in `--fork-session`.
+fn holds(line: &str, needle: &str) -> bool {
+    line.match_indices(needle).any(|(i, _)| !needle.starts_with('-') || !line[i + needle.len()..].starts_with(|c: char| c == '-' || c.is_alphanumeric()))
+}
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -57,16 +66,17 @@ fn code(text: &str) -> Vec<String> {
 fn scan(rel: &str, text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (n, line) in code(text).iter().enumerate() {
-        for (_, flags) in ALLOWED {
-            for (flag, module) in *flags {
-                if needles(flag).iter().any(|w| line.contains(w.as_str())) && rel != *module {
-                    found.push(format!("{rel}:{}: {flag}", n + 1));
-                }
+        let line = READS.iter().filter(|(file, _)| rel == *file).flat_map(|(_, reads)| *reads).fold(line.clone(), |l, r| l.replace(r, ""));
+        let flags: std::collections::BTreeSet<&str> = ALLOWED.iter().flat_map(|(_, flags)| *flags).map(|(flag, _)| *flag).collect();
+        for flag in flags {
+            // Two agents may have a flag of one name: each in its own module.
+            let its_module = ALLOWED.iter().flat_map(|(_, flags)| *flags).any(|(f, module)| *f == flag && rel == *module);
+            if needles(flag).iter().any(|w| holds(&line, w)) && !its_module {
+                found.push(format!("{rel}:{}: {flag}", n + 1));
             }
         }
-        let read = READS.1.iter().filter(|_| rel == READS.0).fold(line.clone(), |l, r| l.replace(r, ""));
         for never in NEVER {
-            if read.contains(never) {
+            if line.contains(never) {
                 found.push(format!("{rel}:{}: {never}", n + 1));
             }
         }
@@ -133,6 +143,13 @@ fn the_guard_catches_a_continue_form_and_a_stray_flag() {
     assert!(scan("agents/codex/typed.rs", "if rest.iter().any(|a| a == \"--last\") {}").is_empty());
     assert_eq!(scan("session.rs", "if rest.iter().any(|a| a == \"--last\") {}").len(), 1);
     assert_eq!(scan("agents/codex/typed.rs", "if x.any(|a| a == \"--last\") { args.push(\"--last\".into()) }").len(), 1);
+    // Grok's: a flag of Claude's name, in its own module; what it reads is only compared with.
+    assert!(scan("agents/grok/resume.rs", "vec![\"--resume\".into(), id.into()]").is_empty());
+    assert_eq!(scan("agents/grok/resume.rs", "vec![\"--fork-session\".into()]").len(), 1, "not in its row");
+    assert_eq!(scan("session.rs", "vec![\"--fork\".into(), id]").len(), 1);
+    assert!(scan("agents/grok/typed.rs", "at(&|a| a == \"--continue\")").is_empty());
+    assert_eq!(scan("agents/grok/typed.rs", "args.push(\"--resume\".into())").len(), 1);
+    assert_eq!(scan("agents/grok/adapter.rs", "at(&|a| a == \"--continue\")").len(), 1);
     // Codex's words: built only in its resume.rs; a comparison with the bare word is no build.
     assert_eq!(scan("session.rs", "let a = vec![\"resume\".into(), id];").len(), 1);
     assert_eq!(scan("programs.rs", "args.push(String::from(\"fork\"));").len(), 1);

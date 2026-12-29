@@ -69,7 +69,7 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
 
     c.send(&ClientMsg::Agents).await;
     let ServerMsg::Agents { list } = c.expect(|m| matches!(m, ServerMsg::Agents { .. })).await else { unreachable!() };
-    assert_eq!(list.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+    assert_eq!(list.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude", "codex", "grok"]);
     let codex = &list[1];
     assert!(codex.installed, "KAAVA_CODEX_PATH resolves");
     assert_eq!((codex.label.as_str(), codex.caps.link, codex.caps.resume, codex.caps.composer, codex.caps.isolate), ("Codex CLI", true, true, false, false));

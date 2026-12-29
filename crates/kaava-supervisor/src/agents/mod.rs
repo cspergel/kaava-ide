@@ -5,7 +5,7 @@
 //!
 //! **The adapter seam** (`docs/plans/2026-11-27-agent-adapters-and-profiles.md`, §2.2, Part A):
 //! everything agent-specific sits behind one [`Adapter`] per agent CLI, in a static registry
-//! ([`ADAPTERS`]): Claude Code ([`claude::adapter::CLAUDE`]) and Codex CLI. A session no adapter
+//! ([`ADAPTERS`]): Claude Code ([`claude::adapter::CLAUDE`]), Codex CLI and Grok. A session no adapter
 //! knows (a shell) gets no phase rule, no link, no Spy: the neutral states only (AP4, "honest only"). An adapter is a static: one no live tab uses costs nothing
 //! beyond it.
 //!
@@ -14,6 +14,8 @@
 pub mod claude;
 // OpenAI's Codex CLI, the second adapter (the adapters plan, Part C).
 pub mod codex;
+// xAI's Grok CLI, the third.
+pub mod grok;
 // The call such an agent runs now, for the agents card and the phone.
 pub mod calls;
 // Any Agent Client Protocol agent, as a Kaava-drawn conversation (docs/plans/2026-11-29-acp-adapter.md).
@@ -242,7 +244,7 @@ pub struct WatchSet {
 }
 
 /// Every adapter, in the order they are asked.
-pub static ADAPTERS: &[&dyn Adapter] = &[&claude::adapter::CLAUDE, &codex::adapter::CODEX];
+pub static ADAPTERS: &[&dyn Adapter] = &[&claude::adapter::CLAUDE, &codex::adapter::CODEX, &grok::adapter::GROK];
 
 /// The adapter named `id`.
 pub fn adapter(id: &str) -> Option<&'static dyn Adapter> {

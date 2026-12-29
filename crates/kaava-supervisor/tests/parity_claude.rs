@@ -1,5 +1,6 @@
 //! The parity guard (Phase 1 plan, Task 11, E14), over the supervisor's own source: `--resume`
-//! and `--fork-session` are built in `agents/claude/resume.rs` only, `--worktree` (an isolated
+//! and `--fork-session` are built in `agents/claude/resume.rs` only (Grok has flags of the same names: in its
+//! folder they are held by `parity_agents.rs`, which names the one module that builds each), `--worktree` (an isolated
 //! session's) in `agents/claude/worktree.rs` only, and `--continue` and
 //! `--session-id` are in no code at all (comments may name them). A Claude tab otherwise runs
 //! with no argument and the user's own environment (`claude_link_e2e.rs` checks the argv and the
@@ -34,9 +35,10 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
     let mut found = Vec::new();
     for f in &files {
         let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let groks = rel.starts_with("agents/grok/");
         for (n, line) in code(&std::fs::read_to_string(f).unwrap()).iter().enumerate() {
             for flag in ["--resume", "--fork-session"] {
-                if line.contains(flag) && rel != "agents/claude/resume.rs" {
+                if line.contains(flag) && !groks && rel != "agents/claude/resume.rs" {
                     found.push(format!("{rel}:{}: {flag}", n + 1));
                 }
             }
@@ -45,7 +47,7 @@ fn resume_flags_are_built_in_one_place_and_continue_nowhere() {
                 found.push(format!("{rel}:{}: --worktree", n + 1));
             }
             for flag in ["--continue", "--session-id"] {
-                if line.contains(flag) {
+                if line.contains(flag) && !groks {
                     found.push(format!("{rel}:{}: {flag}", n + 1));
                 }
             }

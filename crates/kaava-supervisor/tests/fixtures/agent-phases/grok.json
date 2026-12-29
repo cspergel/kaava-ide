@@ -1,0 +1,20 @@
+{
+  "agent": "grok",
+  "source": "Grok 2.0.31's installed user guide, 05-configuration.md: title items by default action-required, spinner, activity, session-name, grok; the words \"Action required\". The spinner's frames and what stands between items are not in it: a braille glyph is taken for the spinner, and idle is said only of a title that ends with the item grok. UNVERIFIED: no recording yet. Read by tests/agent_phases.rs.",
+  "phases": "working | waiting (the supervisor's NeedsYou) | idle | unknown (the supervisor's None)",
+  "cases": [
+    { "name": "at its prompt, unnamed", "title": "grok", "cursor_hidden": false, "phase": "idle" },
+    { "name": "at its prompt, named", "title": "Fix the cart | grok", "cursor_hidden": false, "phase": "idle" },
+    { "name": "the cursor says nothing", "title": "Fix the cart | grok", "cursor_hidden": true, "phase": "idle" },
+    { "name": "a spinner, what it does, its name", "title": "⠋ Thinking | Fix the cart | grok", "cursor_hidden": false, "phase": "working" },
+    { "name": "the spinner alone", "title": "⠼", "cursor_hidden": false, "phase": "working" },
+    { "name": "an approval", "title": "Action required | Fix the cart | grok", "cursor_hidden": false, "phase": "waiting" },
+    { "name": "an approval while a spinner shows", "title": "⠋ Action Required | grok", "cursor_hidden": false, "phase": "waiting" },
+    { "name": "a glyph not known", "title": "◐ Fix the cart | grok", "cursor_hidden": false, "phase": "unknown" },
+    { "name": "a glyph with no space", "title": "⠋grok", "cursor_hidden": false, "phase": "unknown" },
+    { "name": "a title without its item", "title": "Fix the cart", "cursor_hidden": false, "phase": "unknown" },
+    { "name": "a folder of that name", "title": "C:\\Work\\grok", "cursor_hidden": false, "phase": "unknown" },
+    { "name": "a cleared title", "title": "", "cursor_hidden": false, "phase": "unknown" },
+    { "name": "nothing said yet", "title": null, "cursor_hidden": false, "phase": "unknown" }
+  ]
+}

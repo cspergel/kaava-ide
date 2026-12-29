@@ -12,7 +12,7 @@ use std::{
 use kaava_ipc::{TalkItem, TalkState};
 use serde_json::Value;
 
-use super::{clock, codex};
+use super::{clock, codex, grok};
 
 /// The most of a command shown when its line is opened.
 pub const WHAT_CAP: usize = 2000;
@@ -34,6 +34,7 @@ const NEAR: u64 = 64 << 10;
 pub enum Kind {
     Claude,
     Codex,
+    Grok,
 }
 
 /// What was read: `items` of the bytes `from..to` (`to` after a whole line), `more` before them.
@@ -85,6 +86,11 @@ pub fn last_answer(path: &Path, kind: Kind, id: &str) -> io::Result<Option<Answe
         let found = match kind {
             Kind::Claude => super::claude::brief::answer(w, id),
             Kind::Codex => codex::records::answer(w.records()),
+            Kind::Grok => grok::records::answer(w.records()).map(|a| {
+                // Its transcript gives an answer no time: its last turn's end, while it is the last.
+                let at = a.last.then(|| grok::records::ended_at(path, a.asked_at)).flatten();
+                (a.text, a.prompt, at)
+            }),
         };
         // With what it answers, it is whole: nothing before that changes it.
         let settled = found.as_ref().is_some_and(|(_, prompt, _)| prompt.is_some());
@@ -119,10 +125,15 @@ fn items(before: &[u8], bytes: &[u8], kind: Kind, id: &str) -> Vec<TalkItem> {
     if matches!(kind, Kind::Codex) {
         before.split(|b| *b == b'\n').filter(|l| !l.is_empty()).for_each(|l| codex_line(l, &mut began, &mut Vec::new()));
     }
+    let mut walk = grok::records::Walk::default();
+    if matches!(kind, Kind::Grok) {
+        before.split(|b| *b == b'\n').for_each(|l| drop(walk.line(l)));
+    }
     for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
         match kind {
             Kind::Claude => claude(line, id, &mut out),
             Kind::Codex => codex_line(line, &mut began, &mut out),
+            Kind::Grok => out.extend(walk.line(line).into_iter().filter_map(grok_item)),
         }
     }
     out
@@ -200,6 +211,17 @@ fn claude(line: &[u8], id: &str, out: &mut Vec<TalkItem>) {
         }
         _ => {}
     }
+}
+
+/// Whether a call failed is nowhere in Grok's transcript: `Done` is that it is over.
+fn grok_item(said: grok::records::Said) -> Option<TalkItem> {
+    use grok::records::Said;
+    Some(match said {
+        Said::Over(id) => TalkItem::Ended { id, state: TalkState::Done },
+        Said::Asked { text, at } => TalkItem::You { text: words(&text)?, at, mid: false },
+        Said::Told { text, .. } => TalkItem::Said { text: words(&text)?, at: None },
+        Said::Call { id, name, input } => TalkItem::Did { id, tool: name, what: grok::records::target(&input).map(what), about: str_of(&input, "description").map(super::record::cap_line).filter(|d| !d.is_empty()), at: None },
+    })
 }
 
 fn codex_line(line: &[u8], began: &mut bool, out: &mut Vec<TalkItem>) {
@@ -441,5 +463,23 @@ mod tests {
         let r = read(&p, Kind::Claude, "s", None, 3).unwrap();
         let Some(TalkItem::Said { text, .. }) = r.items.first() else { panic!() };
         assert!(text.ends_with('…') && text.len() <= TEXT_CAP + 3, "{}", text.len());
+    }
+
+    /// Grok's: what is new is read with what came just before it, so a call begun before is ended after,
+    /// and a message written again is not told again; a last line half written waits.
+    #[test]
+    fn a_grok_conversation_goes_on_where_it_was_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let you = r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Monday, Jan 5, 2026, 3:04 PM (UTC-5)</timestamp> <user_query>Fix it</user_query>"}]}}"#;
+        let call = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"Looking."},{"type":"tool_use","id":"t1","name":"Shell","input":{"command":"npm test"}}]}}"#;
+        let done = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"Fixed."}]}}"#;
+        std::fs::write(&p, format!("{you}\nnot json\n{call}\n{}", &you[..40])).unwrap();
+        let a = read(&p, Kind::Grok, "s", None, 50).unwrap();
+        assert!(matches!(&a.items[..], [TalkItem::You { text, at: Some(_), .. }, TalkItem::Said { .. }, TalkItem::Did { tool, what: Some(w), .. }] if text == "Fix it" && tool == "Shell" && w == "npm test"), "{:?}", a.items);
+        std::fs::write(&p, format!("{you}\nnot json\n{call}\n{you}\n{done}\n")).unwrap();
+        let b = read(&p, Kind::Grok, "s", Some(a.to), 50).unwrap();
+        assert!(matches!(&b.items[..], [TalkItem::Ended { id, state: TalkState::Done }, TalkItem::Said { text, .. }] if id == "t1" && text == "Fixed."), "{:?}", b.items);
+        assert_eq!(last_answer(&p, Kind::Grok, "s").unwrap(), Some(("Fixed.".into(), Some("Fix it".into()), None)));
     }
 }

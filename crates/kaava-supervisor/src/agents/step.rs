@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{
     codex::records::{SHELL_TOOLS, patch_text},
+    grok::records,
     talk::Kind,
     transcript,
 };
@@ -31,6 +32,7 @@ pub fn find(path: &Path, kind: Kind, id: &str, call: &str) -> io::Result<Option<
         let found = match kind {
             Kind::Claude => claude(lines, id, call),
             Kind::Codex => codex(lines, call),
+            Kind::Grok => grok(lines, call),
         };
         let settled = found.is_some();
         (found, settled)
@@ -166,6 +168,14 @@ fn codex(lines: impl Iterator<Item = Value>, call: &str) -> Option<Found> {
     let changes = patch_text(&input).map(|p| patch_changes(&p)).unwrap_or_default();
     let quiet = !changes.is_empty() && (output.trim_start().starts_with("Success") || output.trim() == "{}");
     Some(made(if quiet { "" } else { &output }, changes, tool == "exec" || SHELL_TOOLS.contains(&tool.as_str())))
+}
+
+/// Grok's transcript keeps no output: only what an edit changed can be shown, where its fields are known.
+fn grok(mut lines: impl Iterator<Item = Value>, call: &str) -> Option<Found> {
+    let used = lines.find_map(|r| r["message"]["content"].as_array()?.iter().find(|b| str_of(b, "type") == Some("tool_use") && str_of(b, "id") == Some(call)).cloned())?;
+    let path = records::edited(str_of(&used, "name")?, &used["input"])?.to_owned();
+    let diff = records::change(&used["input"])?;
+    Some(made("", vec![RemoteChange { path, diff, cut: false }], false))
 }
 
 /// A call's output without the lines Codex puts before it.
@@ -317,5 +327,22 @@ mod tests {
         assert!(run.cut && run.output.ends_with("line 4999") && run.output.starts_with("line ") && run.output.len() <= MAX_STEP_OUTPUT, "a command's end");
         assert!(read.cut && read.output.starts_with("line 0\n") && read.output.len() <= MAX_STEP_OUTPUT, "a file's start");
         assert!(write.changes[0].cut && write.changes[0].diff.len() <= MAX_STEP_CHANGES);
+    }
+
+    #[test]
+    fn a_grok_edit_shows_its_change_and_another_call_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let line = serde_json::json!({ "role": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "e1", "name": "StrReplace", "input": { "path": "src/a.rs", "old_string": "one", "new_string": "two\nthree" } },
+            { "type": "tool_use", "id": "s1", "name": "Shell", "input": { "command": "npm test" } },
+            { "type": "tool_use", "id": "e2", "name": "Write", "input": { "path": "src/b.rs", "mystery": "x" } } ] } });
+        std::fs::write(&p, format!("{line}\n")).unwrap();
+        let get = |call: &str| find(&p, Kind::Grok, "s", call).unwrap().map(|f| f.step);
+        let e = get("e1").unwrap();
+        assert_eq!((e.changes[0].path.as_str(), e.changes[0].diff.as_str()), ("src/a.rs", "-one\n+two\n+three"));
+        assert!(get("s1").is_none(), "its output is nowhere");
+        assert!(get("e2").is_none(), "its fields are not known");
+        assert!(get("zz").is_none());
     }
 }

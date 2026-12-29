@@ -1,0 +1,190 @@
+//! Grok as an [`Adapter`]. Its tabs are `program: shell` on the wire, with `agent: "grok"` (AP14).
+//!
+//! **What is not built**, and why:
+//! - `transcript`, `children`, `edits`, `shell_calls`: the Spy's hub reads only Claude's files (as for Codex).
+//!   What Grok's transcript says is read by `agents::calls` (the call now), the phone's chat and the last
+//!   answer. It names no subagent's file, and its shell and edit calls' fields are unverified.
+//! - `isolate`: its `-w` keeps the copy in Grok's own folder, where Kaava's binder does not look. A task in
+//!   its own copy is made by Kaava instead, and works.
+//! - `composer`: that it takes a paste whole, and that its phase settles as the composer needs, is unverified.
+//! - `usage`: its files hold tokens, not its plan's limits.
+//!
+//! **The phase rule**, by what Grok says itself first:
+//! - its own report (OSC 7501), by the words Codex uses for the same record. Grok sends it only where the
+//!   terminal answers a query Kaava does not know the form of, or with `program_status = "on"` in its
+//!   settings; its words are unverified, and one not known says nothing;
+//! - its title, by default `action-required`, `spinner`, `activity`, `session-name`, `grok`, those that apply.
+//!   The guide gives the items and the words "Action required", not the spinner's frames or what stands
+//!   between items. So: **needs you** when it holds "Action required"; **working** when it starts with a
+//!   braille glyph, alone or then a space; **idle** only when it ends with the item `grok` and starts with
+//!   a letter or a digit; anything else says nothing (a user can change or turn off the title).
+
+use std::path::{Path, PathBuf};
+
+use kaava_ipc::Program;
+
+use crate::{
+    agents::{Adapter, Caps, Launch, LeadWords, Phase, ResumeChecked, ResumeCtx, ResumeMode, ResumeRefused, UsageKind, WatchSet, link, tail::RecordParser, talk, typed},
+    environment::EnvVars,
+    signals::Facts,
+};
+
+pub struct Grok;
+
+/// The one Grok adapter (the registry's).
+pub static GROK: Grok = Grok;
+
+impl Adapter for Grok {
+    fn id(&self) -> &'static str {
+        "grok"
+    }
+
+    fn label(&self) -> &'static str {
+        "Grok"
+    }
+
+    fn program(&self) -> Program {
+        Program::Shell
+    }
+
+    fn caps(&self) -> Caps {
+        Caps { link: true, transcript: false, children: false, edits: false, shell_calls: false, resume: true, fork: true, isolate: false, composer: false, usage: UsageKind::None, lead: LeadWords::InOrder }
+    }
+
+    fn resolve(&self, env: &EnvVars) -> Result<Launch, String> {
+        let real = std::env::var_os("USERPROFILE");
+        let (exe, warning) = super::grok_program(env, std::env::var_os("KAAVA_GROK_PATH"), real.as_deref(), crate::state::guard::test_mode())?;
+        Ok(Launch { exe, args: Vec::new(), warning })
+    }
+
+    fn home(&self, env: Option<&EnvVars>) -> Option<PathBuf> {
+        super::grok_home(env)
+    }
+
+    fn phase(&self, facts: &Facts) -> Option<Phase> {
+        facts.agent.as_ref().filter(|r| r.app == "grok").and_then(crate::agents::codex::adapter::report_phase).or_else(|| phase(facts.title.as_deref()?))
+    }
+
+    fn transcript(&self, home: &Path, conv: &str, _cwd: Option<&str>) -> Option<PathBuf> {
+        super::transcript(home, conv)
+    }
+
+    fn records(&self, _conv: &str) -> Option<Box<dyn RecordParser>> {
+        Some(Box::new(super::records::GrokRecords::default()))
+    }
+
+    fn linker(&self, report: link::Report, at_prompt: link::AtPrompt) -> Option<Box<dyn link::Linker>> {
+        Some(Box::new(super::sessions::watch(report, at_prompt)))
+    }
+
+    fn watch_set(&self, _home: &Path, _conv: &str, transcript: &Path) -> WatchSet {
+        WatchSet { folder: transcript.parent().map(Path::to_path_buf), children: None }
+    }
+
+    fn resume_args(&self, mode: ResumeMode, conv: &str) -> Option<Vec<String>> {
+        super::resume::args(mode, conv)
+    }
+
+    fn resume_check(&self, home: &Path, conv: Option<&str>, ctx: &ResumeCtx<'_>) -> Result<ResumeChecked, ResumeRefused> {
+        super::resume::check(home, conv, ctx.link_cwd, ctx.start_cwd, ctx.held)
+    }
+
+    fn isolate_args(&self, _name: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    fn review_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(super::review::args(ask))
+    }
+
+    fn task_args(&self, ask: &str) -> Option<Vec<String>> {
+        Some(vec![crate::agents::first_message(ask)])
+    }
+
+    fn process(&self) -> Option<&'static str> {
+        Some("grok.exe")
+    }
+
+    /// The first: its background service is a `grok.exe` too, started by it.
+    fn running(&self, shell: (u32, u64)) -> Option<typed::Running> {
+        typed::running(shell, self.process()?, typed::Which::First)
+    }
+
+    fn titled(&self, title: &str) -> bool {
+        phase(title).is_some()
+    }
+
+    fn resumes(&self, args: &[String]) -> Option<typed::Resumes> {
+        let wants = super::typed::wants(args);
+        (wants != super::typed::Wants::New).then(|| -> typed::Resumes { Box::new(move |home, cwd, since, taken| super::typed::find(home, &wants, cwd, since, taken)) })
+    }
+
+    fn talk(&self) -> Option<talk::Kind> {
+        Some(talk::Kind::Grok)
+    }
+}
+
+/// The phase Grok's title says (see the module docs).
+pub fn phase(title: &str) -> Option<Phase> {
+    let title = title.trim();
+    if title.to_lowercase().contains("action required") {
+        return Some(Phase::NeedsYou);
+    }
+    let mut chars = title.chars();
+    let first = chars.next()?;
+    if ('\u{2801}'..='\u{28ff}').contains(&first) && (chars.as_str().is_empty() || chars.as_str().starts_with(' ')) {
+        return Some(Phase::Working);
+    }
+    let its = title.to_lowercase().strip_suffix("grok").is_some_and(|rest| rest.is_empty() || rest.ends_with(' '));
+    (its && first.is_alphanumeric()).then_some(Phase::Idle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents;
+
+    #[test]
+    fn its_title_says_only_what_it_surely_says() {
+        for (title, is) in [
+            ("grok", Some(Phase::Idle)),
+            ("Fix the cart - grok", Some(Phase::Idle)),
+            ("\u{280b} Thinking - Fix the cart - grok", Some(Phase::Working)),
+            ("\u{28ff}", Some(Phase::Working)),
+            ("Action required - Fix the cart - grok", Some(Phase::NeedsYou)),
+            ("\u{280b} Action Required", Some(Phase::NeedsYou)),
+            // Another glyph may be a spinner's frame not known: not idle.
+            ("\u{25d0} Fix the cart - grok", None),
+            ("\u{280b}grok-notes", None),
+            (r"C:\Work\grok", None),
+            ("Windows PowerShell", None),
+            ("", None),
+        ] {
+            assert_eq!(phase(title), is, "{title:?}");
+            assert_eq!(GROK.titled(title), is.is_some(), "{title:?}");
+        }
+    }
+
+    #[test]
+    fn its_own_report_comes_first_and_seen_ones_say_what_the_title_does() {
+        let f = |app: &str, state: &str, title: &str| Facts { title: Some(title.into()), cursor_hidden: false, progress: None, agent: Some(kaava_ipc::AgentReport { app: app.into(), state: state.into(), kind: None }) };
+        assert_eq!(GROK.phase(&f("grok", "blocked", "\u{280b} x")), Some(Phase::NeedsYou));
+        assert_eq!(GROK.phase(&f("grok", "a-new-word", "\u{280b} x")), Some(Phase::Working), "a word not known: its title's");
+        assert_eq!(GROK.phase(&f("codex", "blocked", "\u{280b} x")), Some(Phase::Working), "another's report");
+        for (title, state) in [(Some("\u{280b} x"), "working"), (Some("Action required"), "blocked"), (Some("grok"), "idle"), (Some("?"), "unknown"), (None, "unknown")] {
+            let r = agents::seen_report(&GROK, title);
+            assert_eq!((r.app.as_str(), r.state.as_str(), r.kind.as_deref()), ("grok", state, Some(kaava_ipc::AGENT_SEEN)));
+        }
+    }
+
+    #[test]
+    fn its_caps_are_what_is_built() {
+        let c = GROK.caps();
+        assert!(c.link && c.resume && c.fork);
+        assert!(!c.transcript && !c.children && !c.edits && !c.shell_calls && !c.composer && !c.isolate, "{c:?}");
+        assert_eq!(GROK.isolate_args("kaava-s01-x"), None);
+        assert_eq!(agents::wire_agent(&GROK).as_deref(), Some("grok"));
+        let wire = agents::wire_list().into_iter().find(|a| a.id == "grok").unwrap();
+        assert!(wire.caps.review && wire.caps.task);
+    }
+}
