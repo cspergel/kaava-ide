@@ -157,8 +157,40 @@ async fn a_codex_tab_starts_as_typed_links_by_its_rollout_and_resumes_by_its_id(
     // Ended: resumed by its id, exactly.
     c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
     c.expect(|m| matches!(m, ServerMsg::Exited { session_id, .. } if *session_id == a)).await;
-    c.send(&ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Resume, folder: None, profile: None, conversation: None }).await;
-    let ServerMsg::Resumed { session: b, .. } = c.expect(|m| matches!(m, ServerMsg::Resumed { .. })).await else { unreachable!() };
+    // 2026-12-29, must fail: asked several times at once, each passed the checks and Codex ran as often on
+    // one conversation. One runs, the others are told where. Each is answered by its own id, and so is
+    // one that can't start.
+    let resume = |conversation: Option<String>| Box::new(ClientMsg::ResumeAgent { session_id: a, mode: ResumeMode::Resume, folder: None, profile: None, conversation });
+    for req in 1..=5 {
+        c.send(&ClientMsg::Request { req, key: None, msg: resume((req == 5).then(|| conv.clone())) }).await;
+    }
+    let (mut resumed, mut refused, mut asked) = (vec![], vec![], vec![]);
+    for _ in 0..5 {
+        let ServerMsg::Answer { req, msg } = c.expect(|m| matches!(m, ServerMsg::Answer { .. })).await else { unreachable!() };
+        asked.push(req);
+        match *msg {
+            ServerMsg::Resumed { session, from } if from == a => resumed.push(session),
+            ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session, .. } => refused.push(live_session),
+            ServerMsg::Error { message } if req == 5 && message.contains("does not run Claude") => {}
+            m => panic!("{req}: {m:?}"),
+        }
+    }
+    asked.sort_unstable();
+    assert_eq!((asked, resumed.len()), (vec![1, 2, 3, 4, 5], 1), "one winner, each answered");
+    let b = resumed.remove(0);
+    assert_eq!(refused, vec![Some(b.session_id); 3]);
+    // 2026-12-29: one that comes now is told every link, then that this was all.
+    let mut late = Client::connect(port, TOKEN).await;
+    late.send(&ClientMsg::WatchLinks).await;
+    let mut known = vec![];
+    loop {
+        match late.next().await {
+            Frame::Msg(ServerMsg::Link { session_id, .. }) => known.push(session_id),
+            Frame::Msg(ServerMsg::LinksTold) => break,
+            _ => {}
+        }
+    }
+    assert!(known.contains(&a) && known.contains(&b.session_id), "{known:?}");
     assert_eq!(b.agent.as_deref(), Some("codex"));
     c.attach(b.session_id).await;
     c.output_until(b.session_id, &format!("fake-codex argv: [\"resume\", \"{conv}\"]")).await;

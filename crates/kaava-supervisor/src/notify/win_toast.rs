@@ -97,7 +97,7 @@ impl Os for WinOs {
 
 /// The process that owns the TCP connection from `peer` to our `local` (IPv4 loopback): its row in
 /// the system's connection table.
-fn tcp_owner(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
+pub(crate) fn tcp_owner(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS};
     const AF_INET: u32 = 2;
     let (SocketAddr::V4(peer), SocketAddr::V4(local)) = (peer, local) else { return None };

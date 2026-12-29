@@ -11,7 +11,7 @@ use std::{
 };
 
 use kaava_ipc::{MAX_TASK_DIFF, MAX_TASK_FILES, TaskBrought, TaskFileKind};
-use kaava_supervisor::task_copy::{self, Made};
+use kaava_supervisor::task_copy::{self, Ignored, Made};
 use scratch_git::{Repo, changes, root, snapshot};
 
 /// A repository, and a data folder of its own for the copies.
@@ -664,18 +664,54 @@ fn the_ignored_files_an_agent_made_are_named_and_what_builds_make_is_not() {
     w.r.write(".env", b"the project's");
     let m = w.make("Try it");
     let ignored = || task_copy::ignored(w.data.path(), &m.task.copy);
-    assert_eq!(ignored(), Some((vec![], 0)));
+    assert_eq!(ignored(), Ignored::default());
     for p in ["node_modules/x/index.js", "target/debug/a.exe", "run.log", "src/node_modules/y.db"] {
         put(&m, p, b"x");
     }
-    assert_eq!(ignored(), Some((vec![], 0)), "every build makes them");
+    assert_eq!(ignored(), Ignored::default(), "every build makes them");
     for p in [".env", "data/a.csv", "data/b.csv", "src/local.db", "z.db"] {
         put(&m, p, b"x");
     }
-    assert_eq!(ignored(), Some(([".env", "data/", "src/"].map(String::from).to_vec(), 1)));
+    assert_eq!(ignored(), Ignored { files: [".env", "data/", "src/"].map(String::from).to_vec(), more: 1, unknown: false });
     assert!(w.look(&m).files.is_empty(), "none is a change");
-    w.remove(&m.task.copy, false).unwrap();
-    assert_eq!(ignored(), None);
+    // 2026-12-29, must fail: it went unasked, whatever the look before had told.
+    let k = w.remove(&m.task.copy, false).unwrap_err();
+    assert!(k.unbrought && k.why.contains(".env, data/, src/ and 1 more"), "{k:?}");
+    assert!(Path::new(&m.task.copy).join("data/a.csv").exists());
+    // Git can't say: not told as nothing, and not taken away as nothing.
+    let index = PathBuf::from(w.r.git_in(Path::new(&m.task.copy), &["rev-parse", "--absolute-git-dir"]).trim()).join("kaava-index");
+    std::fs::write(&index, b"no index").unwrap();
+    assert_eq!(ignored(), Ignored { unknown: true, ..Ignored::default() });
+    let k = w.remove(&m.task.copy, false).unwrap_err();
+    assert!(k.unbrought && k.why.contains("couldn't say"), "{k:?}");
+    w.remove(&m.task.copy, true).unwrap();
+    assert!(ignored().unknown);
+}
+
+/// 2026-12-29, must fail: work staged in the copy and in none of its files (staged, then the file put
+/// back) went with it unasked. What the base or a commit has too is no such work.
+#[test]
+fn work_that_is_only_staged_is_never_lost_unasked() {
+    let w = World::new(&[("a.txt", b"a\n"), ("b.txt", b"b\n")], false);
+    w.r.write("b.txt", b"uncommitted\n");
+    let m = w.make("staged");
+    let copy = Path::new(&m.task.copy);
+    put(&m, "a.txt", b"staged work\n");
+    w.r.git_in(copy, &["add", "a.txt", "b.txt"]);
+    put(&m, "a.txt", b"a\n");
+    assert!(w.look(&m).files.is_empty(), "no file of it changed");
+    let k = w.remove(&m.task.copy, false).unwrap_err();
+    assert!(k.unbrought && k.why.contains("a.txt") && !k.why.contains("b.txt"), "{k:?}");
+    // Committed: its branch keeps it, and stays.
+    w.r.git_in(copy, &["commit", "-qm", "kept"]);
+    assert_eq!(w.remove(&m.task.copy, false), Ok(()));
+    assert!(w.branches().contains("kaava/staged"));
+    // Staged and brought in: nothing is lost.
+    let m = w.make("brought");
+    put(&m, "a.txt", b"A\n");
+    w.r.git_in(Path::new(&m.task.copy), &["add", "a.txt"]);
+    assert_eq!(w.bring(&m), TaskBrought::Done { files: 1 });
+    assert_eq!(w.remove(&m.task.copy, false), Ok(()));
 }
 
 /// 2026-12-28, must fail: a supervisor killed as it made a copy left it there for good, with its branch.
@@ -744,7 +780,7 @@ fn an_agents_own_ignored_worktree_is_named_and_never_lost_unasked() {
         let w = World::new(&files, false);
         let m = w.make("own");
         let own = Path::new(&m.task.copy).join(".claude/worktrees");
-        let ignored = || task_copy::ignored(w.data.path(), &m.task.copy).unwrap();
+        let ignored = || { let i = task_copy::ignored(w.data.path(), &m.task.copy); assert!(!i.unknown); (i.files, i.more) };
         std::fs::create_dir_all(&own).unwrap();
         assert_eq!(ignored(), (vec![], 0), "an empty folder is nothing");
         put(&m, ".claude/worktrees/fix/main.rs", b"fn main() {}\n");
@@ -755,6 +791,7 @@ fn an_agents_own_ignored_worktree_is_named_and_never_lost_unasked() {
         assert!(k.unbrought && k.why.contains(".claude/worktrees"), "{k:?}");
         assert!(own.join("fix/main.rs").exists());
         std::fs::remove_dir_all(own.join("fix")).unwrap();
+        std::fs::remove_file(Path::new(&m.task.copy).join(".env")).unwrap();
         w.remove(&m.task.copy, false).unwrap();
         let m = w.make("knowingly");
         put(&m, ".claude/worktrees/fix/main.rs", b"x");

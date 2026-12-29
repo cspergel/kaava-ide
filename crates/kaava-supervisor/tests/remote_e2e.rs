@@ -36,11 +36,13 @@ async fn pc() -> Pc {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     common::bundled_conpty();
-    let manager = Arc::new(SessionManager::new(1 << 20));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("state")).unwrap();
+    let store = Arc::new(kaava_supervisor::state::Store::open(&dir.path().join("state")).unwrap());
+    let manager = Arc::new(SessionManager::new(1 << 20).with_store(store).unwrap());
     tokio::spawn(serve_with(listener, TOKEN.into(), Arc::clone(&manager), Arc::new(Notify::new()), ServerConfig::default()));
     let mut c = Client::connect(port, TOKEN).await;
     manager.set_phone_remote(true);
-    let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(work.to_string_lossy().into_owned()), cols: 100, rows: 30, profile: None, command: None }).await;
@@ -476,6 +478,47 @@ async fn a_locked_phone_sees_and_types_nothing() {
     assert!(!q.rows.values().any(|r| r.contains("never")), "typed while locked: {:?}", q.rows);
 }
 
+/// 2026-12-29, must fail: whoever held an unlocked phone could set another PIN, or none; and a PIN that
+/// could not be saved was told as set, and gone at the next start. A phone says the PIN there is; a
+/// wrong one is a try, the last of them shuts it out; the desktop says none, and lets it in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_changes_the_pin_only_by_the_one_there_is_and_once_it_is_saved() {
+    use kaava_ipc::{PhoneDevice, PinRefusal};
+    let mut pc = pc().await;
+    let mut p = Phone::new(&pc).await;
+    p.c.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
+    p.expect("let in, no PIN", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: false })).await;
+    async fn set(p: &mut Phone, pin: Option<&str>, old: Option<&str>) -> Result<bool, (PinRefusal, u8)> {
+        p.c.send(&ClientMsg::RemotePin { pin: pin.map(Into::into), old: old.map(Into::into) }).await;
+        match p.expect("the PIN's answer", |m| matches!(m, ServerMsg::RemoteUnlocked { .. } | ServerMsg::RemotePinRefused { .. } | ServerMsg::RemoteLocked { .. } | ServerMsg::Error { .. })).await {
+            ServerMsg::RemoteUnlocked { pin } => Ok(pin),
+            ServerMsg::RemotePinRefused { reason, tries } => Err((reason, tries)),
+            m => panic!("{m:?}"),
+        }
+    }
+    assert_eq!(set(&mut p, Some("481516"), None).await, Ok(true), "the first needs no other");
+    assert_eq!(set(&mut p, Some("12345"), Some("481516")).await, Err((PinRefusal::Bad, 5)));
+    assert_eq!(set(&mut p, None, None).await, Err((PinRefusal::Wrong, 5)), "not said: refused, and no guess");
+    assert_eq!(set(&mut p, None, Some("000000")).await, Err((PinRefusal::Wrong, 4)));
+    assert_eq!(set(&mut p, Some("234234"), Some("481516")).await, Ok(true), "the right one, and its tries are whole again");
+    // Not saved: the old one stays, here and there.
+    let sql = |q: &'static str| pc.manager.store().unwrap().exec(move |db| Ok(db.conn().execute_batch(q)?)).unwrap();
+    sql("PRAGMA query_only=ON");
+    assert_eq!(set(&mut p, None, Some("234234")).await, Err((PinRefusal::NotSaved, 5)));
+    sql("PRAGMA query_only=OFF");
+    for left in (0..5).rev() {
+        assert_eq!(set(&mut p, None, Some("481516")).await, Err((PinRefusal::Wrong, left)));
+    }
+    p.c.send(&ClientMsg::List).await;
+    p.expect("out", |m| if matches!(m, ServerMsg::RemoteLocked { tries: 0 }) { true } else { panic!("{m:?}") }).await;
+    p.c.send(&ClientMsg::RemoteUnlock { pin: "234234".into() }).await;
+    p.expect("still out", |m| matches!(m, ServerMsg::RemoteLocked { tries: 0 })).await;
+    pc.c.send(&ClientMsg::RemotePin { pin: Some("342342".into()), old: None }).await;
+    pc.c.expect(|m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+    p.c.send(&ClientMsg::RemoteUnlock { pin: "342342".into() }).await;
+    p.expect("in again", |m| matches!(m, ServerMsg::RemoteUnlocked { pin: true })).await;
+}
+
 /// The switch and the PIN outlast the supervisor (a real one, killed and run again on the same state);
 /// the desktop is never told the PIN's hash, no client can set it as a setting, and the desktop can
 /// take it away.
@@ -522,11 +565,20 @@ async fn the_switch_and_the_pin_are_kept_across_a_restart() {
     pc.send(&ClientMsg::LoadState { client: "native".into() }).await;
     let ServerMsg::State { settings, .. } = pc.expect(|m| matches!(m, ServerMsg::State { .. })).await else { unreachable!() };
     assert!(settings.contains_key("phone_remote") && !settings.contains_key("phone_pin"), "{:?}", settings.keys());
+    // Two wrong tries: they are kept too (2026-12-29, must fail: ending the supervisor gave five new ones).
+    let mut guess = Client::connect_raw(e.port).await;
+    guess.send(&ClientMsg::Hello { token: e.token.clone(), role: Some(Role::Bridge) }).await;
+    guess.next().await;
+    guess.send(&ClientMsg::RemoteDevice { device: PhoneDevice { id: "a".into(), name: "iPhone".into() } }).await;
+    for left in [4, 3] {
+        guess.send(&ClientMsg::RemoteUnlock { pin: "000000".into() }).await;
+        guess.expect(|m| matches!(m, ServerMsg::RemoteLocked { tries } if *tries == left)).await;
+    }
     first.kill().unwrap();
     first.wait().unwrap();
 
     let (mut second, e) = run(dir.path()).await;
-    assert!(matches!(phone(&e).await, ServerMsg::RemoteLocked { tries: 5 }), "the PIN was forgotten");
+    assert!(matches!(phone(&e).await, ServerMsg::RemoteLocked { tries: 3 }), "the PIN or its tries were forgotten");
     let mut pc = Client::connect(e.port, &e.token).await;
     pc.send(&ClientMsg::SetSetting { key: "phone_pin".into(), value: "x$y".into() }).await;
     assert!(pc.expect_error().await.contains("unknown setting"));

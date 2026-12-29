@@ -13,7 +13,7 @@ mod common;
 use std::{sync::Arc, time::Duration};
 
 use common::{Client, Frame};
-use kaava_ipc::{ClientMsg, LinkState, Program, ServerMsg, SessionId};
+use kaava_ipc::{ClientMsg, LinkState, Program, ResumeMode, ResumeRefusal, ServerMsg, SessionId};
 use kaava_supervisor::{
     server::{ServerConfig, serve_with},
     session::SessionManager,
@@ -62,6 +62,7 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     // SAFETY: the only test in this binary, and nothing else runs yet.
     unsafe {
         std::env::set_var("KAAVA_CODEX_HOME", &home);
+        std::env::set_var("KAAVA_CODEX_PATH", &fake);
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -73,7 +74,8 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     c.send(&ClientMsg::WatchSignals).await;
 
     let cwd = work.to_string_lossy().into_owned();
-    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd), cols: 100, rows: 30, profile: None, command: None }).await;
+    let resume = |conv: &str| ClientMsg::ResumeIn { cwd: cwd.clone(), conversation: conv.into(), mode: ResumeMode::Resume, cols: 100, rows: 30, agent: Some("codex".into()) };
+    c.send(&ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd.clone()), cols: 100, rows: 30, profile: None, command: None }).await;
     let ServerMsg::Spawned { session: tab } = c.expect(|m| matches!(m, ServerMsg::Spawned { .. })).await else { unreachable!() };
     let a = tab.session_id;
     assert_eq!((tab.program, tab.agent.as_deref()), (Program::Shell, None));
@@ -90,6 +92,11 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     c.send(&ClientMsg::Input { session_id: a, data: "prompt fix the lint\r".into() }).await;
     let conv = link(&mut c, a, LinkState::Linked).await.expect("a conversation");
     assert!(c.output(a).contains(&format!("fake-codex ready {conv}")), "linked to its own session: {}", c.output(a));
+    // 2026-12-29, must fail: it held nothing (its process is not known), so its conversation could be
+    // resumed in a second tab while it ran here.
+    c.send(&resume(&conv)).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await;
+    assert!(matches!(m, ServerMsg::ResumeRefused { reason: ResumeRefusal::LiveHere, live_session: Some(s), .. } if s == a), "{m:?}");
     c.send(&ClientMsg::Input { session_id: a, data: "approve\r".into() }).await;
     reported(&mut c, a, Some("blocked")).await;
 
@@ -157,5 +164,10 @@ async fn codex_typed_in_a_shell_is_followed_while_it_reports_itself() {
     assert_ne!(link(&mut c, a, LinkState::Linked).await.as_deref(), Some(conv.as_str()));
     c.send(&ClientMsg::Input { session_id: a, data: "exit\r".into() }).await;
     link(&mut c, a, LinkState::NotLinked).await;
+    // Left by its Codex, it is free.
+    c.send(&resume(&conv)).await;
+    let m = c.expect(|m| matches!(m, ServerMsg::ResumeRefused { .. } | ServerMsg::Spawned { .. } | ServerMsg::Error { .. })).await;
+    let ServerMsg::Spawned { session } = m else { panic!("{m:?}") };
+    c.send(&ClientMsg::Kill { session_id: session.session_id }).await;
     c.send(&ClientMsg::Kill { session_id: a }).await;
 }

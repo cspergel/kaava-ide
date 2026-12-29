@@ -29,6 +29,8 @@ pub struct Desk {
     /// The phones connected now: their connection's key and name.
     here: Mutex<Vec<(usize, String)>>,
     pub pin: Mutex<Pin>,
+    /// Held while the PIN is set or removed, from the old one's check to the new one saved: one at a time.
+    pub pin_change: Mutex<()>,
     /// The tasks phones gave, asked of the desktop.
     asks: Mutex<Asks>,
     /// The critiques and discussions phones asked for (duo.rs).
@@ -39,12 +41,16 @@ pub struct Desk {
 }
 
 /// The PIN a phone away for [`PIN_AFTER`] must say. Kept as a salted, slow hash; the tries are
-/// counted per phone, in memory.
+/// counted per phone, and saved: a restart gives none back.
 #[derive(Default)]
 pub struct Pin {
     /// `<salt>$<hash>`, both hex.
     kept: Option<String>,
-    wrong: HashMap<String, u8>,
+    wrong: BTreeMap<String, u8>,
+    /// Tries being looked at now.
+    trying: HashMap<String, u8>,
+    /// `wrong` changed since it was saved.
+    unsaved: bool,
     /// When each phone let in was last heard from.
     seen: HashMap<String, Instant>,
 }
@@ -89,7 +95,7 @@ pub struct Gift<'a> {
 
 const ROUNDS: u32 = 100_000;
 
-fn hash(salt: &str, pin: &str) -> String {
+pub(crate) fn hash(salt: &str, pin: &str) -> String {
     let mut h = Sha256::new().chain_update(salt).chain_update(pin).finalize();
     for _ in 0..ROUNDS {
         h = Sha256::new().chain_update(h).chain_update(salt).finalize();
@@ -97,32 +103,38 @@ fn hash(salt: &str, pin: &str) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What to keep of PIN `pin` (`None`: none, it is removed). Slow on purpose: never under a lock.
+pub fn hashed(pin: Option<&str>) -> Result<Option<String>, RemoteRefusal> {
+    if pin.is_some_and(|p| p.len() != PIN_DIGITS || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(RemoteRefusal::Bad);
+    }
+    Ok(pin.map(|p| {
+        let salt = uuid::Uuid::new_v4().simple().to_string();
+        let h = hash(&salt, p);
+        format!("{salt}${h}")
+    }))
+}
+
 impl Pin {
-    pub fn load(&mut self, kept: Option<String>) {
+    pub fn load(&mut self, kept: Option<String>, wrong: BTreeMap<String, u8>) {
         self.kept = kept.filter(|k| k.contains('$'));
+        self.wrong = wrong;
     }
 
     pub fn is_set(&self) -> bool {
         self.kept.is_some()
     }
 
-    /// Sets the PIN, or removes it: what to keep. Every count starts over; phones let in stay in.
-    pub fn set(&mut self, pin: Option<&str>) -> Result<Option<String>, RemoteRefusal> {
-        if pin.is_some_and(|p| p.len() != PIN_DIGITS || !p.bytes().all(|b| b.is_ascii_digit())) {
-            return Err(RemoteRefusal::Bad);
-        }
+    /// The PIN is `kept` now ([`hashed`]). Every count starts over; phones let in stay in.
+    pub fn put(&mut self, kept: Option<String>) {
         self.wrong.clear();
-        self.kept = pin.map(|p| {
-            let salt = uuid::Uuid::new_v4().simple().to_string();
-            let h = hash(&salt, p);
-            format!("{salt}${h}")
-        });
-        Ok(self.kept.clone())
+        self.unsaved = false;
+        self.kept = kept;
     }
 
     /// Whether phone `device` may go on without the PIN at `now`.
     pub fn lets_in(&self, device: &str, now: Instant) -> bool {
-        self.kept.is_none() || self.seen.get(device).is_some_and(|t| now.saturating_duration_since(*t) < PIN_AFTER)
+        self.kept.is_none() || (self.tries(device) > 0 && self.seen.get(device).is_some_and(|t| now.saturating_duration_since(*t) < PIN_AFTER))
     }
 
     /// Phone `device`, let in, is heard from.
@@ -134,20 +146,60 @@ impl Pin {
         PIN_TRIES - self.wrong.get(device).copied().unwrap_or(0).min(PIN_TRIES)
     }
 
+    /// The wrong tries, by phone, to keep.
+    pub fn wrong(&self) -> BTreeMap<String, u8> {
+        self.wrong.clone()
+    }
+}
+
+impl Desk {
     /// Phone `device` says `pin`: whether it is let in. Locked out, not even the right one does.
-    pub fn unlock(&mut self, device: &str, pin: &str, now: Instant) -> bool {
-        let Some(kept) = &self.kept else { return true };
-        if self.tries(device) == 0 {
-            return false;
+    pub fn unlock(&self, device: &str, pin: &str, now: Instant) -> bool {
+        let right = self.right(device, pin, &hash);
+        if right {
+            self.pin.lock().unwrap().heard(device, now);
         }
+        right
+    }
+
+    /// Whether `pin`, said by phone `device`, is the PIN (or there is none): a wrong one is a try less.
+    /// `hash`, slow, runs with the lock free, so no other phone or window waits for it (found
+    /// 2026-12-29); the try is taken before it, so tries at once are no more than tries in turn.
+    pub fn right(&self, device: &str, pin: &str, hash: &dyn Fn(&str, &str) -> String) -> bool {
+        let kept = {
+            let mut p = self.pin.lock().unwrap();
+            let Some(kept) = p.kept.clone() else { return true };
+            if p.tries(device) <= p.trying.get(device).copied().unwrap_or(0) {
+                return false;
+            }
+            *p.trying.entry(device.to_owned()).or_default() += 1;
+            kept
+        };
         let (salt, want) = kept.split_once('$').expect("checked when loaded");
-        if hash(salt, pin) != want {
-            *self.wrong.entry(device.to_owned()).or_default() += 1;
-            return false;
+        let right = hash(salt, pin) == want;
+        let mut p = self.pin.lock().unwrap();
+        if let Some(n) = p.trying.get_mut(device) {
+            *n -= 1;
+            if *n == 0 {
+                p.trying.remove(device);
+            }
         }
-        self.wrong.remove(device);
-        self.heard(device, now);
-        true
+        if p.kept.as_ref() != Some(&kept) {
+            // Set again or removed meanwhile: this said the old one.
+            return p.kept.is_none();
+        }
+        if right {
+            p.unsaved |= p.wrong.remove(device).is_some();
+        } else {
+            *p.wrong.entry(device.to_owned()).or_default() += 1;
+            p.unsaved = true;
+        }
+        right
+    }
+
+    /// Whether the wrong tries changed since this was last asked: to be saved.
+    pub fn tries_unsaved(&self) -> bool {
+        std::mem::take(&mut self.pin.lock().unwrap().unsaved)
     }
 }
 
@@ -442,27 +494,61 @@ mod tests {
     /// lock that phone out, the right one then too, until it is set again; kept as no PIN.
     #[test]
     fn the_pin_lets_in_the_phone_that_says_it_and_locks_out_one_that_guesses() {
-        let (mut p, t) = (Pin::default(), Instant::now());
-        assert!(p.lets_in("a", t) && p.unlock("a", "anything", t), "none set");
+        let (d, t) = (Desk::default(), Instant::now());
+        let lets_in = |id: &str, t| d.pin.lock().unwrap().lets_in(id, t);
+        let tries = |id: &str| d.pin.lock().unwrap().tries(id);
+        assert!(lets_in("a", t) && d.unlock("z", "anything", t), "none set");
         for bad in ["12345", "1234567", "12345x", ""] {
-            assert_eq!(p.set(Some(bad)), Err(RemoteRefusal::Bad), "{bad:?}");
+            assert_eq!(hashed(Some(bad)), Err(RemoteRefusal::Bad), "{bad:?}");
         }
-        let kept = p.set(Some("481516")).unwrap().unwrap();
+        let kept = hashed(Some("481516")).unwrap().unwrap();
         assert!(!kept.contains("481516"));
-        let mut p = Pin::default();
-        p.load(Some(kept));
-        assert!(!p.lets_in("a", t));
-        assert!(!p.unlock("a", "000000", t) && p.tries("a") == 4);
-        assert!(p.unlock("a", "481516", t) && p.tries("a") == 5);
-        assert!(p.lets_in("a", t + PIN_AFTER - Duration::from_millis(1)) && !p.lets_in("a", t + PIN_AFTER) && !p.lets_in("b", t));
+        d.pin.lock().unwrap().load(Some(kept.clone()), BTreeMap::new());
+        assert!(!lets_in("a", t));
+        assert!(!d.unlock("a", "000000", t) && tries("a") == 4 && d.tries_unsaved());
+        assert!(d.unlock("a", "481516", t) && tries("a") == 5 && d.tries_unsaved());
+        assert!(d.unlock("a", "481516", t) && !d.tries_unsaved());
+        assert!(lets_in("a", t + PIN_AFTER - Duration::from_millis(1)) && !lets_in("a", t + PIN_AFTER) && !lets_in("b", t));
         for left in (0..5).rev() {
-            assert!(!p.unlock("b", "000000", t));
-            assert_eq!(p.tries("b"), left);
+            assert!(!d.unlock("b", "000000", t));
+            assert_eq!(tries("b"), left);
         }
-        assert!(!p.unlock("b", "481516", t), "locked out");
-        assert!(p.unlock("a", "481516", t), "another phone is not");
-        assert_eq!(p.set(None), Ok(None));
-        assert!(p.lets_in("b", t));
+        assert!(!d.unlock("b", "481516", t), "locked out");
+        assert!(d.unlock("a", "481516", t), "another phone is not");
+        // As kept over a restart: still locked out.
+        let wrong = d.pin.lock().unwrap().wrong();
+        let again = Desk::default();
+        again.pin.lock().unwrap().load(Some(kept), wrong);
+        assert!(!again.unlock("b", "481516", t) && again.unlock("a", "481516", t));
+        // One let in that then guesses at the PIN to change it is out too.
+        for _ in 0..5 {
+            assert!(!d.right("a", "000000", &hash));
+        }
+        assert!(!lets_in("a", t));
+        d.pin.lock().unwrap().put(hashed(None).unwrap());
+        assert!(lets_in("b", t));
+    }
+
+    /// 2026-12-29, must fail: the slow hash held the lock every phone's every message takes. Tries at once
+    /// are still counted: no more than five are looked at.
+    #[test]
+    fn the_pins_hash_holds_nobody_up_and_tries_at_once_are_counted() {
+        let d = Desk::default();
+        d.pin.lock().unwrap().load(Some("salt$right".into()), BTreeMap::new());
+        let looked = std::cell::Cell::new(0);
+        // Each try starts the next before it is done: all of them at once.
+        fn guess(d: &Desk, looked: &std::cell::Cell<u32>, more: u32) -> bool {
+            d.right("a", "000000", &|_, _| {
+                assert!(d.pin.try_lock().is_ok(), "the lock is held through the hash");
+                looked.set(looked.get() + 1);
+                if more > 0 {
+                    assert!(!guess(d, looked, more - 1));
+                }
+                "wrong".into()
+            })
+        }
+        assert!(!guess(&d, &looked, 9));
+        assert_eq!((looked.get(), d.pin.lock().unwrap().tries("a")), (5, 0));
     }
 
     const DESK: usize = 1 << 20;

@@ -1226,7 +1226,11 @@ pub enum ClientMsg {
     ///
     /// `key` ([`FEATURE_SPAWN_KEY`]): the client's own id of this one start, new for each and the same
     /// when it is asked again on a new connection because its answer was lost. A key already known
-    /// starts nothing: it is answered as the first was, once that is done.
+    /// starts nothing: it is answered as the first was, once that is done (a failure too: to try
+    /// again, a new key).
+    ///
+    /// Since [`FEATURE_SPAWN_KEY`], `resume_agent` in a request is answered so as well (`resumed`,
+    /// `error` or `resume_refused`).
     Request {
         req: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

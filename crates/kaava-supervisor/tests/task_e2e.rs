@@ -145,6 +145,28 @@ async fn typed(c: &mut Client, s: &SessionInfo, line: &str, says: &str) {
     c.output_until(s.session_id, says).await;
 }
 
+/// 2026-12-29, must fail with `spawned` alone replayed: a task asked again with its key is told both its
+/// answers, its copy too, and is given once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_asked_again_with_its_key_is_told_its_copy_and_given_once() {
+    let w = World::new();
+    let _stop = StopOnDrop(w.state.clone());
+    let r = Repo::new(&[("a.txt", b"one\n")]);
+    let (child, mut c) = w.start().await;
+    let mut got = Vec::new();
+    for req in [1, 2] {
+        c.send(&ClientMsg::Request { req, key: Some("task-1".into()), msg: Box::new(spawn("codex", &r.path, "Add a test")) }).await;
+        let ServerMsg::Answer { req: of, msg } = c.expect(|m| matches!(m, ServerMsg::Answer { .. })).await else { unreachable!() };
+        let ServerMsg::Spawned { session } = *msg else { panic!("{msg:?}") };
+        let ServerMsg::TaskStarted { session_id, task } = c.expect(|m| matches!(m, ServerMsg::TaskStarted { .. })).await else { unreachable!() };
+        assert_eq!((of, session_id), (req, session.session_id));
+        got.push((session_id, task));
+    }
+    assert_eq!(got[0], got[1]);
+    assert_eq!(w.copies().len(), 1);
+    w.stop(child).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_is_worked_on_in_its_copy_and_comes_back_on_the_users_click() {
     let w = World::new();

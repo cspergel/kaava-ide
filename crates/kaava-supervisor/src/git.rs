@@ -497,7 +497,7 @@ pub const INIT_ARGS: [&str; 1] = ["init"];
 /// `GIT_TEMPLATE_DIR`, `GIT_CONFIG_*`, `GIT_CEILING_DIRECTORIES`… Any of them could point
 /// `git init` at another repository, or change what it writes; none reaches it.
 pub fn is_git_var(name: &std::ffi::OsStr) -> bool {
-    name.to_str().is_some_and(|n| n.len() >= 4 && n[..4].eq_ignore_ascii_case("GIT_"))
+    name.to_str().is_some_and(|n| n.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("GIT_")))
 }
 
 /// The command for `git init` in `dir` (the seam the tests look at), with `git` the program to run
@@ -655,6 +655,9 @@ pub enum TaskCall<'a> {
     ApplyCheck,
     /// The patch on standard input applied to the files alone.
     Apply,
+    /// The id each file named on standard input (a line each) has as it is on disk now, a line each.
+    /// Writes nothing.
+    Ids,
 }
 
 /// The ref that keeps the base tree of the copy whose branch is `kaava/<words>`: under no name git
@@ -724,6 +727,7 @@ impl TaskCall<'_> {
             Self::Patch { from, to } => diff(&["-p", "-M", "--binary", "--full-index"], from, to)?,
             Self::ApplyCheck => words(&["apply", "--check", "-"]),
             Self::Apply => words(&["apply", "-"]),
+            Self::Ids => words(&["hash-object", "--stdin-paths"]),
             _ => return None,
         })
     }
@@ -740,7 +744,7 @@ impl TaskCall<'_> {
     }
 
     fn takes_input(&self) -> bool {
-        matches!(self, Self::AddPaths | Self::AddInfo | Self::ApplyCheck | Self::Apply)
+        matches!(self, Self::AddPaths | Self::AddInfo | Self::ApplyCheck | Self::Apply | Self::Ids)
     }
 
     /// How long it may take: it reads or writes every file of a project, or it doesn't.
@@ -1195,7 +1199,7 @@ mod tests {
             TaskCall::Where, TaskCall::Head, TaskCall::Stages, TaskCall::Untracked, TaskCall::Ignored, TaskCall::AddTracked, TaskCall::AddPaths, TaskCall::AddInfo, TaskCall::WriteTree,
             TaskCall::ReadTree { tree }, TaskCall::Fill { tree }, TaskCall::ToHead { commit }, TaskCall::AddCopy { branch, path, commit }, TaskCall::RemoveCopy { path }, TaskCall::Keep { branch, tree }, TaskCall::Unkeep { branch },
             TaskCall::Branches, TaskCall::Beyond { base: SHA, branch }, TaskCall::DropBranch { branch, at: SHA }, TaskCall::Raw { from, to }, TaskCall::Names { from, to }, TaskCall::Counts { from, to },
-            TaskCall::Text { from, to }, TaskCall::Patch { from, to }, TaskCall::ApplyCheck, TaskCall::Apply,
+            TaskCall::Text { from, to }, TaskCall::Patch { from, to }, TaskCall::ApplyCheck, TaskCall::Apply, TaskCall::Ids,
         ]
     }
 
@@ -1213,7 +1217,7 @@ mod tests {
             assert_eq!(args[..7], SAFE, "{call:?}");
             assert_eq!(args[7..27], TASK_SAFE, "{call:?}");
             let rest: Vec<&str> = args[27..].iter().map(String::as_str).collect();
-            assert!(["rev-parse", "ls-files", "add", "update-index", "write-tree", "read-tree", "worktree", "update-ref", "for-each-ref", "rev-list", "diff-tree", "apply"].contains(&rest[0]), "{rest:?}");
+            assert!(["rev-parse", "ls-files", "add", "update-index", "write-tree", "read-tree", "worktree", "update-ref", "for-each-ref", "rev-list", "diff-tree", "apply", "hash-object"].contains(&rest[0]), "{rest:?}");
             for never in ["--3way", "-3", "--reject", "--index", "--cached", "--unsafe-paths", "-A", "commit", "merge", "--textconv", "--ext-diff"] {
                 assert!(!rest.contains(&never), "{rest:?}");
             }

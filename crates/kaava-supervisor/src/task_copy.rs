@@ -28,6 +28,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    io::{Read as _, Seek as _, Write as _},
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -687,22 +688,59 @@ fn own_worktrees(dir: &Path) -> Option<Vec<String>> {
 }
 
 /// What goes with copy `copy` and shows in no change: its agents' own worktrees first, then the files git
-/// ignores. Some, and how many more. It was made without any, so its agent made them. `None`: it can't be
-/// told, or not soon. Takes no turn: nothing waits for it.
-pub fn ignored(data: &Path, copy: &str) -> Option<(Vec<String>, u32)> {
-    let c = open(&copies_root(data).ok()?, copy).ok()?;
+/// ignores. It was made without any, so its agent made them. Takes no turn: nothing waits for it.
+pub fn ignored(data: &Path, copy: &str) -> Ignored {
+    match copies_root(data).map_err(Not::from).and_then(|c| open(&c, copy)) {
+        Ok(c) => ignored_in(&c),
+        Err(_) => Ignored { unknown: true, ..Ignored::default() },
+    }
+}
+
+/// [`ignored`]'s answer: some, and how many `more`. `unknown`: git could not say, or not soon, so there
+/// may be others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ignored {
+    pub files: Vec<String>,
+    pub more: u32,
+    pub unknown: bool,
+}
+
+fn ignored_in(c: &Copy) -> Ignored {
     let index = c.git_dir.join(INDEX);
     let mut files = own_worktrees(&c.dir).unwrap_or_else(|| vec![AGENTS_OWN.to_owned()]);
-    let out = match ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::Ignored, Vec::new()) {
-        Ok(o) => o,
-        Err(_) if files.is_empty() => return None,
-        Err(_) => Vec::new(),
-    };
+    let out = ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::Ignored, Vec::new());
+    let unknown = out.is_err();
+    let out = out.unwrap_or_default();
     let (mut left, own) = (2_000, c.dir.join(win(AGENTS_OWN.trim_end_matches('/'))));
     files.extend(fields(&out).filter(|p| !p.to_lowercase().starts_with(AGENTS_OWN) && !p.split('/').any(made_again) && (!p.ends_with('/') || holds_other(&c.dir.join(win(p.trim_end_matches('/'))), &own, &mut left))));
     let more = files.len().saturating_sub(NAMED_IGNORED) as u32;
     files.truncate(NAMED_IGNORED);
-    Some((files, more))
+    Ignored { files, more, unknown }
+}
+
+/// The files whose staged content is nowhere else: not in the copy's base, nor in a commit of its branch
+/// (which stays when the copy goes). Asked when its files themselves hold no change.
+fn staged_only(c: &Copy, scratch: &Scratch) -> Result<Vec<String>, String> {
+    let index = scratch.0.join("staged");
+    match std::fs::copy(c.git_dir.join("index"), &index) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let staged = line(&ask(TaskAt { index: Some(&index), ..c.at() }, TaskCall::WriteTree, Vec::new())?);
+    let head = line(&ask(c.at(), TaskCall::Head, Vec::new())?);
+    let mut only: Option<Vec<String>> = None;
+    for known in [c.record.base.as_str(), c.record.commit.as_str(), head.as_str()] {
+        // A deletion that is only staged loses nothing.
+        let new: HashSet<String> = raw(&ask(c.at(), TaskCall::Raw { from: known, to: &staged }, Vec::new())?).into_iter().filter(|r| r.mode != "0").map(|r| r.path).collect();
+        only = Some(match only {
+            None => new.into_iter().collect(),
+            Some(o) => o.into_iter().filter(|p| new.contains(p)).collect(),
+        });
+    }
+    let mut only = only.unwrap_or_default();
+    only.sort();
+    Ok(only)
 }
 
 fn made_again(name: &str) -> bool {
@@ -713,7 +751,8 @@ fn made_again(name: &str) -> bool {
 /// Whether a file that is not [`made_again`] is in folder `dir` (git names a folder that holds only
 /// ignored files as one), but for folder `but`; so it is taken once `left` entries were looked at.
 fn holds_other(dir: &Path, but: &Path, left: &mut u32) -> bool {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    let Ok(entries) = std::fs::read_dir(dir) else { return true };
+    for e in entries.flatten() {
         if *left == 0 {
             return true;
         }
@@ -904,22 +943,31 @@ fn try_bring(data: &Path, copy: &str, tree: &str) -> Result<TaskBrought, Not> {
         if let Some(p) = paths.iter().find(|p| held(&root.join(win(p)))) {
             return Ok(TaskBrought::Failed { why: format!("{p} is open in another program: close it there and try again") });
         }
+        // What git is to leave of each: only a file that is so is Kaava's to put back.
+        let after: HashMap<String, String> = raw(&ask(c.at(), TaskCall::Raw { from: &start, to: tree }, Vec::new())?).into_iter().filter(|r| r.mode != "0").map(|r| (r.path, r.id)).collect();
         let aside = Aside::take(&root, &paths, &scratch)?;
         let done = run(project, TaskCall::Apply, patch);
         match done {
             Ok(o) if o.ok => {}
             other => {
-                let left = aside.put_back();
+                let (left, others) = aside.put_back(&|p| {
+                    let id = line(&ask(project, TaskCall::Ids, format!("{p}\n").into_bytes()).ok()?);
+                    Some(after.get(p) == Some(&id))
+                });
                 if !left.is_empty() {
                     return Ok(TaskBrought::Failed { why: format!("the changes went in only in part, and {} couldn't be put back; the project's files as they were are in {}", left.join(", "), scratch.keep().join("aside").display()) });
                 }
                 let why = match other {
                     Ok(o) => match refused(&o, &paths) {
                         TaskBrought::Failed { why } => why,
+                        // Refused before a file was written.
                         b => return Ok(b),
                     },
                     Err(why) => why,
                 };
+                if !others.is_empty() {
+                    return Ok(TaskBrought::Failed { why: format!("{why}; {} changed meanwhile and {} left as now, every other file is as it was; the project's files as they were are in {}", others.join(", "), if others.len() == 1 { "is" } else { "are" }, scratch.keep().join("aside").display()) });
+                }
                 return Ok(TaskBrought::Failed { why: format!("{why}; the project's files are as they were") });
             }
         }
@@ -1007,8 +1055,8 @@ fn held(p: &Path) -> bool {
 
 /// The project's files a patch touches, as they were before it.
 struct Aside {
-    /// Each file, and its copy (`None`: it wasn't there).
-    files: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Each file: git's path, its place, and its copy (`None`: it wasn't there).
+    files: Vec<(String, PathBuf, Option<PathBuf>)>,
     /// Folders that weren't there, outermost first.
     folders: Vec<PathBuf>,
 }
@@ -1031,41 +1079,81 @@ impl Aside {
             let mut above: Vec<PathBuf> = file.ancestors().skip(1).take_while(|a| !a.is_dir()).map(Path::to_path_buf).collect();
             above.reverse();
             folders.extend(above);
-            files.push((file, copy));
+            files.push((p.clone(), file, copy));
         }
         Ok(Self { files, folders })
     }
 
-    /// Puts every file back as it was; those it could not are named.
-    fn put_back(&self) -> Vec<String> {
-        let mut left = Vec::new();
+    /// Puts every file git changed back as it was. A file that is neither as it was nor as git was to
+    /// leave it (`ours`, by git's path; `None`: it can't be told) is another program's work since: it
+    /// stays as it is (found 2026-12-29). The files that couldn't be put back, and those left so.
+    fn put_back(&self, ours: &dyn Fn(&str) -> Option<bool>) -> (Vec<String>, Vec<String>) {
+        let (mut left, mut others) = (Vec::new(), Vec::new());
+        let mut done = |file: &Path, r: std::io::Result<bool>| match r {
+            Ok(true) => {}
+            Ok(false) => others.push(plain(file).display().to_string()),
+            Err(_) => left.push(plain(file).display().to_string()),
+        };
         // First what wasn't there: a new file can stand where a folder was, a new folder where a file was.
-        for (file, _) in self.files.iter().filter(|(_, c)| c.is_none()) {
-            if std::fs::symlink_metadata(file).is_ok_and(|m| !m.is_dir()) && std::fs::remove_file(file).is_err() {
-                left.push(plain(file).display().to_string());
+        for (p, file, _) in self.files.iter().filter(|(_, _, c)| c.is_none()) {
+            if std::fs::symlink_metadata(file).is_ok_and(|m| !m.is_dir()) {
+                done(file, change(file, None, &|| ours(p)));
             }
         }
         for f in self.folders.iter().rev() {
             let _ = std::fs::remove_dir(f);
         }
-        for (file, copy) in &self.files {
-            let now = std::fs::read(file).ok();
-            let back = match copy {
-                Some(c) => std::fs::read(c).and_then(|was| {
-                    if now.as_ref() == Some(&was) {
-                        return Ok(());
-                    }
+        for (p, file, copy) in &self.files {
+            let Some(copy) = copy else { continue };
+            let back = std::fs::read(copy).and_then(|was| {
+                if std::fs::symlink_metadata(file).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)) {
                     file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-                    std::fs::write(file, was)
-                }),
-                None => Ok(()),
-            };
-            if back.is_err() {
-                left.push(plain(file).display().to_string());
-            }
+                    // Only if it is still not there.
+                    return match std::fs::OpenOptions::new().write(true).create_new(true).open(file) {
+                        Ok(mut f) => f.write_all(&was).map(|()| true),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                        Err(e) => Err(e),
+                    };
+                }
+                change(file, Some(&was), &|| ours(p))
+            });
+            done(file, back);
         }
-        left
+        (left, others)
     }
+}
+
+/// Makes `file` hold `to` (`None`: takes it away), if it is `ours`: `false`, and untouched, if not. It is
+/// open to nobody else from the moment it is known to be as it was when `ours` was asked.
+fn change(file: &Path, to: Option<&[u8]>, ours: &dyn Fn() -> Option<bool>) -> std::io::Result<bool> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DISPOSITION_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FileDispositionInfo, SetFileInformationByHandle};
+    let now = std::fs::read(file)?;
+    if to == Some(&now[..]) {
+        return Ok(true);
+    }
+    match ours() {
+        Some(true) => {}
+        Some(false) => return Ok(false),
+        None => return Err(std::io::Error::other("Git can't say what is in it")),
+    }
+    let access = if to.is_some() { FILE_GENERIC_READ | FILE_GENERIC_WRITE } else { FILE_GENERIC_READ | DELETE };
+    let mut f = std::fs::OpenOptions::new().access_mode(access).share_mode(0).open(file)?;
+    let mut still = Vec::with_capacity(now.len());
+    f.read_to_end(&mut still)?;
+    if still != now {
+        return Ok(false);
+    }
+    let Some(to) = to else {
+        let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open with DELETE for the call's length; the struct is the one the class names, by its size.
+        let ok = unsafe { SetFileInformationByHandle(f.as_raw_handle(), FileDispositionInfo, (&raw const gone).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) };
+        return if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(true) };
+    };
+    f.seek(std::io::SeekFrom::Start(0))?;
+    f.set_len(0)?;
+    f.write_all(to)?;
+    Ok(true)
 }
 
 // ---- Taking a copy away ----
@@ -1075,6 +1163,13 @@ impl Aside {
 pub struct Kept {
     pub why: String,
     pub unbrought: bool,
+}
+
+/// The first of `files`, and how many beyond them and `more`.
+fn some(files: &[String], more: u32) -> String {
+    let more = more as usize + files.len().saturating_sub(NAMED_IGNORED);
+    let named = files[..files.len().min(NAMED_IGNORED)].join(", ");
+    if more == 0 { named } else { format!("{named} and {more} more") }
 }
 
 /// Takes copy `copy` away, and its branch if nothing was committed on it. Refused while one of `busy`
@@ -1106,6 +1201,21 @@ pub fn remove(data: &Path, copy: &str, lose: bool, busy: impl FnOnce() -> Vec<(S
             Ok(s) if s.tree == c.record.base => return Err(own()),
             Ok(_) => return Err(Kept { why: "it holds changes that were not brought in".into(), unbrought: true }),
             Err(e) => return Err(Kept { why: format!("it may hold changes that were not brought in: {e}"), unbrought: true }),
+        }
+        // What shows in no change and goes with it all the same: asked now, not what a look told earlier
+        // (found 2026-12-29).
+        let lost = |why: String| Err(Kept { why, unbrought: true });
+        match staged_only(&c, &scratch) {
+            Ok(s) if s.is_empty() => {}
+            Ok(s) => return lost(format!("it holds work that is only staged in Git: {}", some(&s, 0))),
+            Err(e) => return lost(format!("it may hold work that is only staged in Git: {e}")),
+        }
+        let i = ignored_in(&c);
+        if !i.files.is_empty() {
+            return lost(format!("it holds files Git ignores, which are not brought in: {}", some(&i.files, i.more)));
+        }
+        if i.unknown {
+            return lost("it may hold files Git ignores, which are not brought in: Git couldn't say".into());
         }
     }
     // Moved aside first, in one step: a program that still has it open stops this before anything is lost.
@@ -1175,5 +1285,39 @@ mod tests {
         let TaskBrought::Conflict { files } = refused(&TaskOut { ok: false, out: Vec::new(), err: err.into() }, &paths) else { panic!() };
         assert_eq!(files, ["a b.txt", "img.png", "new.txt"]);
         assert_eq!(refused(&TaskOut { ok: false, out: Vec::new(), err: "fatal: disk full\n".into() }, &paths), TaskBrought::Failed { why: "disk full".into() });
+    }
+
+    /// 2026-12-29, must fail without the check: what another program wrote between the copies set aside and
+    /// git's failure was deleted, or written over.
+    #[test]
+    fn putting_back_leaves_what_another_program_wrote_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, copies) = (dir.path().join("p"), dir.path().join("c"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(copies.join(SCRATCH)).unwrap();
+        let at = |p: &str| root.join(win(p));
+        for p in ["same", "ours", "theirs", "deleted", "unsure"] {
+            std::fs::write(at(p), "was").unwrap();
+        }
+        let scratch = Scratch::new(&copies).unwrap();
+        let paths = ["same", "ours", "theirs", "deleted", "unsure", "new/ours", "new2/theirs"].map(String::from);
+        let aside = Aside::take(&root, &paths, &scratch).unwrap();
+        std::fs::create_dir(at("new")).unwrap();
+        std::fs::create_dir(at("new2")).unwrap();
+        for p in ["ours", "new/ours"] {
+            std::fs::write(at(p), "git's").unwrap();
+        }
+        std::fs::remove_file(at("deleted")).unwrap();
+        for p in ["theirs", "new2/theirs", "unsure"] {
+            std::fs::write(at(p), "the user's").unwrap();
+        }
+        let ours = |p: &str| if p == "unsure" { None } else { Some(std::fs::read(at(p)).unwrap() == b"git's") };
+        let (left, others) = aside.put_back(&ours);
+        let name = |v: &[String]| v.iter().map(|p| Path::new(p).strip_prefix(&root).unwrap().display().to_string()).collect::<Vec<_>>();
+        assert_eq!((name(&left), name(&others)), (vec!["unsure".to_owned()], vec![r"new2\theirs".to_owned(), "theirs".into()]));
+        for (p, holds) in [("same", "was"), ("ours", "was"), ("deleted", "was"), ("theirs", "the user's"), ("new2/theirs", "the user's"), ("unsure", "the user's")] {
+            assert_eq!(std::fs::read_to_string(at(p)).unwrap(), holds, "{p}");
+        }
+        assert!(!at("new").exists(), "git's own new file and folder went");
     }
 }

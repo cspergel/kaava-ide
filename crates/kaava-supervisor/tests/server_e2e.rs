@@ -153,7 +153,7 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     match c.next().await {
         Frame::Msg(ServerMsg::Welcome { supervisor_version, features }) => {
             assert_eq!(supervisor_version, env!("CARGO_PKG_VERSION"));
-            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_RESUME_IN_AGENT, kaava_ipc::FEATURE_HOOKS, kaava_ipc::missions::FEATURE_MISSIONS, "result_cards", kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE, kaava_ipc::FEATURE_PLAN_SURVEY, kaava_ipc::FEATURE_PLAN_FIND, kaava_ipc::FEATURE_AGENT_TEAMS, kaava_ipc::FEATURE_SHELL_COMMAND, kaava_ipc::FEATURE_ACP, kaava_ipc::FEATURE_SPAWN_REQ, kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_PHONE_DUO, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK, kaava_ipc::FEATURE_TALK_DESK, kaava_ipc::FEATURE_SENT_RUNS]);
+            assert_eq!(features, [kaava_ipc::FEATURE_FOCUS, kaava_ipc::FEATURE_KITTY, kaava_ipc::FEATURE_PAUSE, kaava_ipc::FEATURE_SNAPSHOT, kaava_ipc::FEATURE_SIGNALS, kaava_ipc::FEATURE_AGENT_LINK, kaava_ipc::FEATURE_WORKTREE, kaava_ipc::FEATURE_SPY, kaava_ipc::FEATURE_SPY_BATCH, kaava_ipc::FEATURE_REPO, kaava_ipc::FEATURE_COLLISIONS, kaava_ipc::FEATURE_PEEK, kaava_ipc::FEATURE_COMPOSE, kaava_ipc::FEATURE_PLAN, kaava_ipc::FEATURE_INTERRUPT, kaava_ipc::FEATURE_ISOLATE, kaava_ipc::FEATURE_TRIGGERS, kaava_ipc::FEATURE_BRIDGE_ROLE, kaava_ipc::FEATURE_REMOTE_LINK, kaava_ipc::FEATURE_AGENTS, kaava_ipc::FEATURE_CONVERSATIONS, kaava_ipc::FEATURE_RESUME_IN_AGENT, kaava_ipc::FEATURE_HOOKS, kaava_ipc::missions::FEATURE_MISSIONS, "result_cards", kaava_ipc::FEATURE_PLAN_HISTORY, kaava_ipc::FEATURE_PLAN_FILES, kaava_ipc::FEATURE_PLAN_SOURCE, kaava_ipc::FEATURE_PERMISSION_MODE, kaava_ipc::FEATURE_PLAN_SURVEY, kaava_ipc::FEATURE_PLAN_FIND, kaava_ipc::FEATURE_AGENT_TEAMS, kaava_ipc::FEATURE_SHELL_COMMAND, kaava_ipc::FEATURE_ACP, kaava_ipc::FEATURE_SPAWN_REQ, kaava_ipc::FEATURE_SPAWN_KEY, kaava_ipc::FEATURE_LINKS_TOLD, kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_PHONE_DUO, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK, kaava_ipc::FEATURE_TALK_DESK, kaava_ipc::FEATURE_SENT_RUNS]);
         }
         other => panic!("expected welcome, got {other:?}"),
     }
@@ -210,11 +210,10 @@ async fn server_understands_every_message_of_the_shared_fixture() {
     send(&mut c, &mut sent, "brief", get("brief")).await;
     let err = c.expect_error().await;
     assert!(err.contains("no session 3"), "{err}");
-    // watch_links, with no Claude tab: nothing to tell, and nothing answers it.
+    // watch_links, with no Claude tab: that this was all, at once.
     send(&mut c, &mut sent, "watch_links", get("watch_links")).await;
-    c.send(&ClientMsg::List).await;
     match c.next().await {
-        Frame::Msg(ServerMsg::Sessions { .. }) => {}
+        Frame::Msg(ServerMsg::LinksTold) => {}
         other => panic!("watch_links was answered: {other:?}"),
     }
     // The Spy: watch_spy, with no Claude tab, is answered by nothing; a child nobody knows has no
@@ -604,6 +603,70 @@ async fn sessions_report_the_folder_they_run_in() {
     let cwd_of = |id: SessionId| sessions.iter().find(|s| s.session_id == id).and_then(|s| s.cwd.clone());
     assert_eq!(cwd_of(a.session_id), Some(asked.clone()));
     assert_eq!(cwd_of(b.session_id), Some(home));
+    srv.manager.kill_all();
+}
+
+/// 2026-12-29, must fail: a start asked again after a lost connection ran a second time. With its key
+/// it starts nothing: whoever asks, on whatever connection, while it is starting or after, is
+/// answered as the first; another key is another start; a key that is none starts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_asked_again_with_its_key_is_answered_and_not_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let shell = |cwd: &str| Box::new(ClientMsg::Spawn { program: Program::Shell, cwd: Some(cwd.into()), cols: 80, rows: 24, profile: None, command: None });
+    let ask = |req: u64, key: &str, cwd: &str| ClientMsg::Request { req, key: Some(key.into()), msg: shell(cwd) };
+    async fn answer(c: &mut Client) -> (u64, Result<SessionId, String>) {
+        match c.expect(|m| matches!(m, ServerMsg::Answer { .. })).await {
+            ServerMsg::Answer { req, msg } => match *msg {
+                ServerMsg::Spawned { session } => (req, Ok(session.session_id)),
+                ServerMsg::Error { message } => (req, Err(message)),
+                m => panic!("{m:?}"),
+            },
+            _ => unreachable!(),
+        }
+    }
+    let srv = start().await;
+    let mut a = Client::connect(srv.port, TOKEN).await;
+    let mut b = Client::connect(srv.port, TOKEN).await;
+    // The first connection goes before its answer comes.
+    let mut gone = Client::connect(srv.port, TOKEN).await;
+    gone.send(&ask(1, "start-1", &cwd)).await;
+    // Known once it is handled: a message after it is answered.
+    gone.send(&ClientMsg::List).await;
+    gone.expect(|m| matches!(m, ServerMsg::Sessions { .. })).await;
+    drop(gone);
+    a.send(&ask(7, "start-1", &cwd)).await;
+    b.send(&ask(8, "start-1", &cwd)).await;
+    let (first, second) = (answer(&mut a).await, answer(&mut b).await);
+    let id = first.1.clone().unwrap();
+    assert_eq!((first, second), ((7, Ok(id)), (8, Ok(id))));
+    // Long done: still known.
+    a.send(&ask(9, "start-1", &cwd)).await;
+    assert_eq!(answer(&mut a).await, (9, Ok(id)));
+    assert_eq!(srv.manager.list().len(), 1, "started once");
+    // Another key, another start.
+    a.send(&ask(10, "start-2", &cwd)).await;
+    assert_ne!(answer(&mut a).await.1.unwrap(), id);
+    // One refused is answered alike.
+    for req in [11, 12] {
+        a.send(&ask(req, "start-3", r"C:\no\such\dir\kaava-key")).await;
+        let (r, e) = answer(&mut a).await;
+        assert!(r == req && e.as_ref().is_err_and(|e| e.contains("does not exist")), "{e:?}");
+    }
+    // Refused by the reader, before any start: its own words, both times.
+    for req in [13, 14] {
+        a.send(&ClientMsg::Request { req, key: Some("start-4".into()), msg: Box::new(ClientMsg::Spawn { program: Program::Claude, cwd: Some(cwd.clone()), cols: 80, rows: 24, profile: None, command: Some(Box::new(kaava_ipc::ShellCommand::new("cmd.exe", &[]))) }) }).await;
+        let (r, e) = answer(&mut a).await;
+        assert!(r == req && e.as_ref().is_err_and(|e| e.contains("a command is for a shell tab only")), "{e:?}");
+    }
+    for bad in ["", "a b", "ключ", "a_b", &"k".repeat(65)] {
+        a.send(&ask(20, bad, &cwd)).await;
+        let (r, e) = answer(&mut a).await;
+        assert!(r == 20 && e.as_ref().is_err_and(|e| e.contains("a start's key")), "{bad:?}: {e:?}");
+    }
+    a.send(&ask(21, &"k".repeat(64), &cwd)).await;
+    assert!(answer(&mut a).await.1.is_ok());
+    assert_eq!(srv.manager.list().len(), 3);
     srv.manager.kill_all();
 }
 

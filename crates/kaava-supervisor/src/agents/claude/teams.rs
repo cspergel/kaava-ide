@@ -183,7 +183,7 @@ pub fn read_team(dir: &Path, name: &str, links: &[Link], now_ms: u64) -> AgentTe
 
 /// A task file's name: `<something>.json`, not a dot file (`.lock`, `.highwatermark`).
 fn is_task_file(name: &str) -> bool {
-    !name.starts_with('.') && name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(".json")
+    !name.starts_with('.') && name.len() > 5 && name.get(name.len() - 5..).is_some_and(|e| e.eq_ignore_ascii_case(".json"))
 }
 
 /// Every live team in `dir`.

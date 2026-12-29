@@ -342,7 +342,16 @@ fn finish_replacing(path: &Path, opened: &mut Opened) -> Result<()> {
         let _ = remove_new(path);
         return Ok(());
     }
-    let whole = open_rw(&new).ok().is_some_and(|c| user_version(&c).is_ok_and(|v| v > 0) && quick_check_passes(&c).unwrap_or(false));
+    // Only what is known of the file itself makes it no good. Trouble opening or reading it now (another
+    // program holds it, the disk) says nothing of it: it holds the user's tabs, so it stays for the next
+    // start (found 2026-12-29).
+    let looked = Connection::open_with_flags(&new, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .and_then(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? > 0 && quick_check_passes(&c)?));
+    let whole = match looked {
+        Ok(whole) => whole,
+        Err(e) if is_damage(&e) => false,
+        Err(e) => return Err(not_now(&e)),
+    };
     if !whole {
         return remove_new(path);
     }
@@ -752,6 +761,34 @@ mod tests {
         drop(held);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(tabs(&mut open(dir.path()).0), 3);
+    }
+
+    /// 2026-12-29, must fail: the new file, whole, held by another program at the next start (a virus scan),
+    /// counted as not whole and was deleted, and every tab with it.
+    #[test]
+    fn a_finished_rescue_that_cannot_be_opened_now_is_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let from = tempfile::tempdir().unwrap();
+        let bytes = damaged_with_tabs(from.path());
+        std::fs::write(from.path().join(FILE), &bytes).unwrap();
+        let (mut db, _) = open(from.path());
+        db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        drop(db);
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join(format!("{FILE}.new"));
+        std::fs::copy(from.path().join(FILE), &new).unwrap();
+        std::fs::write(dir.path().join(set_aside_name(T0 - 5)), &bytes).unwrap();
+        // Closed to every reader, but free to be deleted.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(4).open(&new).unwrap();
+        assert!(Db::open(dir.path(), clock_at(T0)).is_err());
+        drop(held);
+        assert!(new.exists() && !dir.path().join(FILE).exists());
+        assert_eq!(tabs(&mut open(dir.path()).0), 3);
+        // One that is no database goes, as before.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(format!("{FILE}.new")), vec![7u8; 8192]).unwrap();
+        assert_eq!(tabs(&mut open(dir.path()).0), 0);
+        assert!(!dir.path().join(format!("{FILE}.new")).exists());
     }
 
     /// 2026-12-28, must fail: one value of the wrong kind in what was read of a damaged file, and the new

@@ -17,7 +17,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use kaava_ipc::{ChildState, SentRun, SessionId, SpyState, TalkItem, TalkState};
@@ -38,6 +38,12 @@ pub const RUNS_MAX: usize = 8;
 /// The most of a log read (its end).
 const LOG_MAX: u64 = 2 << 20;
 const FILE_MAX: u64 = 8 << 20;
+/// How long a conversation that was not found is taken as not kept: its file may only be late, or the
+/// folder unreadable for a moment (found 2026-12-29: "Continue" then never came).
+const KEPT_AGAIN: Duration = Duration::from_secs(25);
+
+/// Which finished tasks' conversations were kept, by id: found once is enough; `Err`: not found then.
+type Kept = HashMap<String, Result<(), Instant>>;
 
 /// Told each tab whose runs changed.
 pub type Changed = Box<dyn Fn(SessionId) + Send + Sync>;
@@ -64,8 +70,6 @@ struct Home {
 struct State {
     /// Each Claude tab: Claude's folder, and its conversation once linked.
     tabs: HashMap<SessionId, (PathBuf, String)>,
-    /// Whether a finished task's conversation was kept, by its id: looked for once.
-    kept: HashMap<String, bool>,
     homes: HashMap<PathBuf, Home>,
     /// What was last told of each tab.
     told: HashMap<SessionId, Vec<SentRun>>,
@@ -74,6 +78,9 @@ struct State {
 pub struct SentRuns {
     me: Weak<Self>,
     state: Mutex<State>,
+    /// Held by the one look under way: files are read under this, never under `state`, which callers
+    /// that must not wait take.
+    kept: Mutex<Kept>,
     /// Codex's folder, for its rollouts.
     codex: Option<PathBuf>,
     changed: Changed,
@@ -81,7 +88,7 @@ pub struct SentRuns {
 
 impl SentRuns {
     pub fn new(codex: Option<PathBuf>, changed: Changed) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self { me: me.clone(), state: Mutex::default(), codex, changed })
+        Arc::new_cyclic(|me| Self { me: me.clone(), state: Mutex::default(), kept: Mutex::default(), codex, changed })
     }
 
     /// Tab `id` runs a Claude whose folder is `claude`.
@@ -123,8 +130,8 @@ impl SentRuns {
     /// Reads what changed under `claude`'s runs, and tells the tabs it concerns.
     fn look(&self, claude: &Path) {
         let root = STATE.iter().fold(claude.to_path_buf(), |p, s| p.join(s));
-        let mut tell = Vec::new();
-        {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let known: HashMap<PathBuf, (SystemTime, u64)> = {
             let mut s = self.state.lock().unwrap();
             if !s.tabs.values().any(|(h, _)| h == claude) {
                 return;
@@ -141,35 +148,53 @@ impl SentRuns {
                 })
                 .ok();
             }
-            let dirs: Vec<PathBuf> = fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
-            home.files.retain(|p, _| dirs.contains(p));
-            for dir in dirs {
-                let file = dir.join("state.json");
-                let Some(mark) = fs::metadata(&file).ok().filter(|m| m.len() <= FILE_MAX).and_then(|m| Some((m.modified().ok()?, m.len()))) else { continue };
-                if home.files.get(&dir).is_some_and(|(was, _)| *was == mark) {
-                    continue;
-                }
-                // Torn (it is rewritten in place): what was known stays, and the write's end wakes this again.
-                let Some(runs) = fs::read(&file).ok().and_then(|b| runs(&b, &dir)) else { continue };
-                home.files.insert(dir, (mark, runs));
+            home.files.iter().map(|(d, (mark, _))| (d.clone(), *mark)).collect()
+        };
+        let dirs: Vec<PathBuf> = fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        let mut fresh = Vec::new();
+        for dir in &dirs {
+            let file = dir.join("state.json");
+            let Some(mark) = fs::metadata(&file).ok().and_then(|m| Some((m.modified().ok()?, m.len()))) else { continue };
+            if known.get(dir) == Some(&mark) {
+                continue;
             }
+            // Torn (it is rewritten in place): what was known stays, and the write's end wakes this again.
+            let Some(runs) = read_whole(&file).and_then(|b| runs(&b, dir)) else { continue };
+            fresh.push((dir.clone(), (mark, runs)));
+        }
+        let (all, tabs) = {
+            let mut s = self.state.lock().unwrap();
+            // Its last tab may have ended meanwhile.
+            let Some(home) = s.homes.get_mut(claude) else { return };
+            home.files.retain(|p, _| dirs.contains(p));
+            home.files.extend(fresh);
             let all: Vec<Run> = home.files.values().flat_map(|(_, r)| r.iter().cloned()).collect();
             let tabs: Vec<(SessionId, String)> = s.tabs.iter().filter(|(_, (h, _))| h == claude).map(|(id, (_, c))| (*id, c.clone())).collect();
-            for (id, conv) in tabs {
-                let now = self.of(&all, &conv, &mut s.kept);
+            (all, tabs)
+        };
+        let now: Vec<(SessionId, String, Vec<SentRun>)> = tabs.into_iter().map(|(id, conv)| (id, conv.clone(), self.of(&all, &conv, &mut kept))).collect();
+        let mut tell = Vec::new();
+        {
+            let mut s = self.state.lock().unwrap();
+            for (id, conv, now) in now {
+                // Another conversation since, or ended: its own look tells.
+                if s.tabs.get(&id).is_none_or(|(_, c)| *c != conv) {
+                    continue;
+                }
                 if s.told.get(&id).map_or(!now.is_empty(), |was| *was != now) {
                     s.told.insert(id, now);
                     tell.push(id);
                 }
             }
         }
+        drop(kept);
         for id in tell {
             (self.changed)(id);
         }
     }
 
     /// Conversation `conv`'s runs, oldest first, as they are now.
-    fn of(&self, all: &[Run], conv: &str, kept: &mut HashMap<String, bool>) -> Vec<SentRun> {
+    fn of(&self, all: &[Run], conv: &str, kept: &mut Kept) -> Vec<SentRun> {
         let mut mine: Vec<&Run> = all.iter().filter(|r| !conv.is_empty() && r.from == conv).collect();
         mine.sort_by_key(|r| r.run.started_at);
         mine.drain(..mine.len().saturating_sub(RUNS_MAX));
@@ -181,10 +206,21 @@ impl SentRuns {
                 }
                 // While it works, its conversation is the plugin's to write.
                 let over = !run.review && run.state != ChildState::Working;
-                run.conversation = r.thread.clone().filter(|t| over && *kept.entry(t.clone()).or_insert_with(|| self.codex.as_deref().is_some_and(|c| super::rollout::find(c, t).is_some())));
+                run.conversation = r.thread.clone().filter(|t| over && self.is_kept(t, kept));
                 run
             })
             .collect()
+    }
+
+    fn is_kept(&self, thread: &str, kept: &mut Kept) -> bool {
+        match kept.get(thread) {
+            Some(Ok(())) => return true,
+            Some(Err(at)) if at.elapsed() < KEPT_AGAIN => return false,
+            _ => {}
+        }
+        let found = self.codex.as_deref().is_some_and(|c| super::rollout::find(c, thread).is_some());
+        kept.insert(thread.to_owned(), if found { Ok(()) } else { Err(Instant::now()) });
+        found
     }
 
     /// Tab `id`'s state with the runs its Claude sent; `None`: none.
@@ -223,9 +259,16 @@ impl SentRuns {
         let mut bytes = Vec::new();
         f.take(LOG_MAX).read_to_end(&mut bytes).ok()?;
         let mut items = vec![TalkItem::You { text: now.label, at: Some(now.started_at).filter(|t| *t > 0), mid: false }];
-        items.extend(log_items(&String::from_utf8_lossy(&bytes), done));
+        items.extend(log_items(&String::from_utf8_lossy(&bytes), done, now.review));
         Some(kaava_ipc::RemoteTalk { conv: run.to_owned(), from: 0, to: len, items, more: start > 0 })
     }
+}
+
+/// A file of the plugin's, whole; `None` over [`FILE_MAX`].
+fn read_whole(p: &Path) -> Option<Vec<u8>> {
+    let mut b = Vec::new();
+    fs::File::open(p).ok()?.take(FILE_MAX + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= FILE_MAX).then_some(b)
 }
 
 fn id_ok(id: &str) -> bool {
@@ -253,7 +296,7 @@ fn runs(bytes: &[u8], dir: &Path) -> Option<Vec<Run>> {
                 // Its end puts the answer's first line where what was asked was: its own file keeps that.
                 let asked = match state {
                     ChildState::Working => said.clone(),
-                    _ => fs::read(dir.join("jobs").join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|j| text(&j, "summary")),
+                    _ => read_whole(&dir.join("jobs").join(format!("{id}.json"))).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|j| text(&j, "summary")),
                 };
                 let label = asked.or_else(|| text(j, "title")).unwrap_or_else(|| "Codex".into());
                 let review = text(j, "jobClass").as_deref() == Some("review");
@@ -287,12 +330,15 @@ fn stamped(line: &str) -> Option<(u64, &str)> {
 }
 
 /// A log as a conversation: commands and calls as steps, messages and reviews as what was said. A line
-/// no rule here names is left out. `done`: the run is over, so nothing is still open.
-fn log_items(log: &str, done: bool) -> Vec<TalkItem> {
+/// no rule here names is left out. `done`: the run is over, so nothing is still open. `review`: its answer
+/// is JSON first, then said in words; an ordinary task's JSON is what it was asked for.
+fn log_items(log: &str, done: bool, review: bool) -> Vec<TalkItem> {
     let mut out: Vec<TalkItem> = Vec::new();
     // Steps not ended yet: what the line of its end names, and its id.
     let mut open: Vec<(String, String)> = Vec::new();
     let mut n = 0;
+    // A review's JSON, until its words come.
+    let mut unsaid: Option<TalkItem> = None;
     let mut lines = log.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((at, words)) = stamped(line) else { continue };
@@ -308,10 +354,12 @@ fn log_items(log: &str, done: bool) -> Vec<TalkItem> {
                 body.push('\n');
             }
             let body = body.trim();
-            // A review's answer is JSON first, then said in words as its final output; a task's final
-            // output is its last message again.
-            let json = body.starts_with('{') && serde_json::from_str::<Value>(body).is_ok();
+            // A task's final output is its last message again.
+            let json = review && body.starts_with('{') && serde_json::from_str::<Value>(body).is_ok();
             let again = out.iter().rev().find_map(|i| if let TalkItem::Said { text, .. } = i { Some(text == body) } else { None }) == Some(true);
+            if json {
+                unsaid = Some(TalkItem::Said { text: body.to_owned(), at: Some(at) });
+            }
             if body.is_empty() || json || again {
                 continue;
             }
@@ -339,6 +387,8 @@ fn log_items(log: &str, done: bool) -> Vec<TalkItem> {
         }
     }
     if done {
+        // Its words never came: better its JSON than no answer.
+        out.extend(unsaid.filter(|_| !out.iter().any(|i| matches!(i, TalkItem::Said { .. }))));
         out.extend(open.into_iter().map(|(_, id)| TalkItem::Ended { id, state: TalkState::Done }));
     }
     out
@@ -365,19 +415,49 @@ mod tests {
 
     #[test]
     fn a_log_is_told_as_steps_and_messages() {
-        let items = log_items(LOG, false);
+        let items = log_items(LOG, false, false);
         let did: Vec<_> = items.iter().filter_map(|i| if let TalkItem::Did { id, tool, what, .. } = i { Some((id.as_str(), tool.as_str(), what.as_deref().unwrap())) } else { None }).collect();
         assert_eq!(did, [("s1", "Bash", "npm test"), ("s2", "Bash", "rg \"a: b\" src"), ("s3", "Edit", "2 files")]);
         assert_eq!(ends(&items), [("s1".into(), TalkState::Failed), ("s3".into(), TalkState::Done)], "the search still runs");
         let said: Vec<_> = items.iter().filter_map(|i| if let TalkItem::Said { text, .. } = i { Some(text.as_str()) } else { None }).collect();
         assert_eq!(said, ["One fails.\n\n- [x] a list"], "its last message is not said twice");
-        assert_eq!(ends(&log_items(LOG, true)).last(), Some(&("s2".into(), TalkState::Done)), "a run that is over has nothing open");
+        assert_eq!(ends(&log_items(LOG, true, false)).last(), Some(&("s2".into(), TalkState::Done)), "a run that is over has nothing open");
     }
 
     #[test]
     fn a_reviews_json_is_left_out_for_its_words() {
         let log = "[2026-12-29T05:00:04.000Z] Assistant message\n{\"verdict\":\"ok\"}\n\n[2026-12-29T05:00:05.000Z] Final output\n# Review\nNothing found.\n";
-        assert_eq!(log_items(log, true), [TalkItem::Said { text: "# Review\nNothing found.".into(), at: clock::parse("2026-12-29T05:00:05.000Z") }]);
+        assert_eq!(log_items(log, true, true), [TalkItem::Said { text: "# Review\nNothing found.".into(), at: clock::parse("2026-12-29T05:00:05.000Z") }]);
+        // Cut short before its words: its JSON, once it is over.
+        let cut = log.split("\n\n").next().unwrap();
+        let json = TalkItem::Said { text: "{\"verdict\":\"ok\"}".into(), at: clock::parse("2026-12-29T05:00:04.000Z") };
+        assert_eq!((log_items(cut, false, true), log_items(cut, true, true)), (vec![], vec![json.clone()]));
+        // 2026-12-29, must fail: a task asked for JSON showed no answer at all.
+        assert_eq!(log_items(cut, true, false), [json]);
+    }
+
+    /// 2026-12-29, must fail: a conversation not there at the first look could never be continued; and a
+    /// run's file of any size was read whole.
+    #[test]
+    fn a_conversation_found_late_is_found_and_a_huge_file_is_not_read() {
+        let codex = scratch("late");
+        let r = SentRuns::new(Some(codex.clone()), Box::new(|_| {}));
+        let thread = "01900000-0000-7000-8000-000000000003";
+        let mut kept = Kept::new();
+        assert!(!r.is_kept(thread, &mut kept));
+        let day = codex.join("sessions").join("2026").join("12").join("29");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join(format!("rollout-2026-12-29T05-00-00-{thread}.jsonl")), "{}\n").unwrap();
+        assert!(!r.is_kept(thread, &mut kept), "not looked for at every wake");
+        kept.insert(thread.into(), Err(Instant::now().checked_sub(KEPT_AGAIN).unwrap()));
+        assert!(r.is_kept(thread, &mut kept));
+
+        let big = codex.join("big.json");
+        fs::File::create(&big).unwrap().set_len(FILE_MAX).unwrap();
+        assert_eq!(read_whole(&big).map(|b| b.len() as u64), Some(FILE_MAX));
+        fs::File::create(&big).unwrap().set_len(FILE_MAX + 1).unwrap();
+        assert_eq!(read_whole(&big), None);
+        let _ = fs::remove_dir_all(&codex);
     }
 
     fn scratch(name: &str) -> PathBuf {

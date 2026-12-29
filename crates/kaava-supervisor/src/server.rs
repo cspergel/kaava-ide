@@ -205,7 +205,7 @@ pub fn features(host: Option<&ConsoleHost>, persist: bool) -> Vec<String> {
         // ACP agents (the ACP plan, §4): with or without `state.db` (Resume needs it; a session doesn't).
         .chain([kaava_ipc::FEATURE_ACP])
         // Found 2026-12-15: spawns answered with their request's id (`request` / `answer`).
-        .chain([kaava_ipc::FEATURE_SPAWN_REQ])
+        .chain([kaava_ipc::FEATURE_SPAWN_REQ, kaava_ipc::FEATURE_SPAWN_KEY, kaava_ipc::FEATURE_LINKS_TOLD])
         // Kaava Remote (docs/design/phone-remote): understood; it does nothing until its setting is on.
         .chain([kaava_ipc::FEATURE_PHONE_REMOTE, kaava_ipc::FEATURE_PHONE_TALK, kaava_ipc::FEATURE_PHONE_SCROLL, kaava_ipc::FEATURE_PHONE_STEPS, kaava_ipc::FEATURE_PHONE_SHELLS, kaava_ipc::FEATURE_PHONE_TASKS, kaava_ipc::FEATURE_PHONE_DUO, kaava_ipc::FEATURE_ANSWER_DESK, kaava_ipc::FEATURE_REVIEW_HELPER, kaava_ipc::FEATURE_TASK, kaava_ipc::FEATURE_TALK_DESK, kaava_ipc::FEATURE_SENT_RUNS])
         // Project binders are rows in `state.db` too (their plan, PB6), and so are launch profiles
@@ -335,6 +335,8 @@ struct Shared {
     phone_push: Option<Arc<crate::phone_push::Hub>>,
     /// Start from phone (phone_start.rs): the rate limit, the options' watchers, the desktops.
     starts: crate::phone_start::Hub,
+    /// The starts asked with a key, and their answers ([`SpawnKeys`]).
+    keys: Arc<SpawnKeys>,
     /// Kaava Remote: the desktop's projects and names, for phones (desk.rs).
     desk: crate::desk::Desk,
     /// The Windows notification (notify/toast.rs; the review cards plan, Task 9): on Windows with
@@ -639,6 +641,7 @@ pub async fn serve_with(
     }
     let phone_on = manager.store().is_some_and(|store| store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get("phone").is_some_and(|v| v == "on")));
     let kept_pin = manager.store().and_then(|store| store.exec(records::phone_pin).ok().flatten());
+    let pin_tries = manager.store().and_then(|store| store.exec(records::phone_pin_tries).ok()).unwrap_or_default();
     // Kaava Remote: off unless the user turned it on.
     manager.set_phone_remote(manager.store().is_some_and(|store| store.exec(|db| records::load_state(db, "")).is_ok_and(|s| s.settings.get(kaava_ipc::PHONE_REMOTE_SETTING).is_some_and(|v| v == "on"))));
     // The hook feed (M8): its intake listens while `agent_hooks` is on (or KAAVA_HOOKS=1, a test's
@@ -693,7 +696,7 @@ pub async fn serve_with(
         features.push(kaava_ipc::FEATURE_MOCKUPS.into());
     }
     let desk = crate::desk::Desk::default();
-    desk.pin.lock().unwrap().load(kept_pin);
+    desk.pin.lock().unwrap().load(kept_pin, pin_tries);
     desk.log.lock().unwrap().load(manager.store().and_then(|store| store.exec(crate::phone_log::load).ok()).unwrap_or_default());
     // A supervisor killed as it made a task's copy left it half made.
     if manager.store().is_some() {
@@ -704,7 +707,7 @@ pub async fn serve_with(
             }
         });
     }
-    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), desk, toasts, acp: std::sync::OnceLock::new() });
+    let shared = Arc::new(Shared { token, manager, shutdown, spawns: Arc::default(), config, features, repos, reviews, timeline, plans, cos, mockups, teams, binders, push, trigger_watch: std::sync::Mutex::default(), bridge, pairing, phone_push, starts: crate::phone_start::Hub::default(), keys: Arc::default(), desk, toasts, acp: std::sync::OnceLock::new() });
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -777,6 +780,8 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
     };
     drop(permit);
     let (mut sink, mut source, authed) = handshake?;
+    // The right token, from a process a sandbox holds back (peer.rs): as the wrong one.
+    let authed = authed.filter(|_| !ends.is_some_and(|(peer, local)| crate::peer::held_back(peer, local)));
     let Some(role) = authed else {
         let _ = sink.send(text(&ServerMsg::Error { message: "unauthorized".into() })).await;
         let _ = sink.close().await;
@@ -813,9 +818,9 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                     // The role's allow-list first (the phone companion plan, §2.9): a refusal does nothing.
                     Ok(m) => {
                         // A request's spawn is handled as sent alone; its answer carries the id.
-                        let (req, m) = match conn.role_allows(&m).map(|()| m) {
-                            Ok(ClientMsg::Request { req, msg, .. }) => (Some(req), Ok(*msg)),
-                            other => (None, other),
+                        let (req, key, m) = match conn.role_allows(&m).map(|()| m) {
+                            Ok(ClientMsg::Request { req, key, msg }) => (Some(req), key, Ok(*msg)),
+                            other => (None, None, other),
                         };
                         match m {
                             Ok(ClientMsg::Request { .. }) => Err(anyhow!("a request inside a request")),
@@ -823,8 +828,13 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                             Ok(m) if conn.locked(&m) => Ok(()),
                             Ok(m) => {
                                 spawn = spawns(&m);
-                                conn.in_order.req = req.filter(|_| spawn);
-                                conn.role_allows(&m).and_then(|()| conn.handle(m))
+                                conn.in_order.req = req.filter(|_| spawn || matches!(m, ClientMsg::ResumeAgent { .. }));
+                                match conn.role_allows(&m).and_then(|()| conn.keyed(key)) {
+                                    Ok(true) => conn.handle(m),
+                                    // Asked before: answered as that one is.
+                                    Ok(false) => Ok(()),
+                                    Err(e) => Err(e),
+                                }
                             }
                             Err(e) => Err(e),
                         }
@@ -838,10 +848,10 @@ async fn handle_conn(stream: TcpStream, permit: OwnedSemaphorePermit, shared: Ar
                         let (turn, backlog) = (conn.in_order.turn(), Arc::clone(&conn.backlog));
                         tokio::spawn(async move { turn.send(&backlog, [error]).await });
                     } else {
-                        conn.backlog.send(error);
+                        conn.in_order.reply().send(&conn.backlog, error);
                     }
                 }
-                conn.in_order.req = None;
+                (conn.in_order.req, conn.in_order.key) = (None, None);
             }
             Some(lane) = overrun_rx.recv() => conn.overrun(&lane),
             Some(id) = prepared_rx.recv() => conn.prepared(id),
@@ -968,6 +978,8 @@ struct InOrder {
     last: Option<tokio::sync::oneshot::Receiver<()>>,
     /// The `request` id of the spawn being handled now, if it came in one.
     req: Option<u64>,
+    /// The key it was asked with.
+    key: Option<Arc<Keyed>>,
 }
 
 impl InOrder {
@@ -975,9 +987,14 @@ impl InOrder {
     fn turn(&mut self) -> Turn {
         let (done, next) = tokio::sync::oneshot::channel();
         if self.req.is_some() {
-            return Turn { before: None, done, req: self.req };
+            return Turn { before: None, done, reply: self.reply() };
         }
-        Turn { before: self.last.replace(next), done, req: self.req }
+        Turn { before: self.last.replace(next), done, reply: self.reply() }
+    }
+
+    /// Where the answer of what is handled now goes.
+    fn reply(&self) -> Reply {
+        Reply { req: self.req, key: self.key.clone() }
     }
 }
 
@@ -989,8 +1006,98 @@ const TURN_WAIT: Duration = Duration::from_secs(30);
 struct Turn {
     before: Option<tokio::sync::oneshot::Receiver<()>>,
     done: tokio::sync::oneshot::Sender<()>,
+    reply: Reply,
+}
+
+/// How a message is answered.
+struct Reply {
     /// Its `request` id: its answer goes as `answer`.
     req: Option<u64>,
+    key: Option<Arc<Keyed>>,
+}
+
+impl Reply {
+    fn send(&self, backlog: &Backlog, m: ServerMsg) {
+        self.send_all(backlog, vec![m]);
+    }
+
+    /// All that answers it, at once: a task's start has two, and one asked again is told both.
+    fn send_all(&self, backlog: &Backlog, msgs: Vec<ServerMsg>) {
+        if let Some(k) = &self.key {
+            k.told(&msgs);
+        }
+        for m in msgs {
+            backlog.send(answer(self.req, m));
+        }
+    }
+}
+
+/// The starts asked with a key (FEATURE_SPAWN_KEY), of every connection. A client whose connection
+/// broke before the answer came can't know whether its start ran: it asks again with the same key,
+/// which starts nothing and is answered as the first is (found 2026-12-29: a second agent ran unseen).
+#[derive(Default)]
+struct SpawnKeys(std::sync::Mutex<VecDeque<(String, Start)>>);
+
+/// The answers kept: a client asks again within seconds, so the oldest is long not needed.
+const KEYS_KEPT: usize = 256;
+
+enum Start {
+    /// Who else waits for its answer, and by which `req`.
+    Running(Vec<(std::sync::Weak<Backlog>, u64)>),
+    Done(Vec<ServerMsg>),
+}
+
+impl SpawnKeys {
+    /// `None`: `key` is known; request `req` of `backlog` is answered as the first is, now or once it is.
+    fn begin(self: &Arc<Self>, key: String, backlog: &Arc<Backlog>, req: u64) -> Option<Arc<Keyed>> {
+        let mut all = self.0.lock().unwrap();
+        match all.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, Start::Running(waiting))) => waiting.push((Arc::downgrade(backlog), req)),
+            Some((_, Start::Done(msgs))) => msgs.iter().for_each(|m| _ = backlog.send(answer(Some(req), m.clone()))),
+            None => {
+                // Never one still running: it would be started again.
+                if all.len() >= KEYS_KEPT
+                    && let Some(oldest) = all.iter().position(|(_, s)| matches!(s, Start::Done(_)))
+                {
+                    all.remove(oldest);
+                }
+                all.push_back((key.clone(), Start::Running(Vec::new())));
+                return Some(Arc::new(Keyed { key, keys: Arc::clone(self) }));
+            }
+        }
+        None
+    }
+
+    fn done(&self, key: &str, msgs: &[ServerMsg]) {
+        let mut all = self.0.lock().unwrap();
+        let Some((_, s @ Start::Running(_))) = all.iter_mut().find(|(k, _)| k == key) else { return };
+        let Start::Running(waiting) = std::mem::replace(s, Start::Done(msgs.to_vec())) else { return };
+        for (b, req) in waiting {
+            if let Some(b) = b.upgrade() {
+                msgs.iter().for_each(|m| _ = b.send(answer(Some(req), m.clone())));
+            }
+        }
+    }
+}
+
+/// A start with a key, being done. Gone without an answer (its work died), those who wait are told.
+struct Keyed {
+    key: String,
+    keys: Arc<SpawnKeys>,
+}
+
+impl Keyed {
+    fn told(&self, msgs: &[ServerMsg]) {
+        if msgs.iter().any(is_answer) {
+            self.keys.done(&self.key, msgs);
+        }
+    }
+}
+
+impl Drop for Keyed {
+    fn drop(&mut self) {
+        self.told(&[ServerMsg::Error { message: "the start ended without an answer".into() }]);
+    }
 }
 
 impl Turn {
@@ -1000,18 +1107,21 @@ impl Turn {
         if let Some(before) = self.before {
             let _ = tokio::time::timeout(TURN_WAIT, before).await;
         }
-        for m in msgs {
-            backlog.send(answer(self.req, m));
-        }
+        self.reply.send_all(backlog, msgs.into_iter().collect());
         let _ = self.done.send(());
     }
 }
 
-/// `m` as the answer to request `req` (`spawned`, `error`, `resume_refused`), else as it is.
+/// Whether `m` is what a start is answered with.
+fn is_answer(m: &ServerMsg) -> bool {
+    matches!(m, ServerMsg::Spawned { .. } | ServerMsg::Error { .. } | ServerMsg::Resumed { .. } | ServerMsg::ResumeRefused { .. })
+}
+
+/// `m` as the answer to request `req` ([`is_answer`]), else as it is.
 fn answer(req: Option<u64>, m: ServerMsg) -> ServerMsg {
-    match (req, m) {
-        (Some(req), m @ (ServerMsg::Spawned { .. } | ServerMsg::Error { .. } | ServerMsg::ResumeRefused { .. })) => ServerMsg::Answer { req, msg: Box::new(m) },
-        (_, m) => m,
+    match req {
+        Some(req) if is_answer(&m) => ServerMsg::Answer { req, msg: Box::new(m) },
+        _ => m,
     }
 }
 
@@ -1053,14 +1163,64 @@ impl Overrun {
 }
 
 impl Conn {
+    /// Notes the key of the request handled now: `false` if it is known, and so nothing is to be done.
+    /// Only a start's counts.
+    fn keyed(&mut self, key: Option<String>) -> Result<bool> {
+        let (Some(key), Some(req)) = (key, self.in_order.req) else { return Ok(true) };
+        anyhow::ensure!(!key.is_empty() && key.len() <= kaava_ipc::MAX_SPAWN_KEY && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "a start's key is 1 to {} letters, digits and -", kaava_ipc::MAX_SPAWN_KEY);
+        self.in_order.key = self.shared.keys.begin(key, &self.backlog, req);
+        Ok(self.in_order.key.is_some())
+    }
+
+    /// Saves the wrong tries at the PIN, if they changed: before their answer, so ending the supervisor
+    /// gives none back. They count in memory either way.
+    fn save_tries(&self) {
+        if self.shared.desk.tries_unsaved()
+            && let Some(store) = self.shared.manager.store()
+        {
+            let shared = Arc::clone(&self.shared);
+            log_failure("the PIN's tries", store.exec(move |db| records::set_phone_pin_tries(db, &shared.desk.pin.lock().unwrap().wrong())));
+        }
+    }
+
+    /// Sets the PIN to `pin`, or removes it. A phone says the one there is (`old`): it may be in another's
+    /// hand. In force once it is saved, else the old one stays, in memory as on disk (found 2026-12-29).
+    fn change_pin(&self, pin: Option<&str>, old: Option<&str>) -> std::result::Result<(), kaava_ipc::PinRefusal> {
+        use kaava_ipc::PinRefusal;
+        let desk = &self.shared.desk;
+        let _one = desk.pin_change.lock().unwrap_or_else(|e| e.into_inner());
+        let device = self.device.as_ref().map_or("", |d| d.id.as_str());
+        let kept = crate::desk::hashed(pin).map_err(|_| PinRefusal::Bad)?;
+        if self.role.is_some() && desk.pin.lock().unwrap().is_set() {
+            let right = old.is_some_and(|old| desk.right(device, old, &crate::desk::hash));
+            self.save_tries();
+            if !right {
+                return Err(PinRefusal::Wrong);
+            }
+        }
+        let save = kept.clone();
+        self.store().and_then(|s| s.exec(move |db| records::set_phone_pin(db, save))).map_err(|e| {
+            eprintln!("the phone's PIN was not saved: {e:#}");
+            PinRefusal::NotSaved
+        })?;
+        let mut p = desk.pin.lock().unwrap();
+        p.put(kept);
+        if self.device.is_some() {
+            p.heard(device, std::time::Instant::now());
+        }
+        Ok(())
+    }
+
     /// Whether Kaava Remote's PIN holds back `m`: a phone not past it is told so, and nothing is done
     /// or answered but its saying it. Also notes that a phone past it is there.
-    fn locked(&self, m: &ClientMsg) -> bool {
+    fn locked(&mut self, m: &ClientMsg) -> bool {
         let Some(d) = self.device.as_ref().filter(|_| self.shared.manager.phone_remote()) else {
             // The bridge says who the phone is first; a phone that got ahead of it is held back too.
             return self.role.is_some() && !matches!(m, ClientMsg::RemoteDevice { .. }) && self.shared.manager.phone_remote() && self.shared.desk.pin.lock().unwrap().is_set();
         };
         let mut pin = self.shared.desk.pin.lock().unwrap();
+        // Locked out since (it guessed at the PIN, here or on another connection): out here too.
+        self.let_in &= !pin.is_set() || pin.tries(&d.id) > 0;
         if self.let_in {
             pin.heard(&d.id, std::time::Instant::now());
             return false;
@@ -1262,9 +1422,8 @@ impl Conn {
                     match looked {
                         Ok((d, changes)) => {
                             backlog.send(ServerMsg::TaskLooked { copy: copy.clone(), changes: Some(Box::new(changes)), why: None, gone: false });
-                            if let Some((files, more)) = crate::task_copy::ignored(&d, &copy) {
-                                backlog.send(ServerMsg::TaskIgnored { copy, files, more, unknown: false });
-                            }
+                            let crate::task_copy::Ignored { files, more, unknown } = crate::task_copy::ignored(&d, &copy);
+                            backlog.send(ServerMsg::TaskIgnored { copy, files, more, unknown });
                         }
                         Err(n) => _ = backlog.send(ServerMsg::TaskLooked { copy, changes: None, why: Some(n.why), gone: n.gone }),
                     }
@@ -1820,13 +1979,15 @@ impl Conn {
             }
             ClientMsg::ResumeAgent { session_id, mode, folder, profile, conversation } => {
                 let Some(guard) = self.shared.spawns.begin() else { bail!("supervisor is stopping") };
-                let (manager, backlog) = (Arc::clone(manager), Arc::clone(&self.backlog));
+                let (manager, backlog, to) = (Arc::clone(manager), Arc::clone(&self.backlog), self.in_order.reply());
                 tokio::spawn(async move {
                     // The checks run again here, under the spawn's own guard (a writer may have
                     // started since the check).
                     let reply = tokio::task::spawn_blocking(move || manager.resume_agent(session_id, mode, folder, profile, conversation)).await;
                     drop(guard);
-                    backlog.send(match reply {
+                    // In a `request`: with its id, a failed start too (found 2026-12-29: no client could
+                    // tell whose it was).
+                    to.send(&backlog, match reply {
                         Ok(Ok(m)) => m,
                         Ok(Err(e)) => ServerMsg::Error { message: format!("{e:#}") },
                         Err(e) => ServerMsg::Error { message: format!("resume failed: {e}") },
@@ -2188,21 +2349,28 @@ impl Conn {
             ClientMsg::RemoteUnlock { pin } => {
                 let Some(device) = &self.device else { bail!("no phone here") };
                 // The hash is slow on purpose: off the other connections' way, on this one's.
-                let mut p = self.shared.desk.pin.lock().unwrap();
-                self.let_in = tokio::task::block_in_place(|| p.unlock(&device.id, &pin, std::time::Instant::now()));
+                let let_in = tokio::task::block_in_place(|| {
+                    let right = self.shared.desk.unlock(&device.id, &pin, std::time::Instant::now());
+                    self.save_tries();
+                    right
+                });
+                self.let_in = let_in;
+                let p = self.shared.desk.pin.lock().unwrap();
                 self.backlog.send(if self.let_in { ServerMsg::RemoteUnlocked { pin: p.is_set() } } else { ServerMsg::RemoteLocked { tries: p.tries(&device.id) } });
             }
-            ClientMsg::RemotePin { pin, .. } => {
+            ClientMsg::RemotePin { pin, old } => {
                 anyhow::ensure!(self.role.is_none() || manager.phone_remote(), "Kaava Remote is off");
-                let mut p = self.shared.desk.pin.lock().unwrap();
-                let kept = tokio::task::block_in_place(|| p.set(pin.as_deref())).map_err(|_| anyhow!("a PIN is {} digits", kaava_ipc::PIN_DIGITS))?;
-                if let Some(d) = &self.device {
-                    p.heard(&d.id, std::time::Instant::now());
+                let set = pin.is_some();
+                match tokio::task::block_in_place(|| self.change_pin(pin.as_deref(), old.as_deref())) {
+                    Ok(()) => {
+                        self.backlog.send(ServerMsg::RemoteUnlocked { pin: set });
+                        self.shared.desk.pin_changed();
+                    }
+                    Err(reason) => {
+                        let tries = self.shared.desk.pin.lock().unwrap().tries(self.device.as_ref().map_or("", |d| &d.id));
+                        self.backlog.send(ServerMsg::RemotePinRefused { reason, tries });
+                    }
                 }
-                self.backlog.send(ServerMsg::RemoteUnlocked { pin: p.is_set() });
-                drop(p);
-                self.shared.desk.pin_changed();
-                self.store()?.submit(move |db| log_failure("the phone's PIN", records::set_phone_pin(db, kept)));
             }
             ClientMsg::RemoteLog { clear } => {
                 if clear {
@@ -3209,9 +3377,9 @@ mod tests {
     #[test]
     fn kitty_is_offered_only_under_the_bundled_console_host() {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
-        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
-        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
-        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
+        assert_eq!(features(Some(&bundled), false), ["focus", "kitty", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "spawn_key", "links_told", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
+        assert_eq!(features(Some(&ConsoleHost::Inbox("no conpty.dll".into())), false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "spawn_key", "links_told", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
+        assert_eq!(features(None, false), ["focus", "pause", "snapshot", "signals", "agent_link", "worktree", "spy", "spy_batch", "repo", "collisions", "peek", "compose", "plan", "interrupt", "isolate", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "plan_survey", "plan_find", "agent_teams", "shell_command", "acp", "spawn_req", "spawn_key", "links_told", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
     }
 
     /// `persist` only while the state database is open: a client would otherwise ask for state
@@ -3221,8 +3389,8 @@ mod tests {
         let bundled = ConsoleHost::Bundled(std::path::PathBuf::from(r"C:\k"));
         // `review` (its marks are rows in the database) with `persist`, and never without it (above);
         // `cos_changes` with `cos` (`mockups` is listed at serve, once its hub opens).
-        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
-        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
+        assert_eq!(features(Some(&bundled), true), ["focus", "kitty", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "spawn_key", "links_told", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
+        assert_eq!(features(None, true), ["focus", "pause", "snapshot", "signals", "persist", "agent_link", "worktree", "spy", "spy_batch", "repo", "review", "collisions", "peek", "compose", "timeline", "plan", "interrupt", "isolate", "binders", "profiles", "project_model", "agent_files", "triggers", "bridge_role", "remote_link", "agents", "conversations", "resume_in_agent", "hooks", "missions", "result_cards", "plan_history", "plan_files", "plan_source", "permission_mode", "playbooks", "plan_survey", "plan_find", "agent_teams", "cos", "cos_worktree", "cos_changes", "smart", "shell_command", "acp", "spawn_req", "spawn_key", "links_told", "phone_remote", "phone_talk", "phone_scroll", "phone_steps", "phone_shells", "phone_tasks", "phone_duo", "answer_desk", "review_helper", "task", "talk_desk", "sent_runs"]);
     }
 
     #[test]

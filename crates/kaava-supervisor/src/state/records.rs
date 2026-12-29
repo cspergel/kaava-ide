@@ -556,15 +556,25 @@ pub fn phone_pin(db: &mut Db) -> Result<Option<String>> {
     own_setting(db, PHONE_PIN)
 }
 
-/// Keeps the PIN's hash, or (`None`) forgets it.
+/// Keeps the PIN's hash, or (`None`) forgets it. The wrong tries go with the PIN they were at.
 pub fn set_phone_pin(db: &mut Db, hash: Option<String>) -> Result<()> {
-    match hash {
-        Some(h) => put_own_setting(db, PHONE_PIN, h),
-        None => {
-            db.conn().execute("DELETE FROM settings WHERE key = ?1", [PHONE_PIN])?;
-            Ok(())
-        }
+    let tx = db.conn().unchecked_transaction()?;
+    tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [PHONE_PIN, PHONE_PIN_TRIES])?;
+    if let Some(h) = hash {
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [PHONE_PIN, &h])?;
     }
+    Ok(tx.commit()?)
+}
+
+/// Each phone's wrong tries at the PIN, by its id: a restart gives none back. As private as the PIN.
+const PHONE_PIN_TRIES: &str = "phone_pin_tries";
+
+pub fn phone_pin_tries(db: &mut Db) -> Result<BTreeMap<String, u8>> {
+    Ok(own_setting(db, PHONE_PIN_TRIES)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+pub fn set_phone_pin_tries(db: &mut Db, wrong: &BTreeMap<String, u8>) -> Result<()> {
+    put_own_setting(db, PHONE_PIN_TRIES, serde_json::to_string(wrong)?)
 }
 
 /// The supervisor's own record of the desktop's bundle identifier (the review cards plan, Task 9):

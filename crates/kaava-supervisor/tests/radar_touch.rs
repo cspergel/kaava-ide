@@ -205,6 +205,42 @@ fn the_spy_says_how_far_it_has_read() {
     spy.stop();
 }
 
+/// 2026-12-29, must fail: a panic over one session's file ended the one thread that watches them all, and
+/// every tab's card stood still until the next start.
+#[test]
+fn one_sessions_panic_stops_no_others_watch() {
+    let (bad, good) = (Scratch::new(), Scratch::new());
+    let spy = SpyWatch::new(Box::new(|_, _| {}));
+    let told: Arc<Mutex<Vec<u32>>> = Arc::default();
+    {
+        let told = Arc::clone(&told);
+        spy.on_touch(Arc::new(move |id, _| {
+            told.lock().unwrap().push(id);
+            assert!(id != 1, "a file no reader can take");
+        }));
+    }
+    let edit = |w: &Scratch, id: &str| append(&w.lead(), &call(id, "Edit", serde_json::json!({"file_path": "src/a.rs"}), &w.cwd));
+    let wait = |what: &str, pred: &dyn Fn(&[u32]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pred(&told.lock().unwrap()) {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let times = |t: &[u32], id: u32| t.iter().filter(|i| **i == id).count();
+    edit(&bad, "t1");
+    spy.follow(1, &bad.claude, G, Some(bad.cwd.clone()), None);
+    wait("the bad one read", &|t| times(t, 1) >= 1);
+    edit(&good, "t1");
+    spy.follow(2, &good.claude, G, Some(good.cwd.clone()), None);
+    wait("the other one read", &|t| times(t, 2) >= 1);
+    let before = times(&told.lock().unwrap(), 2);
+    edit(&bad, "t2");
+    edit(&good, "t2");
+    wait("the other one's next edit", &|t| times(t, 2) > before);
+    spy.stop();
+}
+
 /// The radar's index from those touches: one file, both agents of the session, keyed in the
 /// session's folder; a relative path resolved against the record's own `cwd`.
 #[test]

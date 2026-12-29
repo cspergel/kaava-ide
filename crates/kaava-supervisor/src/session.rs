@@ -2358,6 +2358,56 @@ fn own_worktree(info: &kaava_ipc::SessionInfo) -> Option<String> {
     Some(top.to_string_lossy().into_owned())
 }
 
+/// Agent `agent`'s folder for a tab started now with `profile`: the user's own environment, then what the
+/// profile sets (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), as the tab gets it (found 2026-12-29: a Resume
+/// looked in the usual folder only). Its keys stay sealed: none names a folder.
+fn home_with(agent: &dyn crate::agents::Adapter, profile: Option<&kaava_ipc::Profile>) -> Option<std::path::PathBuf> {
+    let plain = profile.map(|p| {
+        let mut p = p.clone();
+        p.set.retain(|v| v.secret_id.is_none());
+        p
+    });
+    let env = crate::environment::user_environment().ok().and_then(|user| crate::environment::apply(user, plain.as_ref(), &crate::environment::NoSecrets).ok());
+    let Some(mut applied) = env else { return agent.home(None) };
+    let home = agent.home(Some(&applied.env));
+    crate::environment::zero_env(&mut applied.env);
+    home
+}
+
+fn no_transcript(m: &kaava_ipc::ServerMsg) -> bool {
+    matches!(m, kaava_ipc::ServerMsg::ResumeRefused { reason: kaava_ipc::ResumeRefusal::NoTranscript, .. })
+}
+
+/// One Resume of a conversation at a time, from its checks until its new tab is linked: two at once
+/// both passed the checks, and two processes wrote one conversation (found 2026-12-29).
+#[derive(Default)]
+struct Resuming {
+    now: Mutex<std::collections::HashSet<String>>,
+    freed: Condvar,
+}
+
+struct ResumeTurn<'a>(&'a Resuming, String);
+
+impl Resuming {
+    /// Waits until no other Resume of `conv` runs (`None`: nothing to wait for).
+    fn turn(&self, conv: Option<&str>) -> Option<ResumeTurn<'_>> {
+        let conv = conv?.to_owned();
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        while now.contains(&conv) {
+            now = self.freed.wait(now).unwrap_or_else(|e| e.into_inner());
+        }
+        now.insert(conv.clone());
+        Some(ResumeTurn(self, conv))
+    }
+}
+
+impl Drop for ResumeTurn<'_> {
+    fn drop(&mut self) {
+        self.0.now.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+        self.0.freed.notify_all();
+    }
+}
+
 fn resume_mode(mode: kaava_ipc::ResumeMode) -> crate::agents::ResumeMode {
     match mode {
         kaava_ipc::ResumeMode::Resume => crate::agents::ResumeMode::Resume,
@@ -2961,6 +3011,7 @@ impl LinkHub {
         for (session_id, url) in self.remote.known() {
             backlog.send(kaava_ipc::ServerMsg::RemoteLink { session_id, url });
         }
+        backlog.send(kaava_ipc::ServerMsg::LinksTold);
         listeners.push(Arc::clone(backlog));
     }
 
@@ -3146,6 +3197,8 @@ pub struct SessionManager {
     started: Condvar,
     /// Set by `kill_all` under the `sessions` lock; no session is added after that.
     stopping: AtomicBool,
+    /// The conversations being resumed now.
+    resuming: Resuming,
     next_id: AtomicU32,
     /// This manager's run: a UUID v4 of its own, made once. Sessions' state rows name the run that
     /// owned them, so the next run can tell which were live when this one ended.
@@ -3220,6 +3273,7 @@ impl SessionManager {
             timers: Arc::new(Timers::new(false)),
             started: Condvar::new(),
             stopping: AtomicBool::new(false),
+            resuming: Resuming::default(),
             next_id: AtomicU32::new(1),
             run_id: new_key(),
             store: None,
@@ -4171,9 +4225,11 @@ impl SessionManager {
     /// `resume_refused`. Reads Claude's folder; waits for nothing else.
     pub fn resume_check(&self, id: SessionId) -> kaava_ipc::ServerMsg {
         let (conv, link_cwd, start) = self.resume_facts(id);
-        match self.checked(id, kaava_ipc::ResumeMode::Resume, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
-            // Its profile is gone: the user picks another (AP7), never silently none.
-            Ok(_) if self.tab_profile(id).is_err() => kaava_ipc::ServerMsg::ResumeRefused { session_id: id, reason: kaava_ipc::ResumeRefusal::ProfileGone, live_session: None, folder: None },
+        let profile = self.tab_profile(id);
+        match self.checked(id, kaava_ipc::ResumeMode::Resume, conv.as_deref(), link_cwd.as_deref(), start.as_deref(), profile.as_ref().ok().and_then(Option::as_ref)) {
+            // Its profile is gone: the user picks another (AP7), never silently none. The conversation may
+            // be in a folder only that profile named.
+            r if profile.is_err() && r.as_ref().map_or_else(|r| no_transcript(r), |_| true) => kaava_ipc::ServerMsg::ResumeRefused { session_id: id, reason: kaava_ipc::ResumeRefusal::ProfileGone, live_session: None, folder: None },
             Ok(folder) => kaava_ipc::ServerMsg::ResumeReady { session_id: id, start_folder: start.as_deref() == Some(folder.as_str()), folder },
             Err(refused) => *refused,
         }
@@ -4197,8 +4253,17 @@ impl SessionManager {
             Some(picked) => (Some(picked), None, self.resume_facts(id).2),
             None => self.resume_facts(id),
         };
-        let folder = match self.checked(id, mode, conv.as_deref(), link_cwd.as_deref(), start.as_deref()) {
+        let gone = || ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::ProfileGone, live_session: None, folder: None };
+        // The profile first: it may name the folder the conversation is in.
+        let chosen = match profile.as_deref() {
+            Some(choice) => Some(self.choose_profile(Some(choice), None)?),
+            None => self.tab_profile(id).ok(),
+        };
+        // From the check to the new tab's link: another Resume of it at once sees that tab.
+        let _one = self.resuming.turn(conv.as_deref().filter(|_| mode == ResumeMode::Resume));
+        let folder = match self.checked(id, mode, conv.as_deref(), link_cwd.as_deref(), start.as_deref(), chosen.as_ref().and_then(Option::as_ref)) {
             Ok(f) => f,
+            Err(r) if chosen.is_none() && no_transcript(&r) => return Ok(gone()),
             // Its folder is gone: the tab's own start folder, if that is what the user chose.
             Err(r) if matches!(*r, ServerMsg::ResumeRefused { reason: ResumeRefusal::FolderMissing, .. }) && folder.is_some() && folder == start && folder.as_deref().is_some_and(|f| std::path::Path::new(f).is_dir()) => folder.unwrap(),
             Err(refused) => return Ok(*refused),
@@ -4208,13 +4273,7 @@ impl SessionManager {
             let s = map.get(&id).ok_or_else(|| anyhow!("no session {id}"))?;
             (s.info.key.clone(), s.restored_size)
         };
-        let chosen = match profile.as_deref() {
-            Some(choice) => self.choose_profile(Some(choice), None)?,
-            None => match self.tab_profile(id) {
-                Ok(p) => p,
-                Err(_) => return Ok(ServerMsg::ResumeRefused { session_id: id, reason: ResumeRefusal::ProfileGone, live_session: None, folder: None }),
-            },
-        };
+        let Some(chosen) = chosen else { return Ok(gone()) };
         let agent = self.resumer(id);
         let args = agent.resume_args(resume_mode(mode), conv.as_deref().unwrap_or_default()).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
         // Its worktree marker, from the folder's own files: a resumed isolated session is in its
@@ -4239,7 +4298,8 @@ impl SessionManager {
     /// there is no Claude folder to read (a test's real one).
     pub fn conversations(&self, cwd: &str) -> Vec<kaava_ipc::Conversation> {
         let claude = crate::agents::ADAPTERS.iter().copied().find(|a| a.program() == Program::Claude).expect("Claude's adapter");
-        match claude.home(None) {
+        let profile = self.choose_profile(None, Some(cwd)).ok().flatten();
+        match home_with(claude, profile.as_ref()) {
             Some(home) => claude_agent::conversations::list(&home, cwd, kaava_ipc::MAX_CONVERSATIONS),
             None => Vec::new(),
         }
@@ -4260,11 +4320,12 @@ impl SessionManager {
             Some(id) => crate::agents::adapter(id).filter(|a| a.caps().resume).ok_or_else(|| anyhow!("no agent named {id:?} resumes a conversation"))?,
             None => self.resumer(0),
         };
-        let folder = match self.checked_as(agent, 0, mode, Some(&conv), None, Some(&cwd)) {
+        let chosen = self.choose_profile(None, Some(&cwd))?;
+        let _one = self.resuming.turn((mode == ResumeMode::Resume).then_some(conv.as_str()));
+        let folder = match self.checked_as(agent, 0, mode, Some(&conv), None, Some(&cwd), chosen.as_ref()) {
             Ok(f) => f,
             Err(refused) => return Ok(*refused),
         };
-        let chosen = self.choose_profile(None, Some(&cwd))?;
         let args = agent.resume_args(resume_mode(mode), &conv).ok_or_else(|| anyhow!("{} resumes no conversation", agent.label()))?;
         let found = crate::binders::worktrees::marker(std::path::Path::new(&folder));
         // Its own program, as a tab's Resume starts it (Codex's CLI in a shell, not Claude Code).
@@ -4287,10 +4348,11 @@ impl SessionManager {
         own.filter(resumes).or_else(|| crate::agents::ADAPTERS.iter().copied().find(resumes)).expect("an adapter that resumes")
     }
 
-    /// The process of a live tab linked to conversation `conv` (a writer: the tab itself, if live).
-    fn held_by(&self, conv: &str) -> Option<u32> {
+    /// The live tab linked to conversation `conv` (a writer: the tab itself, if live), and its agent's
+    /// process, if known: a shell's Codex, typed there, has none (found 2026-12-29: so it held nothing).
+    fn held_by(&self, conv: &str) -> Option<(SessionId, Option<u32>)> {
         let live: Vec<(SessionId, Option<u32>)> = self.sessions.lock().unwrap().iter().filter(|(_, s)| s.info.alive).map(|(sid, s)| (*sid, s.child_pid)).collect();
-        live.into_iter().find(|(sid, _)| self.link_of(*sid).is_some_and(|l| l.conversation_id.as_deref() == Some(conv))).and_then(|(_, pid)| pid)
+        live.into_iter().find(|(sid, _)| self.link_of(*sid).is_some_and(|l| l.conversation_id.as_deref() == Some(conv)))
     }
 
     /// Session `id`'s conversation, the folder its link last named, and its start folder.
@@ -4302,27 +4364,35 @@ impl SessionManager {
 
     /// The checks for `mode` (Fork's are Resume's without the live check: another writer is why it
     /// forks; Choose needs only its start folder). The folder, or the refusal to send.
-    fn checked(&self, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
-        self.checked_as(self.resumer(id), id, mode, conv, link_cwd, start)
+    fn checked(&self, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>, profile: Option<&kaava_ipc::Profile>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
+        self.checked_as(self.resumer(id), id, mode, conv, link_cwd, start, profile)
     }
 
-    /// [`Self::checked`], by adapter `agent`'s rules.
-    fn checked_as(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
+    /// [`Self::checked`], by adapter `agent`'s rules, in the folder it uses with `profile`.
+    #[allow(clippy::too_many_arguments)]
+    fn checked_as(&self, agent: &'static dyn crate::agents::Adapter, id: SessionId, mode: kaava_ipc::ResumeMode, conv: Option<&str>, link_cwd: Option<&str>, start: Option<&str>, profile: Option<&kaava_ipc::Profile>) -> std::result::Result<String, Box<kaava_ipc::ServerMsg>> {
         use kaava_ipc::{ResumeMode, ResumeRefusal, ServerMsg};
         let refuse = |reason, live_session, folder| Box::new(ServerMsg::ResumeRefused { session_id: id, reason, live_session, folder });
         if mode == ResumeMode::Choose {
             return start.filter(|f| std::path::Path::new(f).is_dir()).map(str::to_owned).ok_or_else(|| refuse(ResumeRefusal::FolderMissing, None, start.map(str::to_owned)));
         }
-        let Some(home) = agent.home(None) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
+        let Some(home) = home_with(agent, profile) else { return Err(refuse(ResumeRefusal::NoTranscript, None, None)) };
         let nobody = |_: u32, _: u64| false;
         let alive: &dyn Fn(u32, u64) -> bool = if mode == ResumeMode::Fork { &nobody } else { &claude_agent::resume::alive };
         use crate::agents::{ResumeCtx, ResumeRefused as Refused};
-        agent.resume_check(&home, conv, &ResumeCtx { link_cwd, start_cwd: start, alive, held: &|c| if mode == ResumeMode::Fork { None } else { self.held_by(c) } }).map(|k| k.folder).map_err(|r| match r {
+        // A tab here that holds it: named whatever process it is, and even before its agent has said so itself.
+        let holder = conv.filter(|_| mode == ResumeMode::Resume).and_then(|c| self.held_by(c));
+        let held = |_: &str| holder.map(|(_, pid)| pid.unwrap_or(0));
+        let checked = agent.resume_check(&home, conv, &ResumeCtx { link_cwd, start_cwd: start, alive, held: &held });
+        if let (Ok(_), Some((sid, _))) = (&checked, holder) {
+            return Err(refuse(ResumeRefusal::LiveHere, Some(sid), None));
+        }
+        checked.map(|k| k.folder).map_err(|r| match r {
             Refused::NotLinked => refuse(ResumeRefusal::NotLinked, None, None),
             Refused::NoTranscript => refuse(ResumeRefusal::NoTranscript, None, None),
             Refused::FolderMissing { folder } => refuse(ResumeRefusal::FolderMissing, None, Some(folder)),
             Refused::Live { pid } => {
-                let here = self.sessions.lock().unwrap().iter().find(|(_, s)| s.info.alive && s.child_pid == Some(pid)).map(|(sid, _)| *sid);
+                let here = holder.map(|(sid, _)| sid).or_else(|| self.sessions.lock().unwrap().iter().find(|(_, s)| s.info.alive && s.child_pid == Some(pid)).map(|(sid, _)| *sid));
                 match here {
                     Some(sid) => refuse(ResumeRefusal::LiveHere, Some(sid), None),
                     None => refuse(ResumeRefusal::LiveElsewhere, None, None),

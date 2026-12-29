@@ -833,7 +833,17 @@ pub struct SpyWatch {
     fs: std::sync::OnceLock<Arc<FsWatcher>>,
 }
 
+/// Runs `f`; `None`, and a line in the log, if it panicked: one tab's file that some reader can't take ends
+/// that read alone, never the thread every tab's watch is on (found 2026-12-29).
+fn contained<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| eprintln!("claude-spy: {what} panicked; going on")).ok()
+}
+
 impl SpyWatch {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn new(report: Report) -> Arc<Self> {
         Self::new_many(Box::new(move |states| {
             for (id, s) in states {
@@ -884,7 +894,7 @@ impl SpyWatch {
     /// of its last read handed over; 0 if none) is handed over, and more may wait. A tab with
     /// nothing watched yet can't be told of a change, so it is never `None`.
     pub fn read_through(&self, ids: &[SessionId]) -> Vec<Option<u64>> {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         ids.iter().map(|id| st.tracked.get(id).and_then(Tracked::read_through)).collect()
     }
 
@@ -896,7 +906,7 @@ impl SpyWatch {
 
     /// [`Self::follow`], with the tab's own worktree `own` (an isolated tab's: see [`Reader::set_own`]).
     pub fn follow_in(self: &Arc<Self>, id: SessionId, claude: &Path, conversation: &str, cwd: Option<String>, own: Option<String>, process_start: Option<u64>) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock();
         let mut old = None;
         st.trees_stale = true;
         match st.tracked.get_mut(&id) {
@@ -921,7 +931,12 @@ impl SpyWatch {
         if !st.started {
             st.started = true;
             let me = Arc::clone(self);
-            if std::thread::Builder::new().name("claude-spy".into()).spawn(move || me.run()).is_err() {
+            if std::thread::Builder::new().name("claude-spy".into()).spawn(move || {
+                // `run` returns when it is stopped; whatever else ended it, it starts over.
+                while contained("the watch", || Arc::clone(&me).run()).is_none() {
+                    std::thread::sleep(DEBOUNCE);
+                }
+            }).is_err() {
                 st.started = false;
             }
         }
@@ -932,7 +947,7 @@ impl SpyWatch {
 
     /// What tab `id`'s pid file says it waits for, or nothing.
     pub fn waiting(&self, id: SessionId, what: Option<String>) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock();
         let woke = match st.tracked.get_mut(&id) {
             Some(t) => t.reader.spy.waiting(what) && mark(t, Instant::now(), 0),
             None => false,
@@ -945,7 +960,7 @@ impl SpyWatch {
 
     /// Tab `id`'s process ended at `at` (Unix ms).
     pub fn ended(&self, id: SessionId, at: u64) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock();
         if let Some(t) = st.tracked.get_mut(&id) {
             t.ending = Some(at);
             t.hint = hint::ALL;
@@ -957,19 +972,19 @@ impl SpyWatch {
 
     /// Child `child`'s last tool calls in tab `id`'s conversation.
     pub fn detail(&self, id: SessionId, child: &str) -> Option<Vec<ToolNow>> {
-        self.state.lock().unwrap().tracked.get(&id).and_then(|t| t.reader.spy.detail(child))
+        self.lock().tracked.get(&id).and_then(|t| t.reader.spy.detail(child))
     }
 
     /// Child `child`'s own transcript in tab `id`'s conversation, and that conversation.
     pub fn child_file(&self, id: SessionId, child: &str) -> Option<(PathBuf, String)> {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         let r = &st.tracked.get(&id)?.reader;
         Some((r.tails.get(child)?.path().to_owned(), r.conversation.clone()))
     }
 
     /// Files read so far, by every reader.
     pub fn reads(&self) -> u64 {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         st.reads_done + st.tracked.values().map(|t| t.reader.reads()).sum::<u64>()
     }
 
@@ -978,37 +993,37 @@ impl SpyWatch {
     /// with no notice, the read before it) to the pass that sent it. The files' writes reaching the notice, and the
     /// message reaching a client, are not in it.
     pub fn waits(&self, id: SessionId) -> Vec<(Duration, SpyState)> {
-        self.state.lock().unwrap().tracked.get(&id).map(|t| t.waits.iter().map(|(d, s)| (*d, SpyState::clone(s))).collect()).unwrap_or_default()
+        self.lock().tracked.get(&id).map(|t| t.waits.iter().map(|(d, s)| (*d, SpyState::clone(s))).collect()).unwrap_or_default()
     }
 
     /// Reads (refreshes of a session's files) and messages so far (tests).
     pub fn counts(&self) -> (u64, u64) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         (st.refreshes, st.sends)
     }
 
     /// Child rows and whole states the passes built so far, over the sessions followed now (a
     /// test's counter: SM1, a pass builds the rows of the children that changed).
     pub fn built(&self) -> (u64, u64) {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         st.tracked.values().fold((0, 0), |(r, f), t| (r + t.reader.spy.rows_built(), f + t.reader.spy.full_builds()))
     }
 
     /// Times the shared folder watches were brought up to date (a test's counter: A1, only when a
     /// session's folder may have changed).
     pub fn tree_passes(&self) -> u64 {
-        self.state.lock().unwrap().tree_passes
+        self.lock().tree_passes
     }
 
     /// Change notifications armed now: the shared folder watches and the new-folder ones (a test's
     /// view: none once every tab has ended).
     pub fn watches(&self) -> usize {
-        let st = self.state.lock().unwrap();
+        let st = self.lock();
         st.trees.len() + st.tracked.values().map(|t| t.watches.len()).sum::<usize>()
     }
 
     pub fn stop(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock();
         st.stop = true;
         let watches: Vec<_> = st.tracked.values_mut().flat_map(|t| std::mem::take(&mut t.watches)).collect();
         let trees: Vec<WatchId> = st.trees.drain().map(|(_, (w, _))| w).collect();
@@ -1028,7 +1043,7 @@ impl SpyWatch {
 
     fn run(self: Arc<Self>) {
         let me = Arc::downgrade(&self);
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock();
         loop {
             if st.stop {
                 return;
@@ -1072,7 +1087,7 @@ impl SpyWatch {
                     // (a look, a fact): everything.
                     let h = if h == 0 { hint::ALL } else { h };
                     let named = std::mem::take(&mut t.named);
-                    t.reader.refresh_hinted(h, &named);
+                    contained("reading a tab's files", || t.reader.refresh_hinted(h, &named));
                     edits.extend(t.reader.take_edits());
                     let touched = t.reader.take_touches();
                     if !touched.is_empty() {
@@ -1198,39 +1213,39 @@ impl SpyWatch {
                     }
                 }
                 if !out.is_empty() {
-                    (self.report)(out);
+                    contained("telling the states", || (self.report)(out));
                 }
                 let hook = self.on_edit.lock().unwrap().clone();
                 if let Some(hook) = hook {
                     for path in &edits {
-                        hook(path);
+                        contained("the edits' hook", || hook(path));
                     }
                 }
                 let hook = self.on_touch.lock().unwrap().clone();
                 if let Some(hook) = hook {
                     for (id, t) in touches {
-                        hook(id, t);
+                        contained("the radar's hook", || hook(id, t));
                     }
                 }
                 let hook = self.on_usage.lock().unwrap().clone();
                 if let Some(hook) = hook
                     && !usage.is_empty()
                 {
-                    hook(usage);
+                    contained("the usage hook", || hook(usage));
                 }
                 let hook = self.on_prompt.lock().unwrap().clone();
                 if let Some(hook) = hook {
                     for (id, p) in prompts {
-                        hook(id, p);
+                        contained("the prompts' hook", || hook(id, p));
                     }
                 }
                 let hook = self.on_checks.lock().unwrap().clone();
                 if let Some(hook) = hook {
                     for (id, r) in runs {
-                        hook(id, r);
+                        contained("the checks' hook", || hook(id, r));
                     }
                 }
-                st = self.state.lock().unwrap();
+                st = self.lock();
                 handed_over(&mut st, &read_now);
                 for (dir, w, folder) in added {
                     let now = Instant::now();
@@ -1253,8 +1268,8 @@ impl SpyWatch {
                     && let Some(hook) = self.on_read.get().cloned()
                 {
                     drop(st);
-                    hook();
-                    st = self.state.lock().unwrap();
+                    contained("the read hook", || hook());
+                    st = self.lock();
                 }
                 continue;
             }
@@ -1265,8 +1280,8 @@ impl SpyWatch {
                 continue;
             }
             st = match next {
-                Some(at) => self.wake.wait_timeout(st, at.saturating_duration_since(now)).unwrap().0,
-                None => self.wake.wait(st).unwrap(),
+                Some(at) => self.wake.wait_timeout(st, at.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
             };
         }
     }
@@ -1341,7 +1356,7 @@ fn rewatch(me: &Weak<SpyWatch>, id: SessionId, t: &mut Tracked) -> Vec<((PathBuf
 /// lost track (`bits` has [`OVERFLOW`] or [`GONE`]: every conversation there is read in full).
 fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32, Option<String>)]) {
     let Some(w) = me.upgrade() else { return };
-    let mut st = w.state.lock().unwrap();
+    let mut st = w.lock();
     let now = Instant::now();
     let mut woke = false;
     let all = bits & (OVERFLOW | GONE) != 0;
@@ -1372,7 +1387,7 @@ fn notify(me: &Weak<SpyWatch>, dir: &Path, bits: u32, hits: &[(String, u32, Opti
 /// `projects/` saw a folder made: session `id` looks for its own again.
 fn notify_one(me: &Weak<SpyWatch>, id: SessionId) {
     if let Some(w) = me.upgrade() {
-        let mut st = w.state.lock().unwrap();
+        let mut st = w.lock();
         let woke = st.tracked.get_mut(&id).is_some_and(|t| mark(t, Instant::now(), hint::ALL));
         drop(st);
         if woke {

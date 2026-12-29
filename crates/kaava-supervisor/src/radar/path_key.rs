@@ -79,8 +79,11 @@ fn normal(prefix: &str, rest: &str) -> Option<String> {
 fn plain(p: &str) -> String {
     let q = p.replace('/', "\\");
     for pre in ["\\\\?\\UNC\\", "\\\\.\\UNC\\"] {
-        if q.len() >= pre.len() && q[..pre.len()].eq_ignore_ascii_case(pre) {
-            return format!("\\\\{}", &q[pre.len()..]);
+        // `get`: the byte there can be inside a character (`C:\projé\a.rs`; found 2026-12-29).
+        if let (Some(head), Some(rest)) = (q.get(..pre.len()), q.get(pre.len()..))
+            && head.eq_ignore_ascii_case(pre)
+        {
+            return format!("\\\\{rest}");
         }
     }
     match q.strip_prefix("\\\\?\\").or_else(|| q.strip_prefix("\\\\.\\")) {
@@ -250,6 +253,20 @@ mod tests {
         assert_ne!(key(r"C:\Repo\src\A.rs2"), k);
         assert_ne!(key(r"D:\Repo\src\A.rs"), k);
         assert_ne!(key(r"C:\Repo\src\A\rs"), k);
+    }
+
+    /// 2026-12-29, must fail: a character across the 8th byte ended the thread every tab's watch is on.
+    #[test]
+    fn a_character_anywhere_in_a_path_is_no_trouble() {
+        assert_eq!(key(r"C:\projé\a.rs"), r"C:\PROJÉ\A.RS");
+        for n in 0..12 {
+            for c in ["é", "語", "😀"] {
+                let p = format!(r"C:\{}{c}\a.rs", "x".repeat(n));
+                assert_eq!(absolute(&p, None).unwrap(), p);
+                assert_eq!(absolute(&format!(r"\\?\{p}"), None).unwrap(), p);
+            }
+        }
+        assert_eq!(absolute(r"\\?\UNC\sérver\share\é", None).unwrap(), r"\\sérver\share\é");
     }
 
     /// Folding is NTFS's: one character to one, culture-free; `ß` has no one-character upper case.
