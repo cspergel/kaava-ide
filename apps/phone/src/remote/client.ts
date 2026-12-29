@@ -8,6 +8,7 @@
 import type { Transport } from '../bridge';
 import { item, step, type Item as TalkItem, type Step } from './talk';
 import { merge, type Shell } from './shell';
+import { duos as duosOf, type Duo, type DuoKind } from './duo';
 import { agents, cleanTask, seen as seenOf, tasks as tasksOf, type Agent, type Seen, type Task } from './tasks';
 import { lastAt, pressing, type How, type Round } from './together';
 import { boxHolds, gist, readMenu, rowText, type Menu, type Row, type Run, type Style } from './text';
@@ -71,6 +72,8 @@ export interface Tab {
   unseen: boolean;
   /** The agents that can be given a task from it now. */
   gives: Agent[];
+  /** The agent that would critique what it builds; null: the PC has none for it. */
+  critic: Agent | null;
   /** An agent at rest: how its answer starts, once the PC has sent it. */
   gist: string;
 }
@@ -193,6 +196,12 @@ export class Client {
   looking: number | null = null;
   /** The task being given. */
   giving = false;
+  /** The PC can set two agents on one thing: its supervisor, and its window. */
+  private duoOn = false;
+  private duoTaken = false;
+  private duoList: Duo[] = [];
+  /** One is being asked for. */
+  pairing = false;
   onChange: () => void = () => {};
   /** One true thing to say, once. */
   onSay: (words: string) => void = () => {};
@@ -208,7 +217,7 @@ export class Client {
   private states = new Map<number, { agent: string | null; state: AgentState | null; since: number }>();
   private asks = new Map<number, string>();
   private missions = new Map<number, { title: string; leads: number[]; last: number }>();
-  private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string; gives: Agent[] }> }> = [];
+  private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string; gives: Agent[]; critic: Agent | null }> }> = [];
   private taskList: Task[] = [];
   /** How each task stood when it was last read, and the one to read next. */
   private lookedAt = new Map<number, string>();
@@ -216,6 +225,8 @@ export class Client {
   private lookN = 0;
   /** The last task given: its number is asked again, not a new one, while the PC remembers it. */
   private gave: { id: string; what: string; at: number; done: ((why: Refusal | 'late' | null) => void) | null } | null = null;
+  /** The last critique or discussion asked for, the same way. */
+  private duoGave: { id: string; what: string; at: number; done: ((why: string | null, late: boolean) => void) | null } | null = null;
   /** The turn (by its `since`) whose answer was asked for, per tab. */
   private asked = new Map<number, number>();
   /** The last text sent to each agent tab, and how many Enters were followed there. */
@@ -300,6 +311,7 @@ export class Client {
     if (this.looking !== null) this.lookedAt.delete(this.looking);
     this.looking = this.lookNext = null;
     this.given('late');
+    this.duoDone(null, true);
     this.idle = [];
     this.picking = null;
     this.onChange();
@@ -382,6 +394,7 @@ export class Client {
         this.canStep = features.includes('phone_steps');
         this.canShell = features.includes('phone_shells');
         this.canTask = features.includes('phone_tasks');
+        this.duoOn = features.includes('phone_duo');
         this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
@@ -435,8 +448,10 @@ export class Client {
         if (this.sessions.has(id)) Object.assign(this.sessions.get(id)!, { alive: false, exitCode: num(m.exit_code) ? m.exit_code : null });
         break;
       case 'workspace':
-        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), color: str(p.color) ? p.color.toLowerCase() : null, tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name), gives: agents(t.gives) })) }));
+        this.workspace = ((Array.isArray(m.projects) ? m.projects : []) as Obj[]).map((p) => ({ id: String(p.id), name: String(p.name), color: str(p.color) ? p.color.toLowerCase() : null, tabs: ((p.tabs ?? []) as Obj[]).map((t) => ({ id: Number(t.session_id), name: String(t.name), gives: agents(t.gives), critic: agents([t.critic])[0] ?? null })) }));
         this.taskList = tasksOf(m.tasks);
+        this.duoTaken = m.duo === true;
+        this.duoList = duosOf(m.duos);
         this.windowOpen = m.open === true;
         for (const n of this.looked.keys()) if (!this.taskList.some((t) => t.id === n)) this.looked.delete(n), this.lookedAt.delete(n);
         this.send({ type: 'list' });
@@ -497,6 +512,16 @@ export class Client {
           this.onSay(str(m.refused) ? refusalWords(m.refused as Refusal) : 'The PC has the task after all.');
         }
         break;
+      case 'duo_started': {
+        if (this.duoGave?.id !== m.id) break;
+        const why = !str(m.refused) ? null : str(m.why) ? m.why : m.refused === 'bad' ? "The PC didn't take these words." : refusalWords(m.refused as Refusal);
+        if (this.duoGave!.done) this.duoDone(why);
+        else {
+          this.duoGave = null;
+          this.onSay(why ?? 'The PC has started it after all.');
+        }
+        break;
+      }
       case 'pc_use':
         this.idle.splice(0).forEach((f) => f(num(m.idle_ms) ? m.idle_ms : 0));
         return;
@@ -513,7 +538,7 @@ export class Client {
         this.sessions.set(tab, { alive: true, exitCode: null, title: str(s?.title) ? s.title : '', agent: str(s?.agent) ? s.agent : s?.program === 'claude' ? 'claude' : null, key: str(s?.key) ? s.key : null });
         const p = this.workspace.find((w) => w.id === m.project);
         // The desktop names it when it has made the tab; until then the phone's own word.
-        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell', gives: [] });
+        if (p && !p.tabs.some((t) => t.id === tab)) p.tabs.push({ id: tab, name: s?.agent === 'codex' ? 'Codex' : s?.program === 'claude' ? 'Claude' : 'Shell', gives: [], critic: null });
         this.onStarted(String(m.id), tab);
         break;
       }
@@ -591,11 +616,11 @@ export class Client {
   // ---- finding a tab ----
 
   tab(id: number): Tab | null {
-    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name, p.color, t.gives);
+    for (const p of this.workspace) for (const t of p.tabs) if (t.id === id) return this.make(id, t.name, p.name, p.color, t.gives, t.critic);
     return this.sessions.has(id) ? this.make(id, this.sessions.get(id)!.title.replace(/^S\d+ · /, ''), 'Other tabs') : null;
   }
 
-  private make(id: number, name: string, project: string, color: string | null = null, gives: Agent[] = []): Tab | null {
+  private make(id: number, name: string, project: string, color: string | null = null, gives: Agent[] = [], critic: Agent | null = null): Tab | null {
     const s = this.sessions.get(id);
     if (!s) return null;
     const st = this.states.get(id);
@@ -605,7 +630,7 @@ export class Client {
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
     const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
-    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? gist(this.answers.get(id)?.text ?? '') : '' };
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, critic, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? gist(this.answers.get(id)?.text ?? '') : '' };
   }
 
   projects(): Project[] {
@@ -613,7 +638,7 @@ export class Client {
     const out = this.workspace.map((p) => {
       const tabs = p.tabs.flatMap((t) => {
         placed.add(t.id);
-        return this.make(t.id, t.name, p.name, p.color, t.gives) ?? [];
+        return this.make(t.id, t.name, p.name, p.color, t.gives, t.critic) ?? [];
       });
       return { id: p.id, name: p.name, color: p.color, groups: this.grouped(tabs) };
     });
@@ -711,6 +736,50 @@ export class Client {
     // Settled: the same words later are a new task.
     if (why !== 'late') this.gave = null;
     done(why);
+  }
+
+  // ---- two agents on one thing ----
+
+  get canDuo(): boolean {
+    return this.duoOn && this.duoTaken;
+  }
+  /** Those of the tabs `ids`, as the PC tells them. */
+  duos(ids: number[]): Duo[] {
+    return this.canDuo ? this.duoList.filter((d) => d.tabs.some((t) => ids.includes(t))) : [];
+  }
+  /**
+   * Asks the PC's window to set two agents on `text`: `tab` builds, or is the first of the two that
+   * discuss; `with`: the other one shown. `done`: why not in words, null once it has begun; `late`: not
+   * known, and the same again within a minute is the same one to the PC.
+   */
+  duo(kind: DuoKind, tab: number, other: number | null, text: string, done: (why: string | null, late: boolean) => void): boolean {
+    const words = cleanTask(text);
+    if (!this.live || !this.canDuo || this.pairing || !words) return false;
+    const now = this.clock.now();
+    const what = JSON.stringify([kind, tab, other, words]);
+    const same = this.duoGave && this.duoGave.what === what && now - this.duoGave.at < GIVEN_MS ? this.duoGave : null;
+    this.n += 1;
+    const g = (this.duoGave = { id: same?.id ?? `d${now.toString(36)}-${this.n}`, what, at: same?.at ?? now, done });
+    this.pairing = true;
+    this.send({ type: 'duo_start', id: g.id, session_id: tab, ...(other === null ? {} : { with: other }), kind, text: words });
+    this.clock.after(() => {
+      if (this.duoGave !== g) return;
+      this.duoDone(null, true);
+      this.onChange();
+    }, REPLY_MS);
+    this.onChange();
+    return true;
+  }
+  private duoDone(why: string | null, late = false): void {
+    const done = this.duoGave?.done;
+    if (!this.duoGave || !done) return;
+    this.duoGave.done = null;
+    this.pairing = false;
+    if (!late) this.duoGave = null;
+    done(why, late);
+  }
+  stopDuo(run: number): void {
+    if (this.live) this.send({ type: 'duo_stop', run });
   }
 
   sawTab(id: number): void {

@@ -171,6 +171,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .bit.now{display:flex;align-items:center;gap:10px;font-size:.9375rem;color:var(--tx3)}
 .bit.now i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--gold)}
 .bit.now span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bit.duo span{flex:1;white-space:normal;overflow-wrap:anywhere}.bit.duo i{align-self:flex-start;margin-top:8px}.bit.duo .plain{flex:none;margin:0}.bit.over i{background:var(--tx3)}
 
 /* ---- a table: as wide as it needs, swiped sideways ---- */
 .tbl{margin:0 0 14px;overflow-x:auto;border:1px solid var(--b1);border-radius:10px;-webkit-overflow-scrolling:touch}
@@ -400,6 +401,6 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 @media (prefers-reduced-motion:no-preference){
   .sheet.in{animation:up .2s ease-out}
   @keyframes up{from{transform:translateY(40px);opacity:0}}
-  .bit.now i{animation:beat 1.4s ease-in-out infinite}
+  .bit.now:not(.over) i{animation:beat 1.4s ease-in-out infinite}
   @keyframes beat{50%{opacity:.25}}
 }

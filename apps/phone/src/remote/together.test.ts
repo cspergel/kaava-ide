@@ -86,7 +86,7 @@ describe('after a message to both', () => {
 });
 
 describe("a project's chats", () => {
-  const tab = (id: number, o: Partial<Tab> = {}): Tab => ({ id, name: `t${id}`, project: 'Shop', color: null, kind: 'claude', state: 'idle', since: 0, alive: true, exitCode: null, label: null, mark: 'idle', unseen: false, gives: [], gist: '', ...o });
+  const tab = (id: number, o: Partial<Tab> = {}): Tab => ({ id, name: `t${id}`, project: 'Shop', color: null, kind: 'claude', state: 'idle', since: 0, alive: true, exitCode: null, label: null, mark: 'idle', unseen: false, gives: [], critic: null, gist: '', ...o });
   const ids = (l: Tab[]): number[] => l.map((t) => t.id);
   it('what asks comes first, the longest waiting; then failed, unread, at work, and the newest', () => {
     const l = [tab(1, { since: 9 }), tab(2, { mark: 'work' }), tab(3, { mark: 'done', unseen: true }), tab(4, { mark: 'fail', unseen: true }), tab(5, { mark: 'need', since: 8 }), tab(6, { mark: 'need', since: 3 }), tab(7, { since: 2 }), tab(8, { mark: 'done', since: 10 })];

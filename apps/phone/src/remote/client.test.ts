@@ -668,6 +668,78 @@ describe('tasks', () => {
   });
 });
 
+describe('two agents on one thing', () => {
+  const on = { ...welcome, features: ['phone_remote', 'phone_duo'] };
+  const works = (o: object = {}): void => pc.say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', tabs: [{ session_id: 1, name: 'Checkout', critic: 'codex' }, { session_id: 2, name: 'Tests', critic: 'nonsense' }] }], open: true, duo: true, duos: [{ run: 7, tabs: [1, 2], on: true, words: 'Claude builds' }], ...o });
+  let went: unknown[];
+  const ask = (text = ' Add a limit\u0007 ', other: number | null = 2): boolean => c.duo('critique', 1, other, text, (why, late) => went.push(late ? 'late' : why));
+  beforeEach(() => {
+    went = [];
+    pc.say(on);
+    works();
+    pc.sent = [];
+  });
+
+  it('only with a supervisor and a window that both know it', () => {
+    expect([c.canDuo, c.tab(1)!.critic, c.tab(2)!.critic, c.duos([2]).length, c.duos([3]).length]).toEqual([true, 'codex', null, 1, 0]);
+    works({ duo: false });
+    expect([c.canDuo, ask(), c.duos([1])]).toEqual([false, false, []]);
+    works();
+    pc.say(welcome);
+    expect([c.canDuo, ask(), pc.take('duo_start')]).toEqual([false, false, []]);
+  });
+
+  it('begins once, and the PC says why not in its own words', () => {
+    expect([ask('  '), ask(), ask()]).toEqual([false, true, false]);
+    const [m, ...more] = pc.take('duo_start');
+    expect(more).toEqual([]);
+    expect(m).toEqual({ type: 'duo_start', id: m.id, session_id: 1, with: 2, kind: 'critique', text: 'Add a limit' });
+    pc.say({ type: 'duo_started', id: 'another' });
+    expect(went).toEqual([]);
+    pc.say({ type: 'duo_started', id: m.id, refused: 'failed', why: 'Codex is still working.' });
+    expect([went, c.pairing]).toEqual([['Codex is still working.'], false]);
+    ask('Add a limit', null);
+    const [n] = pc.take('duo_start');
+    expect([n.id === m.id, 'with' in n]).toEqual([false, false]);
+    pc.say({ type: 'duo_started', id: n.id });
+    ask();
+    pc.say({ type: 'duo_started', id: pc.take('duo_start')[0].id, refused: 'bad' });
+    ask();
+    pc.say({ type: 'duo_started', id: pc.take('duo_start')[0].id, refused: 'no_window' });
+    expect(went.slice(1)).toEqual([null, "The PC didn't take these words.", "Kaava's window is closed on the PC. Open it there first."]);
+  });
+
+  it('a lost answer is in doubt, never a second start; an answer that comes after is said', () => {
+    ask();
+    const [m] = pc.take('duo_start');
+    pc.pass(10_000);
+    expect(went).toEqual(['late']);
+    ask();
+    expect(pc.take('duo_start')[0].id).toBe(m.id);
+    pc.drop();
+    expect(went).toEqual(['late', 'late']);
+    c.attach(pc.transport());
+    pc.say(on);
+    works();
+    expect(pc.take('duo_start'), 'nothing goes by itself').toEqual([]);
+    ask();
+    expect(pc.take('duo_start')[0].id, 'the same within a minute').toBe(m.id);
+    pc.say({ type: 'duo_started', id: m.id });
+    expect(went.at(-1)).toBeNull();
+    ask();
+    const [n] = pc.take('duo_start');
+    expect(n.id).not.toBe(m.id);
+    pc.pass(10_000);
+    pc.say({ type: 'duo_started', id: n.id });
+    expect(pc.said.at(-1)).toBe('The PC has started it after all.');
+  });
+
+  it('Stop names the one it stops', () => {
+    c.stopDuo(7);
+    expect(pc.take('duo_stop')).toEqual([{ type: 'duo_stop', run: 7 }]);
+  });
+});
+
 describe('two chats shown as one', () => {
   const state = (id: number, agent: string, st: string, since = 600): void => pc.say({ type: 'tab_state', session_id: id, agent, state: st, since });
   const opened = (): number[] => pc.take('view_open').map((m) => m.session_id);

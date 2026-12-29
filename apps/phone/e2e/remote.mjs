@@ -673,8 +673,106 @@ async function main() {
   await until('its screen', shows('is the total right'));
   check('k_and_not_to_the_other', !(await ev(`return ${shows('only you')}`)));
   await tap('.back');
+
+  // (l) Two agents on one thing. This script is the PC's window: it is asked, begins it and tells of it.
+  const lines_ = () => ev(`return [...document.querySelectorAll('.sheet .o')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())`);
+  await tap('.add');
+  check('l_an_older_window_offers_nothing', !(await lines_()).some((l) => /critique|discuss/.test(l)), (await lines_()).join('; '));
+  await tap('.sheet .ib');
+  let duo_ = [];
+  const pair_ = (o = {}) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: names.map(([session_id, name]) => ({ session_id, name })) }, { id: 'p3', name: 'website', folder: work, tabs: [{ session_id: claudeTab, name: 'Pricing page', critic: 'codex' }, { session_id: codexTab, name: 'Second look', critic: 'claude' }] }], duo: true, duos: duo_, ...o });
+  pair_();
+  await wait(500);
+  await tap('#say');
+  await type('Show the yearly price next to the monthly one');
+  await tap('.add');
+  check('l_two_lines_under_the_plus', (await lines_()).slice(0, 2).join('; ') === 'Build, then critique Claude builds, Codex looks for problems; Let them discuss it They answer each other, up to 3 rounds', (await lines_()).join('; '));
+  await shot('30-duo-lines');
+  const al = await audit();
+  check('targets_and_edges_duo_lines', al === '', al);
+  await tap('.sheet .o', 'Build, then critique');
+  check('l_what_was_written_is_taken_along', await until('the sheet', `document.querySelector('#duo')?.value === 'Show the yearly price next to the monthly one' && !document.querySelector('.sheet .btn.gold').disabled`));
+  await shot('31-duo-sheet');
+  for (const [w, kb] of [[320, 330], [390, 500], [390, 797]]) {
+    await metrics(w, kb);
+    await wait(400);
+    const x = await audit();
+    const all = await ev(`return ['#duo', '.sheet .btn.gold'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })`);
+    check(`targets_and_edges_duo_${w}x${kb}`, x === '' && all, `${x} all in sight: ${all}`);
+  }
+  // A double tap is one.
+  heard.length = 0;
+  await ev(`const b = document.querySelector('.sheet .btn.gold'); b.click(); b.click()`);
+  const wish = await hear((m) => m.type === 'duo_asked');
+  check('l_the_window_is_asked_for_just_that', wish.session_id === claudeTab && wish.with === codexTab && wish.kind === 'critique' && wish.text === 'Show the yearly price next to the monthly one', JSON.stringify(wish));
+  await wait(500);
+  check('l_a_double_tap_is_one', !heard.some((m) => m.type === 'duo_asked'));
+  // The PC says no, in its own words; the text stays.
+  say({ type: 'duo_taken', ask: wish.ask, why: 'Codex is still working. Start this once it is done.' });
+  check('l_the_pcs_reason_is_said', await until('why not', `document.querySelector('.gnote')?.innerText === 'Codex is still working. Start this once it is done.' && document.querySelector('#duo').value.startsWith('Show the yearly')`));
+  await shot('32-duo-refused');
+  // No answer: in doubt, and the same again is the same one.
+  await tap('.sheet .btn.gold', 'Start');
+  const doubt = await hear((m) => m.type === 'duo_asked');
+  check('l_no_answer_is_in_doubt_not_failed', await until('the doubt', `document.querySelector('.gnote')?.innerText === 'The PC has not answered, so it may have started. Look at the chat before you start it again.'`, 13000));
+  await tap('.sheet .btn.gold', 'Start');
+  await wait(800);
+  check('l_started_again_it_is_still_one', !heard.some((m) => m.type === 'duo_asked'));
+  duo_ = [{ run: 41, tabs: [claudeTab, codexTab], on: true, words: 'Claude builds, then Codex looks for problems' }];
+  pair_();
+  say({ type: 'duo_taken', ask: doubt.ask });
+  const duoNow = () => ev(`return [...document.querySelectorAll('.bit.duo')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim()).join('; ')`);
+  check('l_it_runs_in_the_pcs_words_with_stop', (await until('its line', `!document.querySelector('.sheet') && document.querySelector('.bit.duo')`)) && (await duoNow()) === 'Claude builds, then Codex looks for problems Stop' && (await ev(`return document.querySelector('#say').value`)) === '', await duoNow());
+  await shot('33-duo-running');
+  const ar = await audit();
+  check('targets_and_edges_duo_running', ar === '', ar);
+  const begun = await hear((m) => m.type === 'remote_did' && m.act === 'started');
+  check('l_the_pcs_record_has_it_without_its_words', begun.tab === 'a critique in Pricing page' && !JSON.stringify(begun).includes('yearly'), JSON.stringify(begun));
+  // The window closes: it is not said to go on, and nothing can be started.
+  pc.close();
+  check('l_a_closed_window_is_said_in_its_line', (await until('it said', `document.querySelector('.bit.duo')?.innerText.includes('once Kaava is open on the PC') && !document.querySelector('.bit.duo button')`)), await duoNow());
+  await tap('.add');
+  const shutLines = await ev(`return [...document.querySelectorAll('.sheet .o')].slice(0, 2).map((e) => [e.disabled, e.innerText.includes('Kaava must be open on the PC')].join()).join(' ')`);
+  check('l_and_in_both_lines', shutLines === 'true,true true,true', shutLines);
+  await tap('.sheet .ib');
+  await connect();
+  say({ type: 'hello', token: ep.token });
+  await hear((m) => m.type === 'welcome');
+  duo_[0].words = "Claude goes through Codex's points";
+  pair_();
+  await until('Stop again', `document.querySelector('.bit.duo button')`);
+  await tap('.bit.duo button', 'Stop');
+  const stopped = await hear((m) => m.type === 'duo_stop_asked');
+  check('l_stop_names_the_one_it_stops', stopped.run === 41, JSON.stringify(stopped));
+  // Its end stands where it ended; what is said after comes after.
+  duo_ = [{ run: 41, tabs: [claudeTab, codexTab], words: '2 problems found, 1 fixed, 1 still disputed', more: 'Claude says above why it left one as it is.', at: Date.now() }];
+  pair_();
+  check('l_its_end_is_one_line', (await until('the end', `document.querySelector('.bit.duo.over')`)) && (await duoNow()) === '2 problems found, 1 fixed, 1 still disputed. Claude says above why it left one as it is.', await duoNow());
+  await shot('34-duo-result');
+  await wait(1100);
+  claudeSays('The yearly price is there now.');
+  check('l_it_stands_where_it_ended', await until('the next answer after it', `(() => { const b = [...document.querySelectorAll('.chat .bit')]; const k = b.findIndex((e) => e.matches('.duo')); return k > 0 && b.slice(k + 1).some((e) => e.innerText.includes('there now')); })()`));
+  // Let them discuss it, from the same place.
+  await pick('.add', 'Let them discuss it');
+  await tap('#duo');
+  await type('Is a table better here?');
+  await tap('.sheet .btn.gold', 'Start');
+  const talk = await hear((m) => m.type === 'duo_asked');
+  check('l_a_discussion_is_asked_for_the_two_shown', talk.kind === 'discuss' && talk.session_id === claudeTab && talk.with === codexTab && talk.text === 'Is a table better here?', JSON.stringify(talk));
+  duo_ = [{ run: 42, tabs: [claudeTab, codexTab], on: true, words: 'Claude and Codex discuss · round 1 of 3' }];
+  pair_();
+  say({ type: 'duo_taken', ask: talk.ask });
+  check('l_it_runs_the_same_way', (await until('its line', `!document.querySelector('.sheet') && document.querySelectorAll('.bit.duo').length === 1`)) && (await duoNow()) === 'Claude and Codex discuss · round 1 of 3 Stop', await duoNow());
+  await shot('35-duo-discuss');
+  duo_ = [];
+  pair_();
+  await until('it gone', `!document.querySelector('.bit.duo')`);
+
   await tap('.side button', 'Claude');
   check('k_the_switch_shows_one_alone', await until('Claude alone', `document.querySelector('.name .sub').innerText === 'Pricing page' && !document.querySelector('.who') && !document.querySelector('.chat').innerText.includes('footer') && document.querySelector('#say').placeholder === 'Message Claude'`));
+  await tap('.add');
+  check('l_alone_only_the_critique', (await lines_()).filter((l) => /critique|discuss/.test(l)).join() === 'Build, then critique Claude builds, Codex looks for problems', (await lines_()).join('; '));
+  await tap('.sheet .ib');
   await toHome();
 
   // Both ask at once: one question is shown, the other is said and one tap away.

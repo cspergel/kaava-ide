@@ -9,6 +9,7 @@ import { choiceWords, isSmart, joinRows, plain, rowText, type Menu, type Row } f
 import { promptLine, type Shell } from './shell';
 import { alsoWords, cardWords, inOrder, MAX_TASK, notATask, stageMark, stageMore, stageWords, summary, type Agent, type Changed, type Task } from './tasks';
 import { afterSend, current, lineOf, merged, pressing, PROGRAM, type Line, type One, type Side } from './together';
+import { DUO, duoLine, duoSub, LATE, notADuo, type DuoKind } from './duo';
 import { bits, callMore, callWords, sumWords, type Call, type Step } from './talk';
 import type { Link } from '../channel/run';
 
@@ -20,7 +21,7 @@ export interface Env {
   kept: Storage | null;
 }
 type View = { v: 'home' } | { v: 'tab'; project: string; side: Side; /** The chats it shows, so that Back is to these whatever was opened above. */ ids?: number[] } | { v: 'term'; id: number } | { v: 'tasks'; project: string } | { v: 'task'; id: number } | { v: 'settings' } | { v: 'pin'; first: boolean };
-type SheetName = 'chats' | 'new' | 'add' | 'to' | 'more' | 'close' | 'quit' | 'link' | 'why' | 'lines' | 'give';
+type SheetName = 'chats' | 'new' | 'add' | 'to' | 'more' | 'close' | 'quit' | 'link' | 'why' | 'lines' | 'give' | 'duo';
 type Policy = 'auto' | 'pc' | 'phone';
 /** How a tab is shown; kept while the app runs. */
 interface Look {
@@ -531,6 +532,79 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     return ['Give a task', [which, box, who, note, go], 'gift'];
   }
 
+  // Build, then critique; Let them discuss it. The PC's window does both.
+  let duoFill: () => void = () => {};
+  /** Who would take part, from what is shown: whom the box goes to builds (Claude, when it goes to both). */
+  const duoOf = (kind: DuoKind): { first: Tab; other: Tab | null; critic: Agent } | null => {
+    if (!c.canDuo) return null;
+    const both = isBoth() ? shownTabs().filter((t) => t.alive) : [];
+    const first = kind === 'discuss' ? both[0] : targets().find((t) => t.alive && t.kind !== 'shell');
+    if (!first || (isBoth() && both.length < 2)) return null;
+    const other = both.find((t) => t.id !== first.id) ?? null;
+    const critic = (other?.kind as Agent | undefined) ?? first.critic;
+    return critic ? { first, other, critic } : null;
+  };
+  const toDuo = (): HTMLElement[] =>
+    (['critique', ...(isBoth() ? ['discuss'] : [])] as DuoKind[]).flatMap((k) => {
+      const who = duoOf(k);
+      return who ? [line(k === 'critique' ? 'ok' : 'chat', DUO[k].name, () => show('duo', k), { sub: c.windowOpen ? duoSub(k, who.first.kind as Agent, who.critic) : 'Kaava must be open on the PC', off: !c.live || !c.windowOpen })] : [];
+    });
+  function duoSheet(data?: string): [string, HTMLElement[], string?] {
+    const kind = data as DuoKind;
+    const who = duoOf(kind);
+    const id = tabId;
+    const b = isBoth() ? boxOf() : null;
+    /** The message box's words are taken along, and leave it once they are on their way. */
+    const kept = (): string => b?.draft ?? c.drafts.get(id) ?? '';
+    const keepAs = (words: string): void => {
+      if (b) b.draft = words;
+      else words ? c.drafts.set(id, words) : c.drafts.delete(id);
+      if (inTab() && (b ? isBoth() && boxOf() === b : tabId === id && !isBoth())) q<HTMLTextAreaElement>('#say').value = words;
+    };
+    const box = h('textarea.words', { id: 'duo', rows: 3, maxlength: MAX_TASK, 'aria-label': DUO[kind].ask, placeholder: DUO[kind].ask, autocapitalize: 'sentences' }) as HTMLTextAreaElement;
+    box.value = kept();
+    let after = '';
+    const note = h('div', { role: 'status' });
+    const go = btn('Start', () => {
+      const text = box.value;
+      if (!who) return;
+      const open = c.duo(kind, who.first.id, who.other?.id ?? null, text, (why, late) => {
+        const here = sheet?.name === 'duo' && box.isConnected;
+        if (why === null && !late) {
+          if (kept() === text) keepAs('');
+          if (here) shut();
+          return tabFill();
+        }
+        after = late ? LATE : why!;
+        here ? duoFill() : say(after);
+      });
+      if (open) after = '';
+      duoFill();
+    }, '.gold.full1') as HTMLButtonElement;
+    box.addEventListener('input', () => {
+      keepAs(box.value);
+      after = '';
+      duoFill();
+    });
+    duoFill = (): void => {
+      const stop = !c.live ? "The PC can't be reached. Your words are kept here." : !c.windowOpen ? "Kaava's window is closed on the PC. Open it there first." : !who || !c.tab(who.first.id)?.alive ? 'That chat is gone.' : notADuo(box.value);
+      const words = stop ?? after;
+      fill(note, words, () => (words ? [h('p.gnote', null, words)] : []));
+      go.disabled = stop !== null || c.pairing || !box.value.trim();
+      go.textContent = c.pairing ? 'Starting…' : 'Start';
+    };
+    duoFill();
+    return [DUO[kind].name, [who ? h('p.gfrom', null, `${duoSub(kind, who.first.kind as Agent, who.critic)}.`) : h('div'), box, note, go], 'gift'];
+  }
+  /** How it goes, in the PC's words, with Stop; or how it ended. */
+  function duoCards(tabs: Tab[]): Array<{ key: string; at: number | null; make: () => HTMLElement }> {
+    return c.duos(tabs.map((t) => t.id)).map((d) => {
+      const words = duoLine(d, c.windowOpen);
+      const stop = d.on && c.live && c.windowOpen;
+      return { key: `u${d.run}${d.on}${stop}${words}`, at: d.on ? null : d.at, make: () => h(`div.bit.now.duo${d.on ? '' : '.over'}`, { role: 'status' }, h('i'), h('span', null, words), stop ? h('button.plain', { type: 'button', 'aria-label': `Stop: ${d.words}`, onclick: () => c.stopDuo(d.run) }, 'Stop') : null) };
+    });
+  }
+
   // ---- a chat or a terminal ----
   /** Makes `id` the tab shown. */
   function enter(id: number): void {
@@ -547,7 +621,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     if (t.kind !== 'shell') keep(projectOf(id), t);
   }
   /** An agent with no conversation the PC can tell: just started, or asking before it begins. Its screen says more. */
-  const bare = (t: Tab): boolean => !chatOf(t.id) && ((t.state === null && !c.tasks().some((x) => x.lead === t.id)) || (c.screen?.id === t.id && t.mark !== 'need' && c.menu() !== null));
+  const bare = (t: Tab): boolean => !chatOf(t.id) && ((t.state === null && !c.tasks().some((x) => x.lead === t.id) && c.duos([t.id]).length === 0) || (c.screen?.id === t.id && t.mark !== 'need' && c.menu() !== null));
   /** The screen itself is shown: a chat's terminal, a terminal without its commands, an agent just begun. */
   const onScreen = (): boolean => {
     if (top().v === 'term') return true;
@@ -913,7 +987,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       const waits = c.live && shown.some((x) => c.chats.get(x.id) === undefined && c.answers.get(x.id) === undefined);
       const name = here()?.name ?? 'this project';
       const kind = side();
-      const cards = waits ? [] : taskCards(shown);
+      const cards = waits ? [] : [...duoCards(shown), ...taskCards(shown)];
       fill(el, `f${t?.id}/${name}/${waits}/${c.live}/${kind}/${cards.map((x) => x.key).join()}`, () => [
         h('div.hint', null,
           h('p', null, waits ? 'Loading…' : `Say what you want done in ${name}.`),
@@ -1124,8 +1198,12 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     const list = el.querySelector<HTMLElement>('.chat')!;
     const want: Array<{ key: string; make: () => HTMLElement }> = [];
     const all = merged(ones, both ? c.rounds : []);
+    const duos = duoCards(tabs);
+    // One that is over stands where it ended.
+    const over = duos.filter((d) => d.at !== null).sort((a, b) => a.at! - b.at!);
     let before: number | null = null;
     for (const l of all) {
+      while (over.length > 0 && l.kind === 'bit' && l.at !== null && l.at > over[0].at!) want.push(over.shift()!);
       if (l.kind === 'more') {
         const can = c.canEarlier(l.tab);
         const whose = both ? ` from ${PROGRAM[c.tab(l.tab)?.kind ?? 'shell']}` : '';
@@ -1159,7 +1237,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
         const work = got.some((id) => c.tab(id)?.mark === 'work');
         want.push({ key: `w${t.id}/${s.at}/${work}${to}`, make: () => h('div.bit.you.wait-its-turn', null, h('div.bub', null, s.text), h('small', null, work ? (both ? `${to} · waits to be read` : `${to}. It reads this when it can.`) : to)) });
       }
-    want.push(...taskCards(tabs));
+    want.push(...over, ...taskCards(tabs), ...duos.filter((d) => d.at === null));
     for (const t of tabs) {
       if (t.mark !== 'work') continue;
       const own = bits(c.chats.get(t.id)?.items ?? []);
@@ -1576,6 +1654,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   };
   const SHEETS: Record<SheetName, (data?: string) => [string, HTMLElement[], string?]> = {
     give: giveSheet,
+    duo: duoSheet,
     chats: () => {
       const p = here();
       const now = shownTabs().map((t) => t.id);
@@ -1611,6 +1690,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
             else c.sendText(tabId, w, { enter: true });
             tabFill();
           } }, icon('up'), w))) : null,
+          ...toDuo(),
           ...toGive('Another agent does it in its own copy'),
           ...toTerms(),
           ...(one && one.kind !== 'shell' ? [line('small', 'Compact the conversation', () => write('/compact')), line('clear', 'Clear the conversation', () => write('/clear'))] : []),
@@ -1795,8 +1875,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     else if (v.v === 'pin') setPin(v.first);
     else tabFill(fresh);
     // A chat's own sheets go with it.
-    if (sheet && whole !== 'tab' && whole !== 'term' && ['chats', 'add', 'to', 'more', 'close', 'quit', 'lines'].includes(sheet.name)) shut();
+    if (sheet && whole !== 'tab' && whole !== 'term' && ['chats', 'add', 'to', 'more', 'close', 'quit', 'lines', 'duo'].includes(sheet.name)) shut();
     if (sheet?.name === 'give') giftFill();
+    if (sheet?.name === 'duo') duoFill();
     if (wanted !== null && c.live && c.tab(wanted)) again(wanted);
     sizeUp();
   }
