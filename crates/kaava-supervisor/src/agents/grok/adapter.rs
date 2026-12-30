@@ -10,9 +10,11 @@
 //! - `usage`: its files hold tokens, not its plan's limits.
 //!
 //! **The phase rule**, by what Grok says itself first:
-//! - its own report (OSC 7501), by the words Codex uses for the same record. Grok sends it only where the
-//!   terminal answers a query Kaava does not know the form of, or with `program_status = "on"` in its
-//!   settings; its words are unverified, and one not known says nothing;
+//! - its own report (OSC 7501), by the words of the program status protocol, as Codex's. By its guide it sends
+//!   it where the terminal answers the support query, which Kaava does (`vt::STATUS_REPLY`), or with
+//!   `program_status = "on"` in its settings. On Windows 2.0.31 was seen to send no query (2026-12-29), so in
+//!   practice only that setting turns it on. It is the user's: `GROK_CONFIG` cannot set it, and Kaava edits no
+//!   agent's settings. Not seen from a real Grok yet;
 //! - its title, by default `action-required`, `spinner`, `activity`, `session-name`, `grok`, those that apply,
 //!   ` - ` between them (recorded 2026-12-29, 2.0.31 in a Kaava tab: `/ - Thinking - Fix the cart - grok`, the
 //!   spinner one of `- \ | /`; a braille one, as other terminals may get, is taken too). **Needs you** when it
@@ -22,6 +24,10 @@
 //!   title);
 //! - at its start, whether to trust the folder is asked under the bare title `grok` with the cursor hidden
 //!   (recorded); at its prompt the cursor shows. With any other title the cursor says nothing.
+//!
+//! **Known limit**: without its report, a Grok that waits for a tool to be allowed reads as working. Its title
+//! goes on as `- - Running Write … - grok`, with no "Action required", and its cursor shows as it does while
+//! it works (both recorded 2026-12-29, `--permission-mode default`).
 
 use std::path::{Path, PathBuf};
 

@@ -164,7 +164,7 @@ pub fn report_phase(r: &kaava_ipc::AgentReport) -> Option<Phase> {
     match r.state.as_str() {
         "working" => Some(Phase::Working),
         "blocked" => Some(Phase::NeedsYou),
-        "done" | "idle" => Some(Phase::Idle),
+        "done" | "idle" | "error" => Some(Phase::Idle),
         _ => None,
     }
 }

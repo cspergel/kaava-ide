@@ -71,7 +71,7 @@ pub struct OutputSignals {
     pub cursor_hidden: bool,
     /// The last OSC 9;4: state (0-4) and value (0-100).
     pub progress: Option<(u8, u8)>,
-    /// The last OSC 7501 an agent CLI sent about itself (Codex), until one clears it.
+    /// What an agent CLI says it is doing itself (OSC 7501: Codex, Grok), until it clears it.
     pub agent: Option<kaava_ipc::AgentReport>,
     /// Bells and notifications so far.
     pub bells: u64,
@@ -92,28 +92,81 @@ fn sets_signal(id: u32) -> bool {
     matches!(id, 0 | 2 | 8 | 9 | 99 | 133 | 633 | 777 | 7501)
 }
 
-/// An OSC 7501's text (`state=<s>:app=<a>[:kind=<k>]…`): `Some(None)` clears the report
-/// (`state=clear`), `Some(Some(r))` sets it, `None` changes nothing (no state, a value that is not
-/// short ASCII, or a report without `app`).
-fn agent_report(data: &[u8]) -> Option<Option<kaava_ipc::AgentReport>> {
-    let text = std::str::from_utf8(data).ok()?;
-    let (mut state, mut app, mut kind) = (None, None, None);
-    for part in text.split(':') {
-        let (key, value) = part.split_once('=')?;
-        if value.is_empty() || value.len() > 32 || !value.bytes().all(|c| c.is_ascii_graphic()) {
-            return None;
+/// The support query's answer (the program status protocol, revision 0.4): the terminal reads OSC 7501.
+/// Grok reports itself only where it gets one. With its lists, so that it is no query itself where a program
+/// echoes it back.
+pub const STATUS_REPLY: &[u8] = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+/// The most of an OSC 7501 (a message of the program's may stand before what is read), and of its records.
+const STATUS_MAX: usize = 4096;
+const RECORDS_MAX: usize = 64;
+
+/// What programs say of themselves with OSC 7501, by the program status protocol
+/// (`state=<s>[:app=<a>][:kind=<k>][:id=<path>]…`): one record per `id`, none for the program itself, the
+/// others its parts (a question before it starts, a subagent). Free text (`title`, `msg`) is not kept.
+#[derive(Debug, Default)]
+struct Records(Vec<Record>);
+
+#[derive(Debug)]
+struct Record {
+    /// Empty: the program itself.
+    id: String,
+    app: Option<String>,
+    state: String,
+    kind: Option<String>,
+}
+
+/// `id` is `of` or stands beneath it (everything stands beneath the program itself).
+fn beneath(id: &str, of: &str) -> bool {
+    of.is_empty() || id == of || id.strip_prefix(of).is_some_and(|r| r.starts_with('/'))
+}
+
+impl Records {
+    /// Takes one report in; what the protocol does not allow changes nothing.
+    fn take(&mut self, data: &[u8]) {
+        let Ok(text) = std::str::from_utf8(data) else { return };
+        let word = |v: &str| !v.is_empty() && v.len() <= 32 && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-".contains(&c));
+        let (mut state, mut app, mut kind, mut id) = (None, None, None, "");
+        for (key, value) in text.split(':').filter_map(|p| p.split_once('=')) {
+            match key.trim() {
+                "state" => state = Some(value.trim()),
+                "app" => app = Some(value.trim()).filter(|v| word(v)),
+                "kind" => kind = Some(value.trim()).filter(|v| word(v)),
+                "id" => id = value.trim(),
+                _ => {}
+            }
         }
-        match key {
-            "state" => state = Some(value),
-            "app" => app = Some(value),
-            "kind" => kind = Some(value),
+        if !id.is_empty() && (id.len() > 128 || id.split('/').count() > 8 || !id.split('/').all(word)) {
+            return;
+        }
+        // Every report of a program names it: one that does not says nothing certain.
+        if id.is_empty() && app.is_none() && state != Some("clear") {
+            return;
+        }
+        match state {
+            Some("clear") => self.0.retain(|r| !beneath(&r.id, id)),
+            Some(state @ ("idle" | "working" | "done" | "blocked" | "error")) => {
+                self.0.retain(|r| r.id != id);
+                if self.0.len() >= RECORDS_MAX {
+                    self.0.remove(0);
+                }
+                self.0.push(Record { id: id.to_owned(), app: app.map(str::to_owned), state: state.to_owned(), kind: kind.filter(|_| state == "blocked").map(str::to_owned) });
+            }
             _ => {}
         }
     }
-    match (state?, app) {
-        ("clear", _) => Some(None),
-        (state, Some(app)) => Some(Some(kaava_ipc::AgentReport { app: app.to_owned(), state: state.to_owned(), kind: kind.map(str::to_owned) })),
-        (_, None) => None,
+
+    /// The app of `r`: its own, or its nearest ancestor's.
+    fn app(&self, r: &Record) -> Option<&str> {
+        let above = self.0.iter().filter(|a| a.app.is_some() && beneath(&r.id, &a.id)).max_by_key(|a| a.id.len());
+        above?.app.as_deref()
+    }
+
+    /// What the program is doing: what waits for its user first, whichever part of it that is, then what it
+    /// says of itself, then its newest part.
+    fn now(&self) -> Option<kaava_ipc::AgentReport> {
+        let known = |r: &&Record| self.app(r).is_some();
+        let r = self.0.iter().rev().filter(known).find(|r| r.state == "blocked").or_else(|| self.0.iter().filter(known).find(|r| r.id.is_empty())).or_else(|| self.0.iter().rev().find(known))?;
+        Some(kaava_ipc::AgentReport { app: self.app(r)?.to_owned(), state: r.state.clone(), kind: r.kind.clone() })
     }
 }
 
@@ -339,6 +392,9 @@ pub struct Scanner {
     /// The last OSC 8 hyperlink of Remote Control's shape since it was taken
     /// ([`Scanner::take_remote_link`]; the phone companion plan, CP13).
     remote_link: Option<String>,
+    /// OSC 7501: what was reported, and whether it was asked for ([`Scanner::take_status_asked`]).
+    records: Records,
+    status_asked: bool,
     /// The prompt hook's word, just read; then all of them since they were taken, each at the offset
     /// past it in its chunk ([`Scanner::take_shell_marks`]).
     shell: Option<ShellMark>,
@@ -400,6 +456,11 @@ impl Scanner {
         self.remote_link.take()
     }
 
+    /// A program asked since the last call whether OSC 7501 is read here: [`STATUS_REPLY`] is owed.
+    pub fn take_status_asked(&mut self) -> bool {
+        std::mem::take(&mut self.status_asked)
+    }
+
     /// What the shell's prompt hook said in the chunk just scanned.
     pub fn take_shell_marks(&mut self) -> Vec<(usize, ShellMark)> {
         std::mem::take(&mut self.shell_marks)
@@ -424,7 +485,7 @@ impl Scanner {
             // Another number, or no number (xterm.js aborts an OSC whose number is not one).
             (None, _) => self.osc = None,
             (Some(_), 0x00..=0x1f) => {}
-            (Some(_), _) if osc.data.len() < OSC_MAX => osc.data.push(b),
+            (Some(id), _) if osc.data.len() < (if id == 7501 { STATUS_MAX } else { OSC_MAX }) => osc.data.push(b),
             (Some(_), _) => {}
         }
     }
@@ -484,8 +545,11 @@ impl Scanner {
             99 => self.signals.bells += 1,
             777 if data.starts_with(b"notify;") => self.signals.bells += 1,
             7501 => {
-                if let Some(report) = agent_report(data) {
-                    self.signals.agent = report;
+                if data == b"?" {
+                    self.status_asked = true;
+                } else if data.len() < STATUS_MAX {
+                    self.records.take(data);
+                    self.signals.agent = self.records.now();
                 }
             }
             _ => {}
@@ -600,6 +664,7 @@ impl Scanner {
             b'c' => {
                 self.state = State::Ground;
                 self.signals.cursor_hidden = false;
+                (self.records, self.signals.agent) = (Records::default(), None);
                 on(VtEvent::HardReset);
             }
             0x20..=0x2f => self.state = State::EscapeIntermediate,
@@ -1388,6 +1453,49 @@ mod tests {
         assert_eq!(signals(&[b"\x1b]9;4;7;50\x07"]).progress, None, "no such state");
     }
 
+    /// The program status protocol, revision 0.4: a record per id, the one that waits for its user first.
+    #[test]
+    fn a_programs_parts_are_told_apart_and_its_question_comes_first() {
+        let say = |all: &[&str]| {
+            let text: String = all.iter().map(|t| format!("\x1b]7501;{t}\x1b\\")).collect();
+            signals(&[text.as_bytes()]).agent.map(|a| (a.app, a.state, a.kind))
+        };
+        let is = |app: &str, state: &str, kind: Option<&str>| Some((app.to_owned(), state.to_owned(), kind.map(str::to_owned)));
+        let root = "state=working:app=grok";
+        assert_eq!(say(&[root, "state=done:id=s1/helper"]), is("grok", "working", None), "a part that is done is not the program");
+        assert_eq!(say(&[root, "state=blocked:id=s1/helper:kind=permission"]), is("grok", "blocked", Some("permission")), "its app is the program's");
+        assert_eq!(say(&[root, "state=blocked:id=s1/helper", "state=working:id=s1/helper"]), is("grok", "working", None), "answered");
+        assert_eq!(say(&[root, "state=blocked:id=s1/helper", "state=clear:id=s1"]), is("grok", "working", None), "cleared with what it stood beneath");
+        assert_eq!(say(&[root, "state=blocked:id=s10", "state=clear:id=s1"]), is("grok", "blocked", None), "another's id");
+        assert_eq!(say(&[root, "state=blocked:id=s1", "state=clear"]), None, "all of it");
+        // What it says beside its state: a long message, first or last, and pairs not known.
+        let msg = "QUJD".repeat(600);
+        assert_eq!(say(&[&format!("msg={msg}:title=QUJD:state=blocked:app=grok:kind=question:new=1")]), is("grok", "blocked", Some("question")));
+        assert_eq!(say(&["state=working:app=grok:kind=question"]), is("grok", "working", None), "a kind is a block's only");
+        // Not the protocol's: nothing changes.
+        for bad in ["state=thinking:app=grok", "state=idle:app=grok:id=a//b", "state=idle:app=grok:id=a b", "app=grok", "?x", ""] {
+            assert_eq!(say(&[root, bad]), is("grok", "working", None), "{bad:?}");
+        }
+        let many: Vec<String> = (0..200).map(|i| format!("state=working:app=grok:id=p{i}")).collect();
+        let mut s = Scanner::default();
+        many.iter().for_each(|m| s.scan(format!("\x1b]7501;{m}\x07").as_bytes(), |_, _| {}));
+        assert_eq!(s.records.0.len(), RECORDS_MAX);
+        assert_eq!(signals(&[b"\x1b]7501;state=working:app=grok\x07\x1bc"]).agent, None, "a full reset");
+    }
+
+    #[test]
+    fn whether_the_protocol_is_read_is_asked_with_a_lone_question_mark() {
+        let asked = |b: &[u8]| {
+            let mut s = Scanner::default();
+            s.scan(b, |_, _| {});
+            (s.take_status_asked(), s.take_status_asked())
+        };
+        assert_eq!(asked(b"\x1b]7501;?\x1b\\\x1b[c"), (true, false), "once");
+        assert_eq!(asked(b"\x1b]7501;?\x07"), (true, false));
+        assert_eq!(asked(b"\x1b]7501;state=idle:app=grok\x07"), (false, false));
+        assert_eq!(asked(STATUS_REPLY), (false, false), "echoed back, the reply asks nothing");
+    }
+
     /// Codex CLI 0.179's own reports, as recorded (H-P1, 2026-12-20).
     #[test]
     fn an_agents_own_state_report_is_kept_until_it_clears() {
@@ -1396,7 +1504,7 @@ mod tests {
         assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\"]).agent, r("blocked", Some("permission")));
         assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x07"]).agent, r("blocked", Some("permission")), "an id is no part of it");
         assert_eq!(signals(&[b"\x1b]7501;state=idle:app=codex\x07\x1b]7501;state=clear\x07"]).agent, None, "cleared when it left");
-        assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex\x07\x1b]7501;state=clear:id=startup/trust\x07"]).agent, None, "a block cleared");
+        assert_eq!(signals(&[b"\x1b]7501;state=blocked:app=codex:id=startup/trust\x07\x1b]7501;state=clear:id=startup/trust\x07"]).agent, None, "a block cleared");
         assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;state=working\x07"]).agent, r("done", None), "no app: ignored");
         assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;garbage\x07"]).agent, r("done", None), "no key: ignored");
         assert_eq!(signals(&[b"\x1b]7501;state=done:app=codex\x07\x1b]7501;state=idle:app=\xc3\xa9\x07"]).agent, r("done", None), "not ASCII: ignored");

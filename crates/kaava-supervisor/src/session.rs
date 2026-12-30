@@ -57,7 +57,8 @@
 //!   connection drops with the output in flight) goes unanswered: the app's own timeout applies,
 //!   as with a terminal closed mid-query. The colours (OSC 10/11), DA2, the window reports
 //!   (`CSI 14/16/18 t`) and DECRQSS are still not answered while no client streams the session.
-//!   With several clients attached, each answers.
+//!   With several clients attached, each answers. Whether OSC 7501 is read ([`crate::vt::STATUS_REPLY`]) is
+//!   the supervisor's own to answer, always.
 //!   The order of replies is kept among the supervisor's own, and among each client's; across a
 //!   hold, a client's reply to a query it was sent before the hold can reach the program after
 //!   the supervisor's reply to a later query (the client parses at its own pace).
@@ -2122,6 +2123,10 @@ impl Session {
                 }
             }
         });
+        // No client's terminal knows this one: always answered here, and before those it is asked with.
+        if self.vt.take_status_asked() {
+            self.answer(vt::STATUS_REPLY);
+        }
         let said = self.vt.take_shell_marks();
         if !said.is_empty() && self.info.program == Program::Shell {
             marks.extend(said.into_iter().map(|(at, m)| (at, Mark::Shell(m))));
@@ -6265,6 +6270,22 @@ mod tests {
         record_output_at(&sessions, &timers, 1, b"\x1b[c\x1b[?u\x1b[?1$p", Instant::now());
         assert_eq!(sent_to_program(&input), "", "a query was answered twice");
         assert_eq!(drain(&mut rx), vec![out(1, "\x1b[c\x1b[?u\x1b[?1$p")]);
+    }
+
+    /// Whether OSC 7501 is read no client's terminal knows: the supervisor says so, watched or not, once,
+    /// and before the DA1 a program sends after it to learn that nobody will.
+    #[test]
+    fn the_status_query_is_always_the_supervisors_to_answer() {
+        let yes = std::str::from_utf8(vt::STATUS_REPLY).unwrap();
+        let ask = b"\x1b]7501;?\x1b\\\x1b[c";
+        let timers = Arc::new(Timers::new(true));
+        let (sessions, input) = session_with_input(1, []);
+        record_output_at(&sessions, &timers, 1, ask, Instant::now());
+        assert_eq!(sent_to_program(&input), format!("{yes}\x1b[?1;2c"));
+        let (sub, _rx) = subscriber(1);
+        let (sessions, input) = session_with_input(1, [sub]);
+        record_output_at(&sessions, &timers, 1, ask, Instant::now());
+        assert_eq!(sent_to_program(&input), yes, "its client answers the DA1");
     }
 
     /// A client whose lane was overrun gets no output, so no query either: it would not answer.
