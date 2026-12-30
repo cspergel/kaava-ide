@@ -116,7 +116,7 @@ fn main() {
     if let Some(ask) = args.last().filter(|a| a.contains(' ')) {
         asked.clone_from(ask);
         s.ask(ask);
-        title("\u{280b} Thinking | grok");
+        title("/ - Thinking - grok");
     }
     let mut calls = 0;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -142,7 +142,7 @@ fn main() {
             "answer" => {
                 s.write("assistant", json!([{ "type": "text", "text": rest.replace('|', "\n") }]));
                 println!("fake-grok answered");
-                title("Invented | grok");
+                title("Invented - grok");
             }
             "model" => {
                 for (name, text) in [("grok-session-effort", rest.replace(' ', "\n")), ("grok-session-model", rest.split(' ').next().unwrap().to_owned())] {
@@ -150,9 +150,9 @@ fn main() {
                 }
                 println!("fake-grok model {rest}");
             }
-            "busy" => title("\u{280b} Thinking | Invented | grok"),
-            "approve" => title("Action required | Invented | grok"),
-            "idle" => title("Invented | grok"),
+            "busy" => title("/ - Thinking - Invented - grok"),
+            "approve" => title("Action required - Invented - grok"),
+            "idle" => title("Invented - grok"),
             "hook" => hook(&exe, &s, rest, true),
             "plainhook" => hook(&exe, &s, rest, false),
             "exit" => {

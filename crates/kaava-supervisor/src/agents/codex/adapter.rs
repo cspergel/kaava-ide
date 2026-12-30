@@ -28,7 +28,9 @@
 //!
 //! **Codex's own report comes first** ([`report_phase`]): Codex CLI 0.179 says its state itself
 //! (OSC 7501, `state=working|blocked|done|idle:app=codex`, recorded H-P1 2026-12-20), whatever its
-//! title shows. The title rule is for an older Codex, which sends none.
+//! title shows, but for one: with a question of its own open it goes on reporting `working`, and only its
+//! title says `[ ! ] Action Required` (recorded 2026-12-29, 0.180). Else the title rule is for an older
+//! Codex, which sends no report.
 
 use std::path::{Path, PathBuf};
 
@@ -93,7 +95,11 @@ impl Adapter for Codex {
     }
 
     fn phase(&self, facts: &Facts) -> Option<Phase> {
-        facts.agent.as_ref().filter(|r| r.app == "codex").and_then(report_phase).or_else(|| phase(facts.title.as_deref()))
+        let titled = phase(facts.title.as_deref());
+        match facts.agent.as_ref().filter(|r| r.app == "codex").and_then(report_phase) {
+            Some(Phase::Working) if titled == Some(Phase::NeedsYou) => titled,
+            said => said.or(titled),
+        }
     }
 
     fn transcript(&self, home: &Path, conv: &str, _cwd: Option<&str>) -> Option<PathBuf> {
@@ -219,6 +225,7 @@ mod tests {
     fn codexs_own_report_comes_before_its_title() {
         let f = |state: Option<&str>, title: &str| Facts { title: Some(title.into()), cursor_hidden: false, progress: None, agent: state.map(|s| kaava_ipc::AgentReport { app: "codex".into(), state: s.into(), kind: None }) };
         assert_eq!(CODEX.phase(&f(Some("working"), "fix | shop")), Some(Phase::Working));
+        assert_eq!(CODEX.phase(&f(Some("working"), "[ ! ] Action Required | fix | shop")), Some(Phase::NeedsYou), "a question of its own");
         assert_eq!(CODEX.phase(&f(Some("blocked"), "\u{280b} fix | shop")), Some(Phase::NeedsYou));
         assert_eq!(CODEX.phase(&f(Some("done"), "\u{280b} fix | shop")), Some(Phase::Idle));
         assert_eq!(CODEX.phase(&f(Some("idle"), "[ ! ] Action Required | shop")), Some(Phase::Idle));

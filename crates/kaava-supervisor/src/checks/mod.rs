@@ -454,9 +454,28 @@ fn runner(words: &[Word], depth: u8) -> Option<(Kind, String)> {
         "uv" | "poetry" | "pipenv" if bare(rest) == Some("run") => wrapped(skip_options(&rest[1..], &["--with", "--python", "-p"])),
         "python" | "python3" | "py" => {
             let at = rest.iter().position(|w| !w.quoted && w.text == "-m")?;
-            (bare(&rest[at + 1..]) == Some("pytest")).then(|| (Kind::Tests, "pytest".to_owned()))
+            match bare(&rest[at + 1..])? {
+                "pytest" => t("pytest"),
+                "unittest" => t("unittest"),
+                _ => None,
+            }
         }
         "pytest" | "py.test" => t("pytest"),
+        // Node's own runner: its flag stands before any file (after one, it is the program's own).
+        "node" => {
+            let mut words = rest.iter();
+            while let Some(w) = words.next().filter(|w| !w.quoted && w.text.starts_with('-')) {
+                match w.text.as_str() {
+                    "--test" => return t("node --test"),
+                    "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" | "-C" | "--conditions" => {
+                        words.next();
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        "deno" => (bare(rest)? == "test").then(|| (Kind::Tests, "deno test".to_owned())),
         "vitest" => t("vitest"),
         "jest" => t("jest"),
         "tsc" => b("tsc"),

@@ -6,7 +6,8 @@
 //!   any of them: the rule of docs/research/2026-11-24-claude-terminal-signals.md. Claude Code
 //!   hides the cursor around every frame it draws, and at the end of a turn that asks for a
 //!   permission its title turns idle a moment before its prompt hides the cursor; the hold absorbs
-//!   both, so a client is never told "idle" for that moment (a false "done").
+//!   both, so a client is never told "idle" for that moment (a false "done"). A spinner's turn is no
+//!   change here: Codex and Grok turn theirs every 100 ms or so, and "working" would never hold.
 //! - **Coalesced.** At most one message per [`MIN_GAP`] (250 ms) per session, the last state
 //!   winning. A bell is sent at the next chance, with the settled facts as they are.
 //! - **Quiet costs nothing.** [`Settler::poll`] says when it must look again only while something
@@ -43,11 +44,15 @@ pub const SPINNER_GAP: Duration = Duration::from_secs(1);
 const IDLE_MARK: char = '\u{2733}';
 
 /// A title's spinner glyph and the text after it: one glyph that is not a letter, a digit, a space
-/// or [`IDLE_MARK`], then a space.
+/// or [`IDLE_MARK`], then a space (a braille one may be all of it).
 fn spinner(title: &str) -> Option<(char, &str)> {
     let mut chars = title.chars();
     let glyph = chars.next()?;
-    let text = chars.as_str().strip_prefix(' ')?;
+    // A braille one may stand alone (a title with nothing else to say).
+    let text = match chars.as_str() {
+        "" if ('\u{2801}'..='\u{28ff}').contains(&glyph) => "",
+        rest => rest.strip_prefix(' ')?,
+    };
     (!glyph.is_alphanumeric() && !glyph.is_whitespace() && glyph != IDLE_MARK).then_some((glyph, text))
 }
 
@@ -103,8 +108,11 @@ impl Settler {
         }
         let same = self.raw.title == s.title && self.raw.cursor_hidden == s.cursor_hidden && self.raw.progress == s.progress && self.raw.agent == s.agent;
         if !same {
-            self.raw = Facts { title: s.title.clone(), cursor_hidden: s.cursor_hidden, progress: s.progress, agent: s.agent.clone() };
-            self.changed_at = Some(now);
+            let was = std::mem::replace(&mut self.raw, Facts { title: s.title.clone(), cursor_hidden: s.cursor_hidden, progress: s.progress, agent: s.agent.clone() });
+            // A spinner's turn says nothing new: the facts go on holding from when they came.
+            if self.changed_at.is_none() || !spinner_only(&was, &self.raw) {
+                self.changed_at = Some(now);
+            }
         }
     }
 
@@ -245,6 +253,31 @@ mod tests {
         assert_eq!(m, Some(Message { facts: facts(Some("◐ topic"), false), bell: false }));
         assert_eq!(next, None, "nothing pending: no timer");
         assert_eq!(s.poll(t0 + 10 * HOLD), (None, None), "a quiet session sends nothing more");
+    }
+
+    #[test]
+    fn a_spinner_that_never_rests_does_not_hold_back_what_it_says() {
+        // Codex 0.180 and Grok 2.0.31 turn theirs about every 100 ms while they work (2026-12-29).
+        for title in [|c: char| format!("{c} Fix the cart | shop"), |c: char| c.to_string()] {
+            let t0 = Instant::now();
+            let mut s = Settler::default();
+            s.observe(&out(Some("Fix the cart | shop"), false), t0);
+            let mut got = run(&mut s, t0, Some(t0), t0 + 1000 * MS);
+            let mut next = None;
+            for i in 0..30u32 {
+                let at = t0 + (1000 + i * 100) * MS;
+                got.extend(run(&mut s, t0, next, at));
+                s.observe(&out(Some(&title(['\u{280b}', '\u{2819}', '\u{2839}'][i as usize % 3])), false), at);
+                next = s.poll(at).1;
+            }
+            let told = got.iter().find(|(_, m)| m.facts.title.as_deref().is_some_and(|t| t.starts_with(|c| ('\u{2801}'..='\u{28ff}').contains(&c))));
+            assert_eq!(told.map(|(ms, _)| *ms), Some(1300), "working is told once it has held, whatever its spinner does");
+            // Its end is a change like any other: held whole, from when it came.
+            let end = t0 + 4000 * MS;
+            s.observe(&out(Some("Fix the cart | shop"), false), end);
+            let next = s.poll(end).1;
+            assert_eq!(run(&mut s, t0, next, end + 1000 * MS).last(), Some(&(4300, Message { facts: facts(Some("Fix the cart | shop"), false), bell: false })));
+        }
     }
 
     #[test]

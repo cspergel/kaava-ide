@@ -26,16 +26,27 @@ struct Line {
 /// The test summary lines in `text`: cargo's `test result:`, nextest's `Summary […] N tests run:`,
 /// vitest's `Tests  N failed | M passed (T)`, jest's `Tests: …, T total`, pytest's `N failed, M
 /// passed in 0.4s`, dotnet's `Passed!  - Failed: …` and `Test summary: total: …`, bun's `N pass` /
-/// `N fail` under `Ran N tests`, and go's per-package `ok` / `FAIL` (no counts).
+/// `N fail` under `Ran N tests`, node's `# pass N` … after its `# tests N`, unittest's `OK` / `FAILED (…)`
+/// under its `Ran N tests in`, deno's `ok | N passed | N failed`, and go's per-package `ok` / `FAIL` (no
+/// counts).
 pub fn tests(text: &str) -> Tests {
     let text = strip_ansi(text);
     let mut lines: Vec<Line> = Vec::new();
     let (mut go_ok, mut go_fail) = (false, false);
     let (mut bun_pass, mut bun_fail, mut bun_ran) = (None, None, None);
+    let (mut node, mut python) = (None, None);
     for raw in text.lines() {
         let l = raw.trim();
-        if let Some(line) = cargo(l).or_else(|| nextest(l)).or_else(|| vitest(l)).or_else(|| jest(l)).or_else(|| pytest(l)).or_else(|| dotnet(l)) {
+        if let Some(line) = cargo(l).or_else(|| nextest(l)).or_else(|| vitest(l)).or_else(|| jest(l)).or_else(|| pytest(l)).or_else(|| dotnet(l)).or_else(|| deno(l)).or_else(|| unittest(l, &mut python)) {
             lines.push(line);
+        } else if let Some((word, n)) = noded(l) {
+            match (word, node.as_mut()) {
+                ("tests", _) => lines.extend(node.replace(Node { total: n, ..Node::default() }).and_then(Node::line)),
+                ("pass", Some(c)) => c.passed = Some(n),
+                ("fail", Some(c)) => c.failed = Some(n),
+                ("cancelled", Some(c)) => c.cancelled = n,
+                _ => {}
+            }
         } else if l.starts_with("--- FAIL:") || l == "FAIL" || l.starts_with("FAIL\t") {
             go_fail = true;
         } else if raw.starts_with("ok  \t") || raw.starts_with("ok \t") {
@@ -48,6 +59,7 @@ pub fn tests(text: &str) -> Tests {
             bun_ran = r.split_once(" test").and_then(|(n, _)| num(n));
         }
     }
+    lines.extend(node.and_then(Node::line));
     // bun's lines count only under its own "Ran N tests across" line.
     if let (Some(total), Some(passed)) = (bun_ran, bun_pass) {
         lines.push(Line { passed, failed: bun_fail.unwrap_or(0), total: Some(total), failed_word: false });
@@ -198,6 +210,63 @@ fn dotnet(l: &str) -> Option<Line> {
         }
     }
     Some(Line { passed: passed?, failed: failed?, total, failed_word: l.starts_with("Failed!") })
+}
+
+/// Node's own runner prints one count a line, `# tests 3` first (`ℹ tests 3` in its other form).
+#[derive(Default)]
+struct Node {
+    total: u32,
+    passed: Option<u32>,
+    failed: Option<u32>,
+    /// Never run to their end: not passed.
+    cancelled: u32,
+}
+
+impl Node {
+    fn line(self) -> Option<Line> {
+        Some(Line { passed: self.passed?, failed: self.failed?.saturating_add(self.cancelled), total: Some(self.total), failed_word: false })
+    }
+}
+
+/// `# pass 3`: the word and its count.
+fn noded(l: &str) -> Option<(&str, u32)> {
+    let (word, n) = l.strip_prefix("# ").or_else(|| l.strip_prefix("\u{2139} "))?.split_once(' ')?;
+    Some((word, num(n)?))
+}
+
+/// `Ran 4 tests in 0.001s`, kept in `ran` for the verdict after it: `OK`, `OK (skipped=1)` or
+/// `FAILED (failures=1, errors=2)`.
+fn unittest(l: &str, ran: &mut Option<u32>) -> Option<Line> {
+    if let Some((n, _)) = l.strip_prefix("Ran ").and_then(|r| r.split_once(" tests in ").or_else(|| r.split_once(" test in "))) {
+        *ran = num(n);
+        return None;
+    }
+    let (verdict, counts) = l.split_once(" (").map_or((l, ""), |(v, c)| (v, c.trim_end_matches(')')));
+    if verdict != "OK" && verdict != "FAILED" {
+        return None;
+    }
+    let total = ran.take()?;
+    let (mut failed, mut other) = (0u32, 0u32);
+    for (k, n) in counts.split(',').filter_map(|c| c.split_once('=')).filter_map(|(k, n)| Some((k.trim(), num(n)?))) {
+        match k {
+            "failures" | "errors" | "unexpected successes" => failed = failed.saturating_add(n),
+            _ => other = other.saturating_add(n),
+        }
+    }
+    Some(Line { passed: total.saturating_sub(failed).saturating_sub(other), failed, total: Some(total), failed_word: verdict == "FAILED" })
+}
+
+/// `ok | 3 passed | 0 failed (12ms)`
+fn deno(l: &str) -> Option<Line> {
+    let r = l.strip_prefix("ok | ").or_else(|| l.strip_prefix("FAILED | "))?;
+    let (counts, _) = r.split_once(" (")?;
+    let (mut passed, mut failed) = (None, None);
+    counted(counts.split('|'), |w, n| match w {
+        "passed" => passed = Some(n),
+        "failed" => failed = Some(n),
+        _ => {}
+    });
+    Some(Line { passed: passed?, failed: failed?, total: None, failed_word: l.starts_with("FAILED") })
 }
 
 /// `text` without its ANSI escape sequences (colours around the counts).

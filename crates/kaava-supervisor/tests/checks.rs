@@ -43,6 +43,10 @@ fn each_runner_is_named_with_its_kind() {
         ("yarn test", T, "yarn test"),
         ("yarn build", B, "yarn build"),
         ("bun test", T, "bun test"),
+        ("node --test", T, "node --test"),
+        ("node --import tsx --test test/a.test.ts", T, "node --test"),
+        ("python -m unittest discover -s tests", T, "unittest"),
+        ("deno test -A", T, "deno test"),
         ("pytest -q tests/", T, "pytest"),
         ("python -m pytest", T, "pytest"),
         ("go test ./...", T, "go test"),
@@ -92,6 +96,10 @@ fn an_unknown_command_or_a_quoted_word_is_never_a_check() {
         "cat test.txt",
         "python build.py",
         "node test.js",
+        "node app.js --test",
+        "node --require --test app.js",
+        "python -m unittester",
+        "deno run test.ts",
         "sleep 600",
         "",
     ] {
@@ -200,6 +208,21 @@ fn each_runners_summary_gives_its_counts() {
     // go test: per package, no test counts.
     assert_eq!(t("ok  \texample.com/a\t0.012s\nok  \texample.com/b\t(cached)"), (None, None, None, Some(true)));
     assert_eq!(t("--- FAIL: TestX (0.00s)\nFAIL\nFAIL\texample.com/a\t0.010s"), (None, None, None, Some(false)));
+    // Node's own runner (22.16), whole or through `tail`, in both its forms.
+    let node = |mark: &str, pass: u32, fail: u32, cancelled: u32| format!("  ...\n1..3\n{mark} tests 3\n{mark} suites 0\n{mark} pass {pass}\n{mark} fail {fail}\n{mark} cancelled {cancelled}\n{mark} skipped 0\n{mark} todo 0\n{mark} duration_ms 49.1\n");
+    for mark in ["#", "\u{2139}"] {
+        assert_eq!(outcome(&one("node --test 2>&1 | tail -10"), Exit::Success, &node(mark, 3, 0, 0)), out(CheckState::Passed, Some(3), Some(0), Some(3)));
+        assert_eq!(outcome(&one("node --test 2>&1 | tail -10"), Exit::Success, &node(mark, 1, 2, 0)), out(CheckState::Failed, Some(1), Some(2), Some(3)));
+        assert_eq!(outcome(&one("node --test 2>&1 | tail -10"), Exit::Success, &node(mark, 2, 0, 1)), out(CheckState::Failed, Some(2), Some(1), Some(3)), "cancelled is not passed");
+    }
+    assert_eq!(outcome(&one("node --test 2>&1 | tail -5"), Exit::Success, "# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 49.1\n").state, CheckState::Finished, "its counts cut off: not known");
+    // Python's own.
+    assert_eq!(outcome(&one("python -m unittest 2>&1 | tail -3"), Exit::Success, "Ran 2 tests in 0.001s\n\nOK\n"), out(CheckState::Passed, Some(2), Some(0), Some(2)));
+    assert_eq!(outcome(&one("python -m unittest 2>&1 | tail -3"), Exit::Success, "Ran 4 tests in 0.001s\n\nFAILED (failures=1, errors=2, skipped=1)\n"), out(CheckState::Failed, Some(0), Some(3), Some(4)));
+    assert_eq!(outcome(&one("python -m unittest 2>&1 | tail -3"), Exit::Success, "OK\n").state, CheckState::Finished, "an OK of something else");
+    // Deno.
+    assert_eq!(outcome(&one("deno test | tail -3"), Exit::Success, "ok | 3 passed | 0 failed (12ms)\n"), out(CheckState::Passed, Some(3), Some(0), None));
+    assert_eq!(outcome(&one("deno test | tail -3"), Exit::Success, "FAILED | 1 passed | 2 failed (12ms)\n"), out(CheckState::Failed, Some(1), Some(2), None));
     // bun.
     assert_eq!(t(" 12 pass\n 1 fail\nRan 13 tests across 2 files. [40.00ms]"), (Some(12), Some(1), Some(13), Some(false)));
     // Boundaries: no summary, no counts; lines that only look like results are not counted.

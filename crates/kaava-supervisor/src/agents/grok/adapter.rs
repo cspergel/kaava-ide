@@ -13,11 +13,15 @@
 //! - its own report (OSC 7501), by the words Codex uses for the same record. Grok sends it only where the
 //!   terminal answers a query Kaava does not know the form of, or with `program_status = "on"` in its
 //!   settings; its words are unverified, and one not known says nothing;
-//! - its title, by default `action-required`, `spinner`, `activity`, `session-name`, `grok`, those that apply.
-//!   The guide gives the items and the words "Action required", not the spinner's frames or what stands
-//!   between items. So: **needs you** when it holds "Action required"; **working** when it starts with a
-//!   braille glyph, alone or then a space; **idle** only when it ends with the item `grok` and starts with
-//!   a letter or a digit; anything else says nothing (a user can change or turn off the title).
+//! - its title, by default `action-required`, `spinner`, `activity`, `session-name`, `grok`, those that apply,
+//!   ` - ` between them (recorded 2026-12-29, 2.0.31 in a Kaava tab: `/ - Thinking - Fix the cart - grok`, the
+//!   spinner one of `- \ | /`; a braille one, as other terminals may get, is taken too). **Needs you** when it
+//!   holds "Action required" (the guide's words; not recorded), or what it does is [`ASKS`] (it asked a
+//!   question: recorded); **working** when it starts with a spinner; **idle** only when it ends with the item
+//!   `grok` and starts with a letter or a digit; anything else says nothing (a user can change or turn off the
+//!   title);
+//! - at its start, whether to trust the folder is asked under the bare title `grok` with the cursor hidden
+//!   (recorded); at its prompt the cursor shows. With any other title the cursor says nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -62,7 +66,10 @@ impl Adapter for Grok {
     }
 
     fn phase(&self, facts: &Facts) -> Option<Phase> {
-        facts.agent.as_ref().filter(|r| r.app == "grok").and_then(crate::agents::codex::adapter::report_phase).or_else(|| phase(facts.title.as_deref()?))
+        facts.agent.as_ref().filter(|r| r.app == "grok").and_then(crate::agents::codex::adapter::report_phase).or_else(|| {
+            let title = facts.title.as_deref()?;
+            if title == "grok" && facts.cursor_hidden { Some(Phase::NeedsYou) } else { phase(title) }
+        })
     }
 
     fn transcript(&self, home: &Path, conv: &str, _cwd: Option<&str>) -> Option<PathBuf> {
@@ -133,19 +140,38 @@ impl Adapter for Grok {
     }
 }
 
+/// What Grok's title says it does while a question of its waits: `Waiting for answers: Keep digits?…`.
+const ASKS: &str = "Waiting for answers";
+
+/// `title` after its spinner, if it starts with one.
+fn spun(title: &str) -> Option<&str> {
+    let mut chars = title.chars();
+    let first = chars.next()?;
+    let rest = chars.as_str();
+    match first {
+        '\u{2801}'..='\u{28ff}' if rest.is_empty() => Some(rest),
+        '\u{2801}'..='\u{28ff}' => rest.strip_prefix(" - ").or_else(|| rest.strip_prefix(' ')),
+        // Plain characters: only in the whole of its own form.
+        '-' | '\\' | '|' | '/' if ends(title) => rest.strip_prefix(" - "),
+        _ => None,
+    }
+}
+
+/// `title` ends with the item `grok`.
+fn ends(title: &str) -> bool {
+    title.to_lowercase().strip_suffix("grok").is_some_and(|rest| rest.is_empty() || rest.ends_with(' '))
+}
+
 /// The phase Grok's title says (see the module docs).
 pub fn phase(title: &str) -> Option<Phase> {
     let title = title.trim();
     if title.to_lowercase().contains("action required") {
         return Some(Phase::NeedsYou);
     }
-    let mut chars = title.chars();
-    let first = chars.next()?;
-    if ('\u{2801}'..='\u{28ff}').contains(&first) && (chars.as_str().is_empty() || chars.as_str().starts_with(' ')) {
-        return Some(Phase::Working);
+    if let Some(does) = spun(title) {
+        return Some(if does.starts_with(ASKS) { Phase::NeedsYou } else { Phase::Working });
     }
-    let its = title.to_lowercase().strip_suffix("grok").is_some_and(|rest| rest.is_empty() || rest.ends_with(' '));
-    (its && first.is_alphanumeric()).then_some(Phase::Idle)
+    (ends(title) && title.starts_with(char::is_alphanumeric)).then_some(Phase::Idle)
 }
 
 #[cfg(test)]
@@ -162,6 +188,16 @@ mod tests {
             ("\u{28ff}", Some(Phase::Working)),
             ("Action required - Fix the cart - grok", Some(Phase::NeedsYou)),
             ("\u{280b} Action Required", Some(Phase::NeedsYou)),
+            // As recorded.
+            ("/ - Waiting for response\u{2026} - grok", Some(Phase::Working)),
+            ("- - Thinking - Fix the cart - grok", Some(Phase::Working)),
+            ("\\ - Run the tests\u{2026} - Fix the cart - grok", Some(Phase::Working)),
+            ("| - Waiting for answers: Keep digits?\u{2026} - Fix the cart - grok", Some(Phase::NeedsYou)),
+            ("\u{280b} Waiting for answers: Keep digits?\u{2026} - grok", Some(Phase::NeedsYou)),
+            // A session of that name is not a question, nor is a path or a list its spinner.
+            ("Waiting for answers - grok", Some(Phase::Idle)),
+            ("- Fix the cart", None),
+            ("/ - usr", None),
             // Another glyph may be a spinner's frame not known: not idle.
             ("\u{25d0} Fix the cart - grok", None),
             ("\u{280b}grok-notes", None),
@@ -172,6 +208,15 @@ mod tests {
             assert_eq!(phase(title), is, "{title:?}");
             assert_eq!(GROK.titled(title), is.is_some(), "{title:?}");
         }
+    }
+
+    #[test]
+    fn the_cursor_speaks_only_at_its_start() {
+        let f = |title: &str, cursor_hidden| Facts { title: Some(title.into()), cursor_hidden, progress: None, agent: None };
+        assert_eq!(GROK.phase(&f("grok", true)), Some(Phase::NeedsYou), "it asks whether to trust the folder");
+        assert_eq!(GROK.phase(&f("grok", false)), Some(Phase::Idle));
+        assert_eq!(GROK.phase(&f("Fix the cart - grok", true)), Some(Phase::Idle));
+        assert_eq!(GROK.phase(&f("/ - Thinking - grok", true)), Some(Phase::Working));
     }
 
     #[test]
