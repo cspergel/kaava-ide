@@ -487,7 +487,7 @@ async fn a_tab_starts_with_its_first_message_and_model() {
             assert_eq!(argv, end(&args), "{agent}");
             if text == Some(TEXT) {
                 let conv = loop {
-                    if let ServerMsg::Link { session_id, link } = c.expect(|m| matches!(m, ServerMsg::Link { .. })).await
+                    if let ServerMsg::Link { session_id, link } = c.expect_kept(|m| matches!(m, ServerMsg::Link { .. })).await
                         && session_id == s.session_id
                         && link.state == kaava_ipc::LinkState::Linked
                     {

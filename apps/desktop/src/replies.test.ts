@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 // The supervisor answers the queries in output no client sees with the replies xterm.js would
-// send (crates/kaava-supervisor/src/vt.rs `reply`), held to this committed recording of xterm.js's
+// send (crates/kaava-engine/src/vt.rs `reply`), held to this committed recording of xterm.js's
 // own (`replies_match_xterm_js` in session.rs). After an xterm.js upgrade, rerun
 // `node scripts/dump-replies.mjs`, then the Rust test.
 const FIXTURE = fileURLToPath(new URL('../../../crates/kaava-supervisor/fixtures/xterm-replies.json', import.meta.url));

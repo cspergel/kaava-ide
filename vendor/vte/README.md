@@ -3,7 +3,7 @@
 `0.15.0/` is the crate **vte 0.15.0** as published on crates.io (the parser under
 `alacritty_terminal`, by the Alacritty authors, project <https://github.com/alacritty/vte>), with
 the patches below. Kaava uses it only through `vendor/alacritty_terminal/` (the supervisor's
-session engine, `crates/kaava-supervisor/src/engine/`); the workspace `Cargo.toml` points every
+session engine, `crates/kaava-engine/src/engine/`); the workspace `Cargo.toml` points every
 `vte` 0.15.0 at this copy with `[patch.crates-io]`.
 
 | | |

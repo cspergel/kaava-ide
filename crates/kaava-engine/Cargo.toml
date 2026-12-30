@@ -1,0 +1,13 @@
+[package]
+name = "kaava-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+# Only `vt`'s check of a link the bridge prints.
+kaava-ipc = { path = "../kaava-ipc" }
+memchr = "2"
+# The session engine's terminal: Kaava's patched copy, vendor/alacritty_terminal/0.26.0.
+alacritty_terminal = { version = "=0.26.0", default-features = false }

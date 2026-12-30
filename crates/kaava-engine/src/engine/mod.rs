@@ -385,7 +385,7 @@ mod tests {
 
     use super::*;
 
-    #[path = "../../../tests/common/alloc.rs"]
+    #[path = "../../../../kaava-supervisor/tests/common/alloc.rs"]
     mod alloc;
 
     /// The text of a row, trailing blanks trimmed.

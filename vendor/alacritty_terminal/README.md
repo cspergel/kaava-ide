@@ -3,7 +3,7 @@
 `0.26.0/` is the crate **alacritty_terminal 0.26.0** as published on crates.io (the terminal
 model of the Alacritty terminal emulator, by the Alacritty authors, project
 <https://github.com/alacritty/alacritty>), with the patches below. It is the supervisor's
-headless VT: each session's `Engine` (`crates/kaava-supervisor/src/engine/`) holds a `Term` fed
+headless VT: each session's `Engine` (`crates/kaava-engine/src/engine/`) holds a `Term` fed
 every delivered byte, and serializes it into snapshots (`docs/plans/2026-11-23-headless-vt.md`).
 The workspace `Cargo.toml` points `alacritty_terminal` 0.26.0 at this copy with
 `[patch.crates-io]`; `crates/kaava-supervisor/Cargo.toml` asks for `=0.26.0` with default

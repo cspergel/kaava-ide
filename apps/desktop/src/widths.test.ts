@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 // into Rust). It must be what the installed xterm.js + unicode11 addon compute, or a snapshot
 // would shift the rest of a row: after an xterm.js upgrade, rerun `node scripts/dump-widths.mjs`
 // (and the engine's fixtures, docs/plans/2026-11-23-headless-vt.md Risks 2).
-const FIXTURE = fileURLToPath(new URL('../../../crates/kaava-supervisor/fixtures/unicode11-widths.txt', import.meta.url));
+const FIXTURE = fileURLToPath(new URL('../../../crates/kaava-engine/fixtures/unicode11-widths.txt', import.meta.url));
 const SCRIPT = fileURLToPath(new URL('../scripts/dump-widths.mjs', import.meta.url));
 
 describe('unicode11 width fixture', () => {

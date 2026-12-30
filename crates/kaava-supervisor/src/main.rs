@@ -190,6 +190,8 @@ async fn keep_endpoint(state_dir: &Path, ep: &Endpoint) -> Infallible {
             None
         }
     };
+    // And once now: the file was written well before the watch, so a deletion in between told nobody.
+    changed.notify_one();
     let polling = watch.is_none();
     let mut failing = false;
     loop {
@@ -388,5 +390,24 @@ mod tests {
         assert_eq!(open_line(&new, Duration::from_micros(12_540)), "state.db open: schema 1, new, in 12.5 ms");
         let checked = state::Opened { version: 1, quick_checked: true, ..state::Opened::default() };
         assert_eq!(open_line(&checked, Duration::from_millis(61)), "state.db open: schema 1, checked after an unclean end, in 61.0 ms");
+    }
+
+    /// The file is written, then the console host loaded and the sessions restored, and only then
+    /// watched: a deletion in that time makes no change the watch could tell of.
+    #[tokio::test]
+    async fn an_endpoint_file_gone_before_the_watch_starts_is_put_back() {
+        let state = tempfile::tempdir().unwrap();
+        let ep = Endpoint { port: 1, token: "t".into(), pid: std::process::id(), started: 1 };
+        endpoint::write(state.path(), &ep).unwrap();
+        std::fs::remove_file(endpoint::endpoint_path(state.path())).unwrap();
+        let back = async {
+            while endpoint::read(state.path()).as_ref() != Some(&ep) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            never = keep_endpoint(state.path(), &ep) => match never {},
+            r = tokio::time::timeout(Duration::from_secs(5), back) => r.expect("put back"),
+        }
     }
 }

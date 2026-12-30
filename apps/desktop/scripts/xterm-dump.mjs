@@ -1,6 +1,6 @@
 // A reference xterm.js (@xterm/headless 6.0.0 + unicode11, the options Kaava's terminals use) and
 // its state as canonical text, the same text `kaava-engine-dump` prints for the supervisor's
-// engine (crates/kaava-supervisor/src/engine/canonical.rs), so the two compare line by line.
+// engine (crates/kaava-engine/src/engine/canonical.rs), so the two compare line by line.
 //   node scripts/xterm-dump.mjs <stream.bin> <cols> <rows>    prints the dump of a stream
 //
 // The dump: `size C R`; one `line <isWrapped> <cells>` per buffer row, oldest first, each cell

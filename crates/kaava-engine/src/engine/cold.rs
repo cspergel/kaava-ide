@@ -715,7 +715,7 @@ mod tests {
 
         use super::super::{DRAIN_SLACK, Engine, FEED_STEP, hot_lines};
         let rounds: usize = std::env::var("KAAVA_PERF_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(9);
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/vt");
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kaava-supervisor/fixtures/vt");
         let modes = ["drain", "serialize", "engine", "held"];
         for (name, file, reps) in [("flood", "flood-tail.bin", 8), ("claude-like", "claude-like.bin", 256), ("torture", "torture.bin", 100)] {
             let data = std::fs::read(fixtures.join(file)).unwrap().repeat(reps);

@@ -1,6 +1,6 @@
 // xterm.js 6's unicode11 widths as ranges: the supervisor's engine uses exactly these (a different
 // width shifts the rest of the row in a snapshot). The table is
-// crates/kaava-supervisor/fixtures/unicode11-widths.txt, turned into Rust by that crate's build.rs.
+// crates/kaava-engine/fixtures/unicode11-widths.txt, turned into Rust by that crate's build.rs.
 //   node scripts/dump-widths.mjs           rewrites the fixture
 //   node scripts/dump-widths.mjs --stdout  prints it (src/widths.test.ts compares the two)
 import { writeFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import headless from '@xterm/headless';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 
 const { Terminal } = headless;
-export const FIXTURE = new URL('../../../crates/kaava-supervisor/fixtures/unicode11-widths.txt', import.meta.url);
+export const FIXTURE = new URL('../../../crates/kaava-engine/fixtures/unicode11-widths.txt', import.meta.url);
 
 /** The fixture's text: `start end width` (hex, inclusive) for every run of equal widths. */
 export function widthTable() {

@@ -144,9 +144,11 @@ doc = false
 
 [dependencies]
 kaava-ipc = { path = "../kaava-ipc" }
+# The engine and the output's signals (src/lib.rs re-exports them).
+kaava-engine = { path = "../kaava-engine" }
 # The status-line sample's type (src/usage/statusline.rs).
 kaava-statusline = { path = "../kaava-statusline" }
-# The session engine's terminal (src/engine): Kaava's patched copy, vendor/alacritty_terminal/0.26.0.
+# The session engine's terminal (kaava-engine; here for its types): Kaava's patched copy, vendor/alacritty_terminal/0.26.0.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow.workspace = true
 bytes.workspace = true
