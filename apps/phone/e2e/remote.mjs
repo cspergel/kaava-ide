@@ -468,19 +468,37 @@ async function main() {
 
   const tabsOf = (l) => say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: l.map(([session_id, name]) => ({ session_id, name })) }] });
   // An agent at work, then finished, is its project's line on Home; the gold dot stays until it is opened.
-  const job = await shell("$r = { param($s) [Console]::Write([char]27 + ']7501;state=' + $s + ':app=codex' + [char]7) }; & $r working; [void][Console]::ReadKey($true); & $r idle; Start-Sleep 600");
+  const job = await shell("$r = { param($s) [Console]::Write([char]27 + ']7501;state=' + $s + ':app=codex' + [char]7) }; & $r working; [void][Console]::ReadKey($true); & $r idle; [void][Console]::ReadKey($true); & $r working; [void][Console]::ReadKey($true); & $r idle; Start-Sleep 600");
   say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', folder: work, tabs: [...names, [job, 'Night job']].map(([session_id, name]) => ({ session_id, name })) }] });
   const dot = `!!document.querySelector('.list .row.unread .dot')`;
   check('home_lists_what_works', await until('it working', `${line('shop')} === 'Codex is working…' && !${dot}`));
   await shot('11d-working');
   say({ type: 'input', session_id: job, data: 'x' });
   check('home_lists_what_finished', await until('it finished', `${line('shop')} === 'Codex is done' && ${dot}`));
+  const green = 'rgb(95, 211, 154)';
+  check('home_finished_is_green', await ev(`const r = document.querySelector('.list .row.unread'); return getComputedStyle(r.querySelector('.d')).color === '${green}' && getComputedStyle(r.querySelector('.dot')).backgroundColor === '${green}'`));
+  // Worked on last, it is first, though the PC lists another project before it.
+  say({ type: 'workspace', projects: [{ id: 'p0', name: 'attic', folder: dir, tabs: [threeTabs[2]] }, { id: 'p1', name: 'shop', folder: work, tabs: [...names.slice(0, 2), [job, 'Night job']].map(([session_id, name]) => ({ session_id, name })) }] });
+  const order = `[...document.querySelectorAll('.list .row .n')].map((e) => e.innerText).join()`;
+  check('home_the_last_worked_on_is_first', await until('both projects', `${order} === 'shop,attic'`));
   await shot('11e-finished');
   await project();
   check('opened_it_is_what_home_told_of', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Night job'`));
   await tap('.back');
   await until('Home', `document.querySelector('.hbody')`);
   check('once_opened_the_dot_is_gone', await until('no dot', `!${dot}`));
+  // Done while another chat is on the screen: said once there, in green, and a tap opens it.
+  await project('attic');
+  await until('the other project', `document.querySelector('.name')`);
+  say({ type: 'input', session_id: job, data: 'x' });
+  await wait(1500);
+  check('at_work_nothing_is_said', await ev(`return !document.querySelector('.toast.done')`));
+  say({ type: 'input', session_id: job, data: 'x' });
+  check('done_elsewhere_is_said_in_green', await until('the word', `document.querySelector('.toast.done span')?.innerText === 'Codex is done in shop' && getComputedStyle(document.querySelector('.toast.done')).backgroundColor === '${green}'`));
+  await shot('11e2-done-elsewhere');
+  await tap('.toast.done button', 'Open');
+  check('and_a_tap_opens_it', await until('its chat', `document.querySelector('.name .sub')?.innerText === 'Night job'`));
+  await toHome();
   // One that failed is said on the row too, in words.
   const bad = await shell('exit 3');
   tabsOf([...names, [job, 'Night job'], [bad, 'Broken build']]);

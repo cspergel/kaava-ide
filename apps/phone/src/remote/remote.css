@@ -6,7 +6,7 @@
   --tx:#ececef;--tx2:#a3a3ad;--tx3:#85858f;
   --gold:#d6b25e;--gold2:#ecd08a;--on:#1a1206;
   --work:#6cb6f0;--done:#5fd39a;--need:#ff9e5e;--fail:#ff8585;
-  --ink:#e4e4e8;--need-bg:#241d1a;--fail-bg:#24191c;
+  --ink:#e4e4e8;--need-bg:#241d1a;--fail-bg:#24191c;--done-bg:#14231b;
   --claude:#c2b1ff;--codex:#5fd3c4;--grok:#dfe3ea;
   /* names the pairing screens and the terminal still use */
   --s2:var(--up);--b3:#4a4a52;--b1:var(--line);
@@ -55,7 +55,10 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .rh .w{flex:none;font-size:.875rem;color:var(--tx3);font-variant-numeric:tabular-nums}
 .rh .dot{margin-right:-3px}
 .row .d{display:block;margin-top:2px;font-size:.9375rem;line-height:1.4;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row.need .d{color:var(--need)}.row.fail .d{color:var(--fail)}
+.row.need .d{color:var(--need)}.row.fail .d{color:var(--fail)}.row.work .d{color:var(--work)}
+/* Totally done and not opened yet: the one row with a plane of its own. */
+.row.unread:not(.fail){background:var(--done-bg);box-shadow:inset 3px 0 var(--done)}
+.row.unread:not(.fail) .d{color:var(--done)}.row.unread:not(.fail) .dot{background:var(--done)}
 .row.unread .n{font-weight:650}
 .new{position:absolute;right:calc(18px + var(--sar));bottom:calc(22px + var(--sab));display:flex;align-items:center;gap:8px;height:54px;padding:0 22px 0 18px;border-radius:28px;background:var(--gold);color:var(--on);font-weight:600;box-shadow:0 8px 24px #000a}
 .new:active{filter:brightness(.9)}
@@ -282,7 +285,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .o small{display:block;font-size:.875rem;line-height:1.35;color:var(--tx3)}
 .o[aria-current]{color:var(--gold)}.o[aria-current]>svg{color:var(--gold)}
 .o:disabled{color:var(--tx3)}
-.o.chat-need small{color:var(--need)}.o.chat-fail small{color:var(--fail)}
+.o.chat-done small{color:var(--done)}.o.chat-need small{color:var(--need)}.o.chat-fail small{color:var(--fail)}
 .mis{padding:14px 14px 2px;font-size:.875rem;font-weight:500;color:var(--tx3)}
 .lines{margin:0 -14px}
 .sizes{padding:0 14px 8px}
@@ -326,6 +329,7 @@ button.ib:active,.row:active,.o:active,.tfile summary:active{background:var(--up
 .kbopen .words{min-height:70px}
 .toast{position:absolute;left:12px;right:12px;z-index:15;display:flex;align-items:center;gap:8px;background:var(--up3);border-radius:16px;min-height:50px;padding:4px 6px 4px 16px;font-size:.9375rem;box-shadow:0 6px 20px rgba(0,0,0,.55)}
 .toast span{flex:1;padding:6px 0}
+.toast.done{background:var(--done);color:#06170d;font-weight:600}.toast.done button{color:#06170d}
 .toast button{min-height:44px;padding:0 12px;color:var(--gold2);font-weight:650}
 
 /* ---- Settings ---- */

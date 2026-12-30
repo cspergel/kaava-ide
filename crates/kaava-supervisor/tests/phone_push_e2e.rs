@@ -350,10 +350,10 @@ async fn a_paired_phone_subscribes_and_is_pushed_minimal_words_encrypted_and_rev
     wait_posts(&got, 2).await;
     let posts = got.lock().unwrap().clone();
     let mine = posts.iter().find(|g| g.head.contains(&format!("/push/{MARKER}-token"))).expect("the device's push");
-    assert_eq!(opened(mine, port, &key, &browser), serde_json::json!({ "title": "Kaava", "body": "Shop · a tab Done", "session": a }));
+    assert_eq!(opened(mine, port, &key, &browser), serde_json::json!({ "title": "Kaava", "body": "🟢 Shop · a tab Done", "session": a }));
     assert_eq!(mine.header("urgency").as_deref(), Some("normal"));
     let gone = posts.iter().find(|g| g.head.contains("/push/gone")).expect("the other device's push");
-    assert_eq!(opened(gone, port, &key, &other)["body"], "Shop · a tab Done");
+    assert_eq!(opened(gone, port, &key, &other)["body"], "🟢 Shop · a tab Done");
     // The other's push service said 410: its subscription is deleted.
     pc.expect(|m| matches!(m, ServerMsg::PhoneDevices { devices } if devices.iter().any(|d| d.id == OTHER && d.push.is_none()) && devices.iter().any(|d| d.id == DEVICE && d.push.as_ref().is_some_and(|p| p.last.as_ref().is_some_and(|l| l.state == PushState::Sent))))).await;
 
@@ -363,7 +363,7 @@ async fn a_paired_phone_subscribes_and_is_pushed_minimal_words_encrypted_and_rev
     let c = spawn(&mut pc, &site).await;
     turn(&mut pc, c).await;
     wait_posts(&got, 3).await;
-    assert_eq!(opened(&got.lock().unwrap()[2], port, &key, &browser)["body"], "Site · a tab Done");
+    assert_eq!(opened(&got.lock().unwrap()[2], port, &key, &browser)["body"], "🟢 Site · a tab Done");
 
     // Send test: the test words, no session.
     pc.send(&ClientMsg::PhonePushTest { device_id: DEVICE.into() }).await;
@@ -523,7 +523,7 @@ mod approvals {
             wait_posts(&got, sent).await;
             still(&got, sent, Duration::from_millis(150)).await;
             for (who, p) in &open(sent)[sent - want..] {
-                assert_eq!(p["body"], format!("P{n} · a tab needs you · Bash"), "{url}");
+                assert_eq!(p["body"], format!("🟠 P{n} · a tab needs you · Bash"), "{url}");
                 assert_eq!((p["session"].as_u64(), p["tool"].as_str(), p["kind"].as_str()), (Some(n as u64), Some("Bash"), Some("permission")));
                 assert_eq!(p.get("link").and_then(|l| l.as_str()), ok.then_some(url.as_str()), "{url}");
                 if *ok {
@@ -550,7 +550,7 @@ mod approvals {
             sent += 2;
             wait_posts(&got, sent).await;
             for (_, p) in &open(sent)[sent - 2..] {
-                assert_eq!(p["body"], format!("P{n} · a tab {says}"));
+                assert_eq!(p["body"], format!("🟠 P{n} · a tab {says}"));
                 assert_eq!(p.get("tool").and_then(|t| t.as_str()), *sent_tool);
                 assert_eq!(p.get("kind").cloned(), kind.map(|k| serde_json::to_value(k).unwrap()));
                 assert!(p.get("link").is_none(), "no link: none sent");
@@ -563,7 +563,7 @@ mod approvals {
         sent += 2;
         wait_posts(&got, sent).await;
         for (_, p) in &open(sent)[sent - 2..] {
-            assert_eq!(p, &serde_json::json!({ "title": "Kaava", "body": format!("P{n} · a tab Done"), "session": n }));
+            assert_eq!(p, &serde_json::json!({ "title": "Kaava", "body": format!("🟢 P{n} · a tab Done"), "session": n }));
         }
 
         // Every payload: only the known fields, and never a marker (no command, path, title or prompt).

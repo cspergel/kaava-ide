@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Chat, Tab } from './client';
 import type { Item } from './talk';
 import type { Task } from './tasks';
-import { afterSend, current, lineOf, merged, opensOn, pressing, type Line } from './together';
+import { afterSend, current, lineOf, merged, newest, opensOn, pressing, type Line } from './together';
 
 const you = (text: string, at?: number): Item => ({ kind: 'you', text, at });
 const said = (text: string, at?: number): Item => ({ kind: 'said', text, at });
@@ -86,11 +86,22 @@ describe('after a message to both', () => {
 });
 
 describe("a project's chats", () => {
-  const tab = (id: number, o: Partial<Tab> = {}): Tab => ({ id, name: `t${id}`, project: 'Shop', color: null, kind: 'claude', state: 'idle', since: 0, alive: true, exitCode: null, label: null, mark: 'idle', unseen: false, gives: [], critic: null, gist: '', ...o });
+  const tab = (id: number, o: Partial<Tab> = {}): Tab => ({ id, name: `t${id}`, project: 'Shop', color: null, kind: 'claude', state: 'idle', since: 0, alive: true, exitCode: null, label: null, mark: 'idle', unseen: false, helpers: 0, last: o.since ?? 0, gives: [], critic: null, gist: '', ...o });
   const ids = (l: Tab[]): number[] => l.map((t) => t.id);
   it('what asks comes first, the longest waiting; then failed, unread, at work, and the newest', () => {
     const l = [tab(1, { since: 9 }), tab(2, { mark: 'work' }), tab(3, { mark: 'done', unseen: true }), tab(4, { mark: 'fail', unseen: true }), tab(5, { mark: 'need', since: 8 }), tab(6, { mark: 'need', since: 3 }), tab(7, { since: 2 }), tab(8, { mark: 'done', since: 10 })];
     expect(ids(pressing(l))).toEqual([6, 5, 4, 3, 2, 8, 1, 7]);
+  });
+  it('the project worked on last comes first, by any of its chats; else the order they came in', () => {
+    const p = (n: string, ...tabs: Tab[]) => ({ n, tabs });
+    const l = [p('a', tab(1, { since: 5 })), p('none'), p('b', tab(2, { since: 1 }), tab(3, { since: 9 })), p('c', tab(4, { since: 5 })), p('d', tab(5, { since: 2, last: 7 }))];
+    expect(newest(l, (x) => x.tabs).map((x) => x.n)).toEqual(['b', 'd', 'a', 'c', 'none']);
+    expect(l[0].n, 'the list given is left as it is').toBe('a');
+  });
+  it('one whose helpers still work counts as at work, and says so', () => {
+    const l = [tab(1, { since: 9, mark: 'done' }), tab(2, { mark: 'done', helpers: 2 })];
+    expect(ids(pressing(l))).toEqual([2, 1]);
+    expect([lineOf(l[1], null), lineOf(tab(3, { mark: 'done', helpers: 1, gist: 'Sent it out.' }), null)]).toEqual(['Claude: 2 helpers still working…', 'Claude: 1 helper still working…']);
   });
   it('a project opens on the two as one, on a third agent only when it alone has news', () => {
     expect(opensOn(['claude', 'codex', 'grok'], [])).toBe('both');

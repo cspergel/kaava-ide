@@ -216,6 +216,8 @@ struct Tab {
     agent: Option<&'static str>,
     state: Option<RemoteState>,
     since: u64,
+    /// The agents it sent out that still work.
+    helpers: u32,
 }
 
 impl TabStates {
@@ -233,9 +235,24 @@ impl TabStates {
         if was.is_some_and(|t| t.state == state) {
             return;
         }
-        let t = Tab { agent, state, since: now };
+        let t = Tab { agent, state, since: now, helpers: was.map_or(0, |t| t.helpers) };
         let m = said(id, &t);
         tabs.insert(id, t);
+        for b in live(&self.phones) {
+            b.send(m.clone());
+        }
+    }
+
+    /// `n` agents that tab `id` sent out work now. With the last one over, a tab whose turn had ended
+    /// is done as of `now`.
+    pub fn helpers(&self, id: SessionId, n: u32, now: u64) {
+        let mut tabs = self.tabs.lock().unwrap();
+        let Some(t) = tabs.get_mut(&id).filter(|t| t.helpers != n) else { return };
+        t.helpers = n;
+        if n == 0 && t.state == Some(RemoteState::Done) {
+            t.since = now;
+        }
+        let m = said(id, t);
         for b in live(&self.phones) {
             b.send(m.clone());
         }
@@ -257,7 +274,7 @@ impl TabStates {
 }
 
 fn said(id: SessionId, t: &Tab) -> ServerMsg {
-    ServerMsg::TabState { session_id: id, agent: t.agent.map(str::to_owned), state: t.state, since: t.since }
+    ServerMsg::TabState { session_id: id, agent: t.agent.map(str::to_owned), state: t.state, since: t.since, helpers: t.helpers }
 }
 
 /// What the marks of this run are made with ([`kaava_ipc::RemoteTask::mark`]).
@@ -488,6 +505,27 @@ mod tests {
         }
         let seen: Vec<_> = seen.into_iter().map(|t| (t.agent, t.state, t.since)).collect();
         assert_eq!(seen, [(None, None, 1), (Some("claude"), Some(S::Idle), 2), (Some("claude"), Some(S::Working), 4), (Some("claude"), Some(S::NeedsYou), 5), (Some("claude"), Some(S::Done), 6), (None, None, 8), (Some("codex"), Some(S::Idle), 9)]);
+    }
+
+    /// A turn that ended while agents it sent out still work says so; done is dated by the last of them.
+    #[test]
+    fn a_tab_is_done_when_the_agents_it_sent_out_are() {
+        use RemoteState as S;
+        let t = TabStates::default();
+        let now = || t.tabs.lock().unwrap().get(&1).map(|t| (t.state, t.since, t.helpers));
+        t.helpers(1, 2, 1);
+        assert_eq!(now(), None, "a tab not known is not made");
+        t.tell(1, Some("claude"), Some(Phase::Working), 2);
+        t.helpers(1, 2, 3);
+        assert_eq!(now(), Some((Some(S::Working), 2, 2)));
+        t.tell(1, Some("claude"), Some(Phase::Idle), 4);
+        assert_eq!(now(), Some((Some(S::Done), 4, 2)), "its turn is over, two still work");
+        t.helpers(1, 1, 5);
+        assert_eq!(now(), Some((Some(S::Done), 4, 1)));
+        t.helpers(1, 0, 6);
+        assert_eq!(now(), Some((Some(S::Done), 6, 0)));
+        t.helpers(1, 0, 7);
+        assert_eq!(now(), Some((Some(S::Done), 6, 0)), "once");
     }
 
     /// The PIN: asked of a phone away for five minutes, not of one just heard from; five wrong ones

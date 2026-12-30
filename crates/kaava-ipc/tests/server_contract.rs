@@ -246,8 +246,9 @@ fn expected(name: &str) -> ServerMsg {
         "duo_refused" => ServerMsg::DuoStarted { id: "d2".into(), refused: Some(kaava_ipc::RemoteRefusal::Failed), why: Some("Codex is still working. Start this once it is done.".into()) },
         "duo_asked" => ServerMsg::DuoAsked { ask: 1, session_id: 3, with: Some(4), kind: kaava_ipc::DuoKind::Discuss, text: "Is a queue better?".into() },
         "duo_stop_asked" => ServerMsg::DuoStopAsked { run: 1_798_420_000_001 },
-        "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000 },
-        "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000 },
+        "tab_state" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::NeedsYou), since: 1_797_812_131_000, helpers: 0 },
+        "tab_state_helpers" => ServerMsg::TabState { session_id: 3, agent: Some("claude".into()), state: Some(kaava_ipc::RemoteState::Done), since: 1_797_812_131_000, helpers: 2 },
+        "tab_state_shell" => ServerMsg::TabState { session_id: 4, agent: None, state: None, since: 1_797_812_131_000, helpers: 0 },
         "last_answer" => ServerMsg::LastAnswer { session_id: 3, answer: Some(Box::new(kaava_ipc::RemoteAnswer { text: "**Two** tests are flaky.".into(), prompt: Some("Which tests are flaky?".into()), at: Some(1_797_812_131_000), cut: false })) },
         "talk" => ServerMsg::Talk {
             session_id: 3,

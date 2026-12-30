@@ -61,7 +61,6 @@ export function pairViews(view: HTMLElement, link: Link, c: Client, env: Env, pa
   return {
     draw: () => {
       const s = link.state.peek();
-      if (s.kind === 'loading') return full('loading', h('p', { role: 'status' }, 'Opening…'));
       if (s.kind === 'pairing') {
         was = true;
         return s.sas

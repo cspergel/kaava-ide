@@ -22,6 +22,10 @@ export const HISTORY_MOST = 1000;
 export const AWAY_MS = 5 * 60_000;
 const PING_MS = 25_000;
 const PONG_MS = 10_000;
+/** The same as the phone is looked at again: a connection that died while it slept says nothing by itself. */
+const WOKE_MS = 4_000;
+/** A conversation that moved this many bytes at once has more to come: the PC reads it in steps. */
+const BEHIND = 1 << 20;
 const LIST_MS = 5_000;
 const TALK_MS = 1_500;
 /** The items a chat opens with, and the most kept. */
@@ -72,8 +76,12 @@ export interface Tab {
   /** "asks to run npm install": the hook feed's words, when there are any. */
   label: string | null;
   mark: Mark;
-  /** Done or failed, and not opened since. */
+  /** Done or failed, and not opened since; not while agents it sent out still work. */
   unseen: boolean;
+  /** The agents it sent out that still work. */
+  helpers: number;
+  /** When it was last worked on: its state's change, or this phone's own message since. */
+  last: number;
   /** The agents that can be given a task from it now. */
   gives: Agent[];
   /** The agent that would critique what it builds; null: the PC has none for it. */
@@ -219,6 +227,8 @@ export class Client {
   onChange: () => void = () => {};
   /** One true thing to say, once. */
   onSay: (words: string) => void = () => {};
+  /** A chat that is not on the screen is done, and so is every agent it sent out. */
+  onDone: (t: Tab) => void = () => {};
   /** The PC has kept or changed this tab's text box (a refused or dropped send). */
   onDraft: (tab: number) => void = () => {};
   onStarted: (req: string, tab: number) => void = () => {};
@@ -228,7 +238,7 @@ export class Client {
   private link: Transport | null = null;
   private subscribed = false;
   private sessions = new Map<number, Session>();
-  private states = new Map<number, { agent: string | null; state: AgentState | null; since: number }>();
+  private states = new Map<number, { agent: string | null; state: AgentState | null; since: number; helpers: number }>();
   private asks = new Map<number, string>();
   private missions = new Map<number, { title: string; leads: number[]; last: number }>();
   private workspace: Array<{ id: string; name: string; color: string | null; tabs: Array<{ id: number; name: string; gives: Agent[]; critic: Agent | null }> }> = [];
@@ -245,6 +255,8 @@ export class Client {
   private asked = new Map<number, number>();
   /** The last text sent to each agent tab, and how many Enters were followed there. */
   private sentLast = new Map<number, string>();
+  /** When this phone last wrote to a tab: one at work already has no new state to tell. */
+  private wrote = new Map<number, number>();
   private enters = new Map<number, number>();
   private seen: Record<string, number>;
   /** Each answer's gist, read out of it once: a tab is made anew for every look at it. */
@@ -270,6 +282,7 @@ export class Client {
   private talkMost = new Map<number, number>();
   private stops: Array<() => void> = [];
   private stopPong: (() => void) | null = null;
+  private stopWoke: (() => void) | null = null;
 
   constructor(
     private readonly kept: Kept = { get: () => null, set: () => {} },
@@ -307,7 +320,8 @@ export class Client {
     for (const s of this.stops) s();
     this.stops = [];
     this.stopPong?.();
-    this.stopPong = null;
+    this.stopWoke?.();
+    this.stopPong = this.stopWoke = null;
     if (this.conn === 'live') this.asOf = this.clock.now();
     // Switched off at the PC stays the reason, until the PC answers again.
     if (this.conn !== 'old' && !(this.conn === 'off' && conn === 'lost')) this.conn = conn;
@@ -374,9 +388,31 @@ export class Client {
     this.stops.push(() => stop());
   }
 
+  /** The phone is looked at again: what is shown is asked for now, and whether the PC is still there. */
+  woke(): void {
+    if (!this.link || !this.live) return;
+    this.talkAsked.clear();
+    this.shellAsked = null;
+    this.send({ type: 'list' });
+    for (const id of new Set([this.screen?.id ?? -1, ...this.pair])) {
+      const kind = this.tab(id)?.kind;
+      if (kind === 'shell') this.askShell(id);
+      else if (kind) this.askAnswer(id), this.askTalk(id);
+    }
+    // On a slow line its answer would wait behind the picture.
+    if (this.photoGoes) return;
+    this.send({ type: 'ping' });
+    const link = this.link;
+    this.stopWoke?.();
+    this.stopWoke = this.clock.after(() => this.link === link && link.close(), WOKE_MS);
+  }
+
   private subscribe(): void {
     if (this.subscribed) return;
     this.subscribed = true;
+    // What was asked behind the PIN, or before the connection dropped, is never answered.
+    this.talkAsked.clear();
+    this.shellAsked = null;
     this.send({ type: 'watch_workspace' });
     this.send({ type: 'watch_missions' });
     this.send({ type: 'watch_hooks' });
@@ -420,10 +456,8 @@ export class Client {
         this.canTask = features.includes('phone_tasks');
         this.duoOn = features.includes('phone_duo');
         this.canPhoto = features.includes('phone_photos');
-        this.shellAsked = null;
         // What was asked before the connection dropped is never answered.
         for (const [k, v] of this.steps) if (v === undefined) this.steps.delete(k);
-        this.talkAsked.clear();
         this.every(TALK_MS, () => {
           this.talkTick += 1;
           for (const t of [...new Set([this.screen?.id ?? -1, ...this.pair])].map((id) => this.tab(id))) if (t && t.kind !== 'shell' && (t.mark === 'work' || this.sent.has(t.id) || this.talkTick % 4 === 0)) this.askTalk(t.id);
@@ -490,12 +524,17 @@ export class Client {
         for (const n of this.looked.keys()) if (!this.taskList.some((t) => t.id === n)) this.looked.delete(n), this.lookedAt.delete(n);
         this.send({ type: 'list' });
         break;
-      case 'tab_state':
-        this.states.set(id, { agent: str(m.agent) ? m.agent : null, state: (m.state as AgentState | undefined) ?? null, since: num(m.since) ? m.since : this.clock.now() });
+      case 'tab_state': {
+        const was = this.states.has(id) ? this.tab(id) : null;
+        this.states.set(id, { agent: str(m.agent) ? m.agent : null, state: (m.state as AgentState | undefined) ?? null, since: num(m.since) ? m.since : this.clock.now(), helpers: num(m.helpers) ? m.helpers : 0 });
+        const now = this.tab(id);
+        // Seen to finish, not found finished: what was so before this phone looked is Home's to tell.
+        if (was && now?.mark === 'done' && now.unseen && !was.unseen && !this.here(id)) this.onDone(now);
         if (this.here(id) && m.state === 'done') this.askAnswer(id);
         if (this.here(id)) this.askTalk(id);
         if (!this.sessions.has(id)) this.send({ type: 'list' });
         break;
+      }
       case 'mission':
         if (num(m.id)) this.missions.set(m.id, { title: String(m.title ?? ''), leads: Array.isArray(m.leads) ? (m.leads as number[]) : [], last: num(m.last_at) ? m.last_at : 0 });
         break;
@@ -591,6 +630,8 @@ export class Client {
         this.push = m;
         break;
       case 'pong':
+        this.stopWoke?.();
+        this.stopWoke = null;
         return;
       default:
         return;
@@ -667,8 +708,9 @@ export class Client {
     const state = s.alive && kind !== 'shell' ? (st?.state ?? null) : null;
     const mark: Mark = !s.alive ? (s.exitCode === 0 ? 'idle' : 'fail') : state === 'needs_you' ? 'need' : state === 'working' ? 'work' : state === 'done' ? 'done' : 'idle';
     const since = st?.since ?? 0;
-    const unseen = (mark === 'done' || mark === 'fail') && (this.seen[id] ?? -1) < since;
-    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, gives, critic, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? this.gistOf(id) : '' };
+    const helpers = s.alive && kind !== 'shell' ? (st?.helpers ?? 0) : 0;
+    const unseen = ((mark === 'done' && helpers === 0) || mark === 'fail') && (this.seen[id] ?? -1) < since;
+    return { id, name, project, color, kind, state, since, alive: s.alive, exitCode: s.exitCode, label: state === 'needs_you' ? (this.asks.get(id) ?? null) : null, mark, unseen, helpers, last: Math.max(since, this.wrote.get(id) ?? 0), gives, critic, gist: kind !== 'shell' && s.alive && (mark === 'done' || mark === 'idle') ? this.gistOf(id) : '' };
   }
   private gistOf(id: number): string {
     const a = this.answers.get(id);
@@ -999,6 +1041,7 @@ export class Client {
       if (items.length > 0) had.items = [...had.items, ...items];
       const over = had.items.length - TALK_MOST * 2;
       if (over > 0) Object.assign(had, { items: had.items.slice(over), more: true });
+      if (t.to - (t.from as number) >= BEHIND) this.askTalk(id);
     } else if (had && had.conv === t.conv && t.more !== true && t.from !== 0 && num(t.from) && t.from > 0) {
       // An answer to a question asked before this chat was read afresh: its place is not here.
       return;
@@ -1075,6 +1118,7 @@ export class Client {
       this.going.delete(id);
       o.went?.(r.ok ? 'has' : (r.why ?? 'bad'));
       if (r.ok) {
+        this.wrote.set(id, this.clock.now());
         o.done?.('has');
         if (enter && this.talks && this.tab(id)?.kind !== 'shell') {
           this.sent.set(id, [...(this.sent.get(id) ?? []), { text, at: this.clock.now(), pics }]);

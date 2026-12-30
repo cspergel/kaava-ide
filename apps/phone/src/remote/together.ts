@@ -24,9 +24,16 @@ export function opensOn(has: Kind[], news: Kind[]): Side | null {
 // ---- which chat ----
 
 const RANK = { need: 5, fail: 1, done: 0, work: 2, idle: 0 };
-const rank = (t: Tab): number => (t.unseen ? (t.mark === 'fail' ? 4 : 3) : RANK[t.mark]);
+const rank = (t: Tab): number => (t.unseen ? (t.mark === 'fail' ? 4 : 3) : Math.max(RANK[t.mark], t.helpers > 0 ? RANK.work : 0));
 /** The most pressing first: what asks (the longest waiting), failed, answered unread, at work; then the newest. */
 export const pressing = (tabs: Tab[]): Tab[] => [...tabs].sort((a, b) => rank(b) - rank(a) || (a.mark === 'need' && b.mark === 'need' ? a.since - b.since : b.since - a.since));
+
+/** When something last began, ended or was asked in any of them, by the PC's clock; 0: not known. */
+export const lastOf = (tabs: Tab[]): number => Math.max(0, ...tabs.map((t) => t.last));
+/** Those worked on last first; at the same time, in the order they came. */
+export const newest = <T>(all: T[], tabs: (x: T) => Tab[]): T[] => [...all].sort((a, b) => lastOf(tabs(b)) - lastOf(tabs(a)));
+/** "2 helpers still working"; none: "". */
+export const helpersWords = (t: Tab): string => (t.helpers > 0 ? `${t.helpers} helper${t.helpers === 1 ? '' : 's'} still working` : '');
 
 /**
  * The project's chat of one kind: the one picked, while it is there; else the most pressing that is not
@@ -49,6 +56,7 @@ export function lineOf(t: Tab, answered: boolean | null, more = 0): string {
   if (t.mark === 'fail') return `${who} failed${t.exitCode ? ` with code ${t.exitCode}` : ''}`;
   if (t.mark === 'work') return `${who} is working…`;
   if (!t.alive) return `${who} has ended`;
+  if (t.helpers > 0) return `${who}: ${helpersWords(t)}…`;
   if (t.kind === 'shell') return who;
   if (t.gist) return `${who}: ${t.gist}`;
   return t.unseen ? `${who} is done` : answered === false ? 'New chat' : who;

@@ -5,13 +5,13 @@ import { AWAY_MS, HISTORY_MOST, refusalWords, type Chat, type Client, pinWords, 
 import { commandEl, answerEl, codeEl, copyEl, diffEl, fill, h, hanging, icon, inlineText, linesEl, rowEl, spot, stepEl, wordsEl, type Icon } from './dom';
 import { alertsEnd, alertsOn, alertsPossible } from './alerts';
 import { batch } from './batch';
-import { pairViews } from './pair';
 import { choiceWords, isSmart, joinRows, plain, rowText, type Menu, type Row } from './text';
 import { promptLine, type Shell } from './shell';
 import { alsoWords, cardWords, inOrder, MAX_TASK, NAME, notATask, stageMark, stageMore, stageWords, summary, type Agent, type Changed, type Task } from './tasks';
-import { afterSend, current, lineOf, merged, opensOn, PAIR, pressing, PROGRAM, type Line, type One, type Side } from './together';
+import { afterSend, current, helpersWords, lastOf, lineOf, merged, newest, opensOn, PAIR, pressing, PROGRAM, type Line, type One, type Side } from './together';
 import { DUO, duoLine, duoSub, LATE, notADuo, type DuoKind } from './duo';
 import { bits, callMore, callWords, sumWords, type Call, type Step } from './talk';
+import type { pairViews } from './pair';
 import type { Photos } from './photos';
 import type { Link } from '../channel/run';
 
@@ -256,9 +256,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
 
   // ---- one line to say ----
   let toastOff: ReturnType<typeof setTimeout> | null = null;
-  function say(words: string, act?: [string, () => void]): void {
+  function say(words: string, act?: [string, () => void], cls = ''): void {
     if (toastOff) clearTimeout(toastOff);
-    toastAt.replaceChildren(h('div.toast', { role: 'status' }, h('span', null, words), act ? h('button', { type: 'button', onclick: () => (toastAt.replaceChildren(), act[1]()) }, act[0]) : null));
+    toastAt.replaceChildren(h(`div.toast${cls}`, { role: 'status' }, h('span', null, words), act ? h('button', { type: 'button', onclick: () => (toastAt.replaceChildren(), act[1]()) }, act[0]) : null));
     place();
     toastOff = setTimeout(() => toastAt.replaceChildren(), act ? 9000 : 4200);
   }
@@ -290,6 +290,11 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   const picsWords = (n: number): string => (n === 1 ? '1 photo' : `${n} photos`);
   c.onSay = (w) => say(w, /^Sent: /.test(w) && aside() ? ['Next question', () => open(aside()!.id)] : undefined);
 
+  // Home's row turns green by itself; anywhere else it is said once, in the same colour.
+  c.onDone = (t) => {
+    if (top().v !== 'home') say(`${PROGRAM[t.kind]} is done in ${t.project}`, ['Open', () => open(t.id)], '.done');
+  };
+
   /** What needs the user and is not on the screen. */
   const aside = (): Tab | undefined => c.needs().find((t) => !shownTabs().some((s) => s.id === t.id));
 
@@ -309,23 +314,23 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
 
   // ---- Home: a line a project ----
   let find: string | null = null;
-  const when = (t: Tab): string => (t.since > 0 ? ago(t.since) : '');
+  const when = (at: number): string => (at > 0 ? ago(at) : '');
   /** A task that went wrong and has no chat to say so. */
   const badTask = (p: Project): string | null => {
     const t = c.tasks().find((x) => taskProject(x.id)?.id === p.id && ['failed', 'conflict', 'gone'].includes(x.stage));
     return t ? `“${t.title}”: ${stageWords(t).replace(/^./, (x) => x.toLowerCase())}` : null;
   };
-  interface HomeRow { p: Project; t: Tab | null; line: string; cls: string; /** The search found this chat, not its project. */ own: boolean }
+  interface HomeRow { p: Project; t: Tab | null; line: string; cls: string; /** Its time: a project's is its newest chat's. */ at: number; /** The search found this chat, not its project. */ own: boolean }
   function homeRows(): HomeRow[] {
     const text = (find ?? '').trim().toLowerCase();
     const has = (s: string): boolean => s.toLowerCase().includes(text);
-    const rows = c.projects().flatMap((p): HomeRow[] => {
+    const rows = newest(c.projects(), tabsOf).flatMap((p): HomeRow[] => {
       const all = pressing(tabsOf(p));
       const row = (t: Tab | null, own = false): HomeRow => {
         const a = t && c.answers.get(t.id);
         const line = t ? lineOf(t, a === undefined ? null : a !== null, own ? 0 : all.filter((x) => x.mark === 'need').length - 1) : 'Nothing open';
         const bad = t && (t.mark === 'need' || t.mark === 'work' || t.unseen) ? null : badTask(p);
-        return { p, t, line: own && t ? (line.startsWith(t.name) ? line : `${t.name} · ${line}`) : (bad ?? line), cls: t?.mark === 'need' ? '.need' : t?.mark === 'fail' || bad ? `.fail${t?.unseen ? '.unread' : ''}` : t?.unseen ? '.unread' : '', own };
+        return { p, t, line: own && t ? (line.startsWith(t.name) ? line : `${t.name} · ${line}`) : (bad ?? line), cls: t?.mark === 'need' ? '.need' : t?.mark === 'fail' || bad ? `.fail${t?.unseen ? '.unread' : ''}` : t?.unseen ? '.unread' : t?.mark === 'work' || (t && t.helpers > 0) ? '.work' : '', at: t?.mark === 'need' || own ? (t?.since ?? 0) : lastOf(all), own };
       };
       const first = row(all[0] ?? null);
       if (!text || has(p.name) || has(first.line)) return [first];
@@ -357,10 +362,10 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
     fill(q('.off'), c.conn + c.asOf, () => [strip()]);
     const rows = homeRows();
     q('.hbody').classList.toggle('old', c.conn !== 'live');
-    fill(list, JSON.stringify([rows.map((r) => [r.p.id, r.p.name, r.t?.id, r.t && when(r.t), r.line, r.cls, r.own]), c.conn, find !== null]), () => [
+    fill(list, JSON.stringify([rows.map((r) => [r.p.id, r.p.name, r.t?.id, when(r.at), r.line, r.cls, r.own]), c.conn, find !== null]), () => [
       ...rows.map((r) =>
         h(`button.row${r.cls}`, { type: 'button', 'data-project': r.p.id, onclick: () => (r.own ? open(r.t!.id) : openProject(r.p.id)) },
-          h('span.rh', null, h('span.n', null, r.p.name), r.cls.includes('unread') ? h('span.dot', { role: 'img', 'aria-label': 'New' }) : null, h('span.w', null, r.t ? when(r.t) : '')),
+          h('span.rh', null, h('span.n', null, r.p.name), r.cls.includes('unread') ? h('span.dot', { role: 'img', 'aria-label': 'New' }) : null, h('span.w', null, when(r.at))),
           h('span.d', null, r.line),
         ),
       ),
@@ -1664,7 +1669,7 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   /** A line of a sheet. */
   const line = (pic: Icon | null, words: string, f: () => void, o: { sub?: string; cls?: string; on?: boolean; off?: boolean } = {}): HTMLElement =>
     h(`button.o${o.cls ?? ''}`, { type: 'button', disabled: o.off, 'aria-current': o.on && 'true', onclick: f }, pic ? icon(pic) : null, h('span', null, words, o.sub ? h('small', null, o.sub) : null), o.on ? icon('ok') : null);
-  const chatSub = (t: Tab): string => [PROGRAM[t.kind], !t.alive ? (t.mark === 'fail' ? `failed${t.exitCode ? ` with code ${t.exitCode}` : ''}` : 'ended') : t.mark === 'need' ? 'needs you' : t.mark === 'work' ? 'working' : t.unseen ? 'new answer' : t.kind !== 'shell' && t.state === null ? 'starting' : ''].filter(Boolean).join(' · ');
+  const chatSub = (t: Tab): string => [PROGRAM[t.kind], !t.alive ? (t.mark === 'fail' ? `failed${t.exitCode ? ` with code ${t.exitCode}` : ''}` : 'ended') : t.mark === 'need' ? 'needs you' : t.mark === 'work' ? 'working' : t.helpers > 0 ? helpersWords(t) : t.unseen ? (t.mark === 'done' ? 'done, new answer' : 'new answer') : t.kind !== 'shell' && t.state === null ? 'starting' : ''].filter(Boolean).join(' · ');
   const toTerms = (): HTMLElement[] =>
     shownTabs().filter((t) => t.alive || t.kind === 'shell').map((t) =>
       line('term', isBoth() ? `Show ${PROGRAM[t.kind]}'s terminal` : t.kind !== 'shell' || look().view === 'read' ? 'Show the terminal' : shellOf() ? 'Show the commands' : 'Show as text', () => toTerm(t.id)));
@@ -1700,7 +1705,8 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
       return [
         `Chats in ${p?.name ?? 'this project'}`,
         [
-          ...(p?.groups ?? []).flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : null, ...g.tabs.map((t) => line(null, t.name, () => (shut(), pickChat(t.id)), { sub: chatSub(t), cls: `.chat-${t.mark}`, on: !isBoth() && now.includes(t.id) }))]).filter((x) => x !== null),
+          // Those with no mission have no title over them, so they stay first.
+          ...[...(p?.groups ?? []).filter((g) => !g.mission), ...newest((p?.groups ?? []).filter((g) => g.mission), (g) => g.tabs)].flatMap((g) => [g.mission ? h('h3.mis', null, g.mission) : null, ...newest(g.tabs, (t) => [t]).map((t) => line(null, t.name, () => (shut(), pickChat(t.id)), { sub: chatSub(t), cls: `.chat-${t.mark === 'done' && !t.unseen ? 'idle' : t.mark}`, on: !isBoth() && now.includes(t.id) }))]).filter((x) => x !== null),
           line('plus', 'New chat', () => show('new'), { off: !c.live }),
         ],
         'list',
@@ -1937,15 +1943,33 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   }
 
   // ---- drawing ----
-  const pairing = pairViews(view, link, c, env, () => {
-    pinWay = null;
-    stack = [{ v: 'pin', first: true }];
-    draw(true);
-  });
+  // First run's screens are loaded for a phone that isn't paired: every other start does without them.
+  let pairs: ReturnType<typeof pairViews> | null = null;
+  let fetching = false;
+  let missed = false;
+  function pairing(fresh: boolean): boolean {
+    const now = link.state.peek().kind;
+    if (pairs && now !== 'loading') return pairs.draw(fresh);
+    if (now !== 'loading' && now !== 'unpaired' && now !== 'pairing') return false;
+    if (now !== 'loading' && !fetching && !missed) {
+      fetching = true;
+      import('./pair')
+        .then((m) => {
+          pairs = m.pairViews(view, link, c, env, () => {
+            pinWay = null;
+            stack = [{ v: 'pin', first: true }];
+            draw(true);
+          });
+        }, () => (missed = true))
+        .finally(() => ((fetching = false), draw(true)));
+    }
+    fill(view, `loading${missed}`, () => [h('main.full', null, h('p', { role: 'status' }, missed ? "This page couldn't be loaded. Check that Tailscale is connected." : 'Opening…'), missed ? btn('Try again', () => location.reload()) : null)]);
+    return true;
+  }
   let shown = '';
   function draw(fresh = false): void {
     // Not paired, a phone away behind its PIN, or a PC with nothing to show: before everything else.
-    if (pairing.draw(fresh)) {
+    if (pairing(fresh)) {
       shown = 'pair';
       return;
     }
@@ -2044,7 +2068,9 @@ export function createApp(app: HTMLElement, c: Client, link: Link, env: Env): { 
   addEventListener('keydown', (e) => e.key === 'Escape' && shut());
   document.addEventListener('selectionchange', () => held && getSelection()?.isCollapsed && tabFill());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') draw();
+    if (document.visibilityState !== 'visible') return;
+    c.woke();
+    draw();
   });
 
   // One drawing a frame, however much comes in.

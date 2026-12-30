@@ -8,7 +8,7 @@
 //!   services' list ([`webpush::endpoint`]), with keys of their shape; sealed in `state.db`
 //!   (`state/phone.rs`).
 //! - **What is sent:** the trigger feed's Done, Needs you (after 60 s) and Failed, as the other push
-//!   channels are, at Minimal: the words "App · S02 Done" and the session's number
+//!   channels are, at Minimal, after a dot of their kind's colour ([`coloured`]): the words "App · S02 Done" and the session's number
 //!   ([`kaava_ipc::PushPayload`]), encrypted to the subscription (RFC 8291) and signed with the PC's
 //!   VAPID key (RFC 8292), through the supervisor's one HTTP client (`notify/egress.rs`), to the
 //!   endpoint's origin only. Per device, the channels' rate: one per project per 2 minutes, 30 an
@@ -52,6 +52,18 @@ use crate::{
     },
     state::{Store, phone},
 };
+
+/// `words` with their kind's colour before them, as the page has it: a notification has no colour of
+/// its own on a phone.
+fn coloured(kind: TriggerKind, words: &str) -> String {
+    let mark = match kind {
+        TriggerKind::Done => "\u{1f7e2}",
+        TriggerKind::NeedsYou => "\u{1f7e0}",
+        TriggerKind::Failed => "\u{1f534}",
+        TriggerKind::Unknown => return words.to_owned(),
+    };
+    format!("{mark} {words}")
+}
 
 struct Sub {
     sub: PushSubscription,
@@ -349,10 +361,10 @@ impl Hub {
             let (body, kind, tool) = words::needs_you(&project, chip, tab.waiting.as_deref(), tab.tool.as_deref());
             // Checked again here, whatever kept it: only Remote Control's own shape is ever sent.
             let link = tab.link.filter(|l| remote_link_matches(l));
-            return Some(PushPayload { title: "Kaava".into(), body, session: Some(t.session_id), tool, kind, link });
+            return Some(PushPayload { title: "Kaava".into(), body: coloured(t.kind, &body), session: Some(t.session_id), tool, kind, link });
         }
         let m = levels::message(Event::Trigger(t.kind), &Facts { project, chip, ..Facts::default() }, PushLevel::Minimal);
-        Some(PushPayload::words(m.title, m.text, Some(t.session_id)))
+        Some(PushPayload::words(m.title, coloured(t.kind, &m.text), Some(t.session_id)))
     }
 
     /// Trigger `t` to every device with a subscription, each within its rate.

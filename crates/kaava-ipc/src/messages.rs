@@ -2419,6 +2419,9 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::RemoteState>,
         since: u64,
+        /// The agents it sent out that still work (absent: none): its turn is over, the job is not.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        helpers: u32,
     },
     /// ([`crate::FEATURE_PHONE_REMOTE`]) `answer` absent: none is known.
     LastAnswer {

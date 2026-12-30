@@ -3,7 +3,9 @@
 //! the webhook ([`super::Push`]) and `watch_triggers` clients (the phone companion, later).
 //!
 //! - **Done:** its settled phase goes from Working to Idle (a turn ended). Idle with no Working
-//!   before it raises nothing (the desktop's `status.ts` agrees: `before === 'working'`).
+//!   before it raises nothing (the desktop's `status.ts` agrees: `before === 'working'`). While
+//!   agents it sent out still work it is held until the last of them is over ([`Feed::busy`]), and
+//!   dropped if the tab goes on by itself meanwhile: that turn's end is the one told.
 //! - **Needs you:** settled Needs you for [`NEEDS_YOU_AFTER`] (B2.4), unanswered: any other phase
 //!   in between starts the wait again. The in-window toast covers the first minute.
 //! - **Failed:** its process exits with a non-zero code, unless Kaava ended it (a Kill, a close, the
@@ -14,7 +16,7 @@
 //! armed only for a tab that needs you while a sink listens.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -39,6 +41,8 @@ struct Track {
     /// The current Needs you's number (each new one is another), and when it is due (Unix ms).
     needs: Option<(u64, u64)>,
     killed: bool,
+    /// Its turn ended while agents it sent out still worked: Done, once they are over.
+    held: bool,
 }
 
 /// What a settled change asks for.
@@ -53,6 +57,9 @@ pub struct Step {
 #[derive(Debug, Default)]
 pub struct Feed {
     tracks: HashMap<SessionId, Track>,
+    /// Tabs with agents they sent out at work: told only as that changes, so kept while nobody
+    /// listens too.
+    busy: HashSet<SessionId>,
     seq: u64,
     /// Nobody is at the PC: [`NEEDS_YOU_AWAY`] is the wait.
     pub away: bool,
@@ -90,10 +97,23 @@ impl Feed {
         } else {
             t.needs = None;
         }
-        if was == Some(Phase::Working) && phase == Some(Phase::Idle) {
+        let ended = was == Some(Phase::Working) && phase == Some(Phase::Idle);
+        t.held = ended && self.busy.contains(&id);
+        if ended && !t.held {
             step.fire = Some(TriggerKind::Done);
         }
         step
+    }
+
+    /// Whether agents that tab `id` sent out work now. With the last one over: the Done held for them.
+    pub fn busy(&mut self, id: SessionId, busy: bool) -> Option<TriggerKind> {
+        if busy {
+            self.busy.insert(id);
+            return None;
+        }
+        self.busy.remove(&id);
+        let t = self.tracks.get_mut(&id)?;
+        (std::mem::take(&mut t.held) && !t.killed).then_some(TriggerKind::Done)
     }
 
     /// The wait numbered `seq` for tab `id` is up at `now`: Needs you, if it is still that wait and
@@ -122,11 +142,13 @@ impl Feed {
 
     /// Tab `id`'s process exited with `code`.
     pub fn exit(&mut self, id: SessionId, code: Option<u32>) -> Option<TriggerKind> {
+        self.busy.remove(&id);
         let t = self.tracks.remove(&id).unwrap_or_default();
         (!t.killed && code.is_some_and(|c| c != 0)).then_some(TriggerKind::Failed)
     }
 
     pub fn removed(&mut self, id: SessionId) {
+        self.busy.remove(&id);
         self.tracks.remove(&id);
     }
 
@@ -269,6 +291,14 @@ impl TriggerHub {
         }
     }
 
+    /// Whether agents that tab `id` sent out work now.
+    pub fn busy(&self, id: SessionId, busy: bool, now: u64) {
+        let mut g = self.lock();
+        if let Some(kind) = g.feed.busy(id, busy) {
+            self.tell(&mut g, Trigger { session_id: id, kind, at: now });
+        }
+    }
+
     /// A 60 s wait is up.
     pub fn due(&self, id: SessionId, seq: u64, now: u64) {
         if !self.active() {
@@ -289,10 +319,11 @@ impl TriggerHub {
 
     /// Tab `id` exited with `code` at `now`.
     pub fn exit(&self, id: SessionId, code: Option<u32>, now: u64) {
-        if !self.active() {
+        let mut g = self.lock();
+        if g.sinks.is_empty() {
+            g.feed.busy.remove(&id);
             return;
         }
-        let mut g = self.lock();
         if let Some(kind) = g.feed.exit(id, code) {
             self.tell(&mut g, Trigger { session_id: id, kind, at: now });
         }
@@ -325,6 +356,32 @@ mod tests {
         assert_eq!(f.phase(1, Some(Idle), T0 + 6).fire, None, "answered without working: no Done");
         assert_eq!(f.phase(1, None, T0 + 7).fire, None);
         assert_eq!(f.phase(1, Some(Idle), T0 + 8).fire, None, "nothing known, then idle: no Done");
+    }
+
+    /// Done is told once the agents a tab sent out are over too, and only once.
+    #[test]
+    fn done_waits_for_the_agents_a_tab_sent_out() {
+        let mut f = Feed::default();
+        f.phase(1, Some(Working), T0);
+        assert_eq!(f.busy(1, true), None);
+        assert_eq!(f.phase(1, Some(Idle), T0 + 1).fire, None, "one still works");
+        assert_eq!(f.busy(1, false), Some(TriggerKind::Done));
+        assert_eq!(f.busy(1, false), None, "once");
+        // Woken by what came back: only that turn's end is told.
+        f.phase(1, Some(Working), T0 + 2);
+        f.busy(1, true);
+        f.phase(1, Some(Idle), T0 + 3);
+        f.phase(1, Some(Working), T0 + 4);
+        assert_eq!(f.busy(1, false), None, "it went on by itself");
+        assert_eq!(f.phase(1, Some(Idle), T0 + 5).fire, Some(TriggerKind::Done));
+        // Another tab's agents hold nothing here; a killed tab tells nothing.
+        f.busy(2, true);
+        f.phase(1, Some(Working), T0 + 6);
+        assert_eq!(f.phase(1, Some(Idle), T0 + 7).fire, Some(TriggerKind::Done));
+        f.phase(2, Some(Working), T0);
+        f.phase(2, Some(Idle), T0 + 1);
+        f.killed(2);
+        assert_eq!(f.busy(2, false), None);
     }
 
     #[test]

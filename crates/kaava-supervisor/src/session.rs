@@ -2520,6 +2520,9 @@ pub struct LinkHub {
     triggers: Arc<crate::notify::triggers::TriggerHub>,
     /// What each tab is doing, for phones (Kaava Remote).
     tabs: crate::desk::TabStates,
+    /// How many agents each tab sent out work now, and the number of that count's last change; no
+    /// entry: none ever.
+    helpers: Mutex<HashMap<SessionId, (u32, u64)>>,
     /// Each Claude tab's Remote Control link (the phone companion plan, CP13), sent to `listeners`.
     remote: crate::remote_link::RemoteLinks,
     /// The playbook runner (the controller plan, M2.2): told the receipts, each settled change,
@@ -2615,7 +2618,49 @@ impl crate::hook_hub::Sessions for LinkHub {
     }
 }
 
+/// From the end of the last agent a tab sent out to the tab being done: its agent is told of that end,
+/// and mostly goes on with what came back.
+const HELPERS_OVER: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
+
+/// The agents `state`'s lead sent out that work now: its own, and those of another kind.
+fn helpers_in(state: &kaava_ipc::SpyState) -> u32 {
+    let works = |s: &kaava_ipc::ChildState| *s == kaava_ipc::ChildState::Working;
+    let n = state.children.iter().filter(|c| works(&c.state)).count() + state.sent.iter().filter(|r| works(&r.state)).count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 impl LinkHub {
+    /// `n` agents that tab `id` sent out work now: the phones and the triggers are told, of the last
+    /// one's end [`HELPERS_OVER`] after it, if none has started since.
+    fn helpers_now(&self, id: SessionId, n: u32) {
+        let mut all = self.helpers.lock().unwrap();
+        let (was, turn) = all.get(&id).copied().unwrap_or_default();
+        if was == n {
+            return;
+        }
+        all.insert(id, (n, turn + 1));
+        if n > 0 {
+            self.tell_helpers(id, n);
+            return;
+        }
+        let me = self.me.clone();
+        let _ = std::thread::Builder::new().name("helpers-over".into()).spawn(move || {
+            std::thread::sleep(HELPERS_OVER);
+            let Some(h) = me.upgrade() else { return };
+            // Told with the lock held, so a new one's start can't be told before this end.
+            let all = h.helpers.lock().unwrap();
+            if all.get(&id) == Some(&(0, turn + 1)) {
+                h.tell_helpers(id, 0);
+            }
+        });
+    }
+
+    fn tell_helpers(&self, id: SessionId, n: u32) {
+        let now = claude_agent::clock::now_ms();
+        self.tabs.helpers(id, n, now);
+        self.triggers.busy(id, n > 0, now);
+    }
+
     /// Tab `id`'s conversation, its transcript, and whose it is (blocking; no lock held).
     fn talk_file(&self, id: SessionId) -> Option<(String, std::path::PathBuf, crate::agents::talk::Kind)> {
         let other = self.others.lock().unwrap().get(&id).cloned();
@@ -2701,6 +2746,7 @@ impl LinkHub {
             let told = Arc::downgrade(&runs);
             let files = Arc::downgrade(&spy);
             let own = me.clone();
+            let hub = me.clone();
             let cards = crate::card_hub::CardHub::new(
                 Box::new(move |id, child| files.upgrade()?.child_file(id, child)),
                 Box::new(move |id| own.upgrade()?.talk_file(id)),
@@ -2713,8 +2759,11 @@ impl LinkHub {
                 if let Some(c) = made.upgrade() {
                     c.spy(id, state);
                 }
+                if let Some(h) = hub.upgrade() {
+                    h.helpers_now(id, helpers_in(state));
+                }
             }));
-            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), typed: Mutex::default(), others: Mutex::default(), calls, sent, hooks: hooks_hub }
+            LinkHub { linkers: Mutex::default(), me: me.clone(), spy, cards, radar, checks, receipts, usage: std::sync::OnceLock::new(), links: Mutex::default(), listeners: Mutex::default(), sessions: Arc::downgrade(sessions), store: Mutex::default(), isolations: Mutex::default(), triggers: crate::notify::triggers::TriggerHub::new(), tabs: crate::desk::TabStates::default(), helpers: Mutex::default(), remote: crate::remote_link::RemoteLinks::default(), runs, on_link: Mutex::default(), shells: claude_agent::shell_claude::ShellClaudes::new(), shell_gate: Mutex::new(()), typed: Mutex::default(), others: Mutex::default(), calls, sent, hooks: hooks_hub }
         });
         // M8: the hook feed asks the tabs' processes and conversations of this hub, and adds what
         // it knows to the Spy's states.
@@ -8873,6 +8922,47 @@ mod tests {
             .collect();
         let claude = |s| (Some("claude".to_owned()), Some(s));
         assert_eq!(states, [claude(S::Idle), claude(S::Working), claude(S::NeedsYou), claude(S::Done), claude(S::Working), claude(S::Done), (None, None)]);
+    }
+
+    /// A tab whose turn ended while an agent it sent out still works is not done: phones hear how many
+    /// work, and the Done is told after the last one's end, once, and not if another has started.
+    #[test]
+    fn done_is_told_once_the_agents_a_tab_sent_out_are_over() {
+        use kaava_ipc::{ChildState as C, SentRun, SpyState};
+        let (m, _input, t0) = claude_tab(LinkState::Linked);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        m.links.triggers.add(Arc::new(move |x| { t.lock().unwrap().push(x.kind); true }), &[], claude_agent::clock::now_ms());
+        let phone = Arc::new(Backlog::new(1 << 20, 0));
+        m.tab_states().watch(&phone);
+        let run = |state| SentRun { id: "r".into(), agent: "codex".into(), label: "x".into(), review: false, state, phase: None, started_at: 1, finished_at: None, folder: None, conversation: None };
+        let spy = |states: &[C]| m.links.spy.publish_other(1, SpyState { sent: states.iter().map(|s| run(*s)).collect(), ..SpyState::default() });
+        settle(&m, BUSY, t0 + Duration::from_secs(1));
+        spy(&[C::Working, C::Working]);
+        settle(&m, AT_PROMPT, t0 + Duration::from_secs(2));
+        spy(&[C::Done, C::Working]);
+        spy(&[C::Done, C::Failed]);
+        // Another starts before the wait is over: the first end tells nothing.
+        spy(&[C::Done, C::Failed, C::Working]);
+        std::thread::sleep(HELPERS_OVER * 2);
+        assert!(told.lock().unwrap().is_empty(), "one still works");
+        spy(&[C::Done, C::Failed, C::Done]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while told.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(HELPERS_OVER);
+        assert_eq!(*told.lock().unwrap(), [kaava_ipc::TriggerKind::Done]);
+        let helpers: Vec<_> = phone
+            .write(usize::MAX)
+            .into_iter()
+            .filter_map(|t| match serde_json::from_str(&t).ok()? {
+                kaava_ipc::ServerMsg::TabState { state, helpers, .. } => Some((state, helpers)),
+                _ => None,
+            })
+            .collect();
+        use kaava_ipc::RemoteState as S;
+        assert_eq!(helpers[helpers.len() - 6..], [(Some(S::Idle), 0), (Some(S::Working), 0), (Some(S::Working), 2), (Some(S::Done), 2), (Some(S::Done), 1), (Some(S::Done), 0)]);
     }
 
     /// The check and the write are one hold of the lock: a question can't be drawn between them.

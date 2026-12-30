@@ -106,6 +106,32 @@ describe('finding a tab', () => {
     expect(c.tab(2)).toMatchObject({ mark: 'fail', alive: false, exitCode: 1 });
   });
 
+  it('says once that a chat elsewhere is done, and only when its helpers are too', () => {
+    const told: number[] = [];
+    c.onDone = (t) => told.push(t.id);
+    const state = (state: string, since: number, helpers?: number): void => pc.say({ type: 'tab_state', session_id: 1, agent: 'claude', state, since, helpers });
+    state('done', 700, 2);
+    expect([c.tab(1)!.unseen, c.tab(1)!.helpers, told]).toEqual([false, 2, []]);
+    state('done', 800);
+    state('done', 800);
+    expect([c.tab(1)!.unseen, told]).toEqual([true, [1]]);
+    // One found finished as the phone looks is Home's to tell; the one on the screen says it itself.
+    pc.say({ type: 'tab_state', session_id: 3, agent: 'codex', state: 'done', since: 900 });
+    c.view(1);
+    state('working', 1000);
+    state('done', 1100);
+    expect(told).toEqual([1]);
+  });
+
+  it('a message from here makes a chat at work the last worked on', () => {
+    expect(c.tab(1)!.last).toBe(500);
+    pc.pass(9_000);
+    c.sendText(1, 'And the footer');
+    pc.say({ type: 'remote_input_ok', id: pc.take('remote_input')[0].id });
+    expect(c.tab(1)!.last).toBeGreaterThan(500);
+    expect(c.tab(1)!.since).toBe(500);
+  });
+
   it("gives a tab its project's colour, and none where there is none", () => {
     pc.say({ type: 'workspace', projects: [{ id: 'p1', name: 'shop', color: 'Teal', tabs: [{ session_id: 1, name: 'Checkout' }] }, { id: 'p2', name: 'lab', tabs: [{ session_id: 2, name: 'dev server' }] }] });
     expect([c.tab(1)!.color, c.tab(2)!.color, c.tab(3)!.color]).toEqual(['teal', null, null]);
@@ -1047,5 +1073,57 @@ describe('pictures for a message', () => {
     go();
     pc.drop();
     expect(went).toEqual(['no_photo', 'maybe', 'maybe']);
+  });
+});
+
+describe('back on the phone after a while', () => {
+  const on = { ...welcome, features: ['phone_remote', 'phone_talk'] };
+  const said = (from: number, to: number, text: string): object => ({ type: 'talk', session_id: 1, talk: { conv: 'c1', from, to, items: [{ kind: 'said', text }] } });
+  beforeEach(() => {
+    pc.say(on);
+    pc.say({ type: 'tab_state', session_id: 1, agent: 'codex', state: 'done', since: 700 });
+    c.view(1);
+    pc.say(said(0, 10, 'Before'));
+    pc.sent = [];
+  });
+  it('the chat shown is asked for at once, not at its next turn', () => {
+    c.woke();
+    expect(pc.take('talk')).toMatchObject([{ session_id: 1, conv: 'c1', from: 10 }]);
+    expect(pc.take('last_answer')).toMatchObject([{ session_id: 1 }]);
+    pc.say(said(10, 20, 'After'));
+    expect(c.chats.get(1)!.items).toHaveLength(2);
+  });
+  it('a connection that died while it slept is given up within seconds; one that answers is kept', () => {
+    c.woke();
+    pc.pass(1_000);
+    pc.say({ type: 'pong' });
+    pc.pass(6_000);
+    expect(pc.closed).toBe(false);
+    c.woke();
+    // What was on its way before is no answer.
+    pc.say({ type: 'sessions', sessions: [session(1, { agent: 'codex' })] });
+    pc.pass(5_000);
+    expect(pc.closed).toBe(true);
+  });
+  it('behind its PIN, it is asked again as soon as the PIN is in', () => {
+    pc.drop();
+    pc.closed = false;
+    c.attach(pc.transport());
+    pc.say(on);
+    expect(pc.take('talk')).toHaveLength(1);
+    // The PC refused that one: it is never answered.
+    pc.say({ type: 'remote_locked', tries: 5 });
+    pc.pass(2_000);
+    pc.sent = [];
+    pc.say({ type: 'remote_unlocked', pin: true });
+    expect(pc.take('talk')).toMatchObject([{ session_id: 1, from: 10 }]);
+  });
+  it('a long way behind, it goes on asking until it has caught up', () => {
+    c.woke();
+    pc.take('talk');
+    pc.say(said(10, 8_000_000, 'Much'));
+    expect(pc.take('talk')).toMatchObject([{ from: 8_000_000 }]);
+    pc.say(said(8_000_000, 8_000_100, 'The rest'));
+    expect(pc.take('talk')).toEqual([]);
   });
 });
